@@ -1,0 +1,22 @@
+name: Azure Linux 4.0 Kernel Update
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: kernel-update-pilot-registration
+  cancel-in-progress: false
+
+jobs:
+  registration-only:
+    name: Registration only
+    if: >-
+      github.repository == 'christopherco/CBL-Mariner' &&
+      github.ref == 'refs/heads/christopherco/4.0/kernel-update-pilot'
+    runs-on: ubuntu-slim
+    permissions: {}
+    steps:
+      - name: Default-branch registration stub
+        run: echo "Kernel updates run only from the pilot workflow."
