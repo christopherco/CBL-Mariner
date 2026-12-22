@@ -90,15 +90,17 @@ git switch --quiet --detach "$head_sha"
 git config user.name 'github-actions[bot]'
 git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
 
-python3 - "$IS_PR" "$old" "$latest" "$digest" "$upstream/archive/$tag_prefix/" <<'PY'
+python3 - "$IS_PR" "$old" "$latest" "$digest" "$upstream/archive/$tag_prefix/" "$tools_dir" <<'PY'
 import re
+import runpy
 import sys
 import tomllib
 from pathlib import Path
 from time import strftime, gmtime
 
-followup, old, target, digest, uri = sys.argv[1:]
+followup, old, target, digest, uri, tools_dir = sys.argv[1:]
 version, revision = target.rsplit(".", 1)
+next_package_release = runpy.run_path(str(Path(tools_dir) / "kernel-release-policy.py"))["next_package_release"]
 
 
 def substitute(text, pattern, replacement):
@@ -136,7 +138,10 @@ for component, version_macros in (
     text = spec.read_text()
     for macro, value in [("kextraversion", revision), *((m, version) for m in version_macros)]:
         text = substitute(text, rf"^%define {macro} [0-9.]+$", f"%define {macro} {value}")
-    (release,) = re.findall(r"^%define azl_pkgrelease ([0-9]+)$", text, re.MULTILINE)
+    (previous_release,) = re.findall(r"^%define azl_pkgrelease ([0-9]+)$", text, re.MULTILINE)
+    release = next_package_release(old, target, int(previous_release))
+    text = substitute(text, r"^%define azl_pkgrelease [0-9]+$",
+                      f"%define azl_pkgrelease {release}")
     date = strftime("%a %b %d %Y", gmtime())
     spec.write_text(substitute(text, r"^%changelog$", f"%changelog\n"
                                f"* {date} Azure Linux Automation <41898282+github-actions[bot]@users.noreply.github.com>"
