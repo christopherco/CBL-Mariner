@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+update_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+: "${BASELINE_SHA:?BASELINE_SHA is required}"
+if [[ "$(git rev-parse HEAD)" != "$BASELINE_SHA" ]]; then
+  echo 'microsoft/azurelinux:4.0 moved after candidate preparation; rerun required.' >&2
+  exit 1
+fi
+
 scratch="$PWD/base/build/work/scratch"
 proposed=()
 blocked=false
@@ -63,14 +70,14 @@ containers=.github/workflows/containers
 docker build --build-arg "UID=$(id -u)" \
   --build-arg "AZLDEV_VERSION=$(cat .azldev-version)" \
   -t localhost/azldev-runner -f "$containers/azldev-runner.Dockerfile" "$containers"
-bash scripts/ci/kernel/update/refresh-kernel-retry.sh "${proposed[@]}"
+bash "$update_dir/refresh-kernel-retry.sh" "${proposed[@]}"
 (
   cd scripts/ci/kernel/kernel-config-checker
   python3 -m pip install --requirement=requirements.txt
-  python3 -m pytest -q tests/test_kernel_config_validation.py --base-sha "$GITHUB_SHA" --head-sha HEAD
+  python3 -m pytest -q tests/test_kernel_config_validation.py --base-sha "$BASELINE_SHA" --head-sha HEAD
 )
-git diff --check "$GITHUB_SHA" HEAD
-git diff --binary "$GITHUB_SHA" HEAD > "$scratch/kernel.patch"
+git diff --check "$BASELINE_SHA" HEAD
+git diff --binary "$BASELINE_SHA" HEAD > "$scratch/kernel.patch"
 {
   printf '\n**Kconfig changes**\n\n'
   for arch in "${proposed[@]}"; do

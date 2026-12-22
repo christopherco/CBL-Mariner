@@ -11,7 +11,7 @@ import tomllib
 from pathlib import Path
 
 RUNNERS = {"x86_64": "ubuntu-24.04", "aarch64": "ubuntu-24.04-arm"}
-RECIPE = Path("scripts/ci/kernel/update/update.toml")
+RECIPE = Path(__file__).with_name("update.toml")
 COMPONENTS = ("kernel", "kernel-headers")
 
 

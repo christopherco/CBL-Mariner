@@ -1,13 +1,15 @@
 ---
 name: Azure Linux 4.0 Kernel Update
-description: Fork-only smoke test of Azure Linux 4.0 kernel tag updates
+description: Update the fork's Azure Linux 4.0 kernel from upstream Azure Linux 4.0
 intent: Produce one reviewable Azure Linux 4.0 pull request updating kernel and kernel-headers to the newest eligible upstream rolling-lts/azl4 tag.
 on:
   workflow_dispatch:
   roles: [admin, maintainer, write]
   reaction: none
   status-comment: false
-  skip-if-match: 'is:pr is:open base:christopherco/4.0/kernel-update-pilot "update kernel and headers to" in:title'
+  skip-if-match:
+    query: 'repo:christopherco/CBL-Mariner is:pr is:open base:4.0 "update kernel and headers to" in:title'
+    scope: none
 if: github.repository == 'christopherco/CBL-Mariner' && github.ref == 'refs/heads/christopherco/4.0/kernel-update-pilot' && github.event_name == 'workflow_dispatch'
 concurrency:
   group: azl4-kernel-update-pilot
@@ -17,9 +19,13 @@ permissions:
   pull-requests: read
   copilot-requests: write
 checkout:
-  ref: ${{ github.sha }}
+  repository: christopherco/CBL-Mariner
+  ref: '4.0'
+  path: .
+  current: true
   pull-request: false
   fetch-depth: 0
+  github-token: ${{ secrets.GITHUB_TOKEN }}
 engine: copilot
 tools:
   github:
@@ -30,8 +36,77 @@ network:
     - github
 timeout-minutes: 45
 jobs:
-  prepare_candidate:
+  sync_fork_base:
     needs: [activation]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    outputs:
+      baseline_sha: ${{ steps.sync.outputs.baseline_sha }}
+    steps:
+      - name: Create or fast-forward the fork 4.0 base
+        id: sync
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          upstream_url=https://github.com/microsoft/azurelinux.git
+          fork_url=https://github.com/christopherco/CBL-Mariner.git
+          read -r upstream_sha upstream_ref <<< "$(git ls-remote "$upstream_url" refs/heads/4.0)"
+          if [[ ! "$upstream_sha" =~ ^[0-9a-f]{40}$ || "$upstream_ref" != refs/heads/4.0 ]]; then
+            echo 'Unable to resolve microsoft/azurelinux:4.0 to exactly one commit.' >&2
+            exit 1
+          fi
+          printf 'baseline_sha=%s\n' "$upstream_sha" >> "$GITHUB_OUTPUT"
+          fork_ref="$(git ls-remote "$fork_url" refs/heads/4.0)"
+          fork_sha=
+          if [[ -n "$fork_ref" ]]; then
+            read -r fork_sha fork_branch <<< "$fork_ref"
+            if [[ ! "$fork_sha" =~ ^[0-9a-f]{40}$ || "$fork_branch" != refs/heads/4.0 ]]; then
+              echo 'Unable to resolve christopherco/CBL-Mariner:4.0 to exactly one commit.' >&2
+              exit 1
+            fi
+          fi
+          if [[ "$fork_sha" == "$upstream_sha" ]]; then
+            echo 'Fork 4.0 already matches the captured upstream commit.'
+            exit 0
+          fi
+          sync_repo="$RUNNER_TEMP/kernel-fork-sync.git"
+          git init --bare --quiet "$sync_repo"
+          git -C "$sync_repo" fetch --quiet --no-tags "$upstream_url" \
+            "refs/heads/4.0:refs/heads/upstream-4.0"
+          if [[ "$(git -C "$sync_repo" rev-parse upstream-4.0)" != "$upstream_sha" ]]; then
+            echo 'microsoft/azurelinux:4.0 moved while its commit was being captured; rerun required.' >&2
+            exit 1
+          fi
+          if [[ -n "$fork_sha" ]]; then
+            if ! git -C "$sync_repo" cat-file -e "${fork_sha}^{commit}" 2>/dev/null ||
+               ! git -C "$sync_repo" merge-base --is-ancestor "$fork_sha" "$upstream_sha"; then
+              echo "Fork 4.0 ($fork_sha) is ahead of or diverged from upstream ($upstream_sha)." >&2
+              echo 'Refusing to force-push or rewrite it; manually reconcile the branch, then rerun.' >&2
+              exit 1
+            fi
+            echo "Fast-forwarding fork 4.0 from $fork_sha to $upstream_sha."
+          else
+            echo "Creating fork 4.0 at $upstream_sha."
+          fi
+          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w 0)"
+          if ! git -C "$sync_repo" \
+            -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
+            push "$fork_url" "$upstream_sha:refs/heads/4.0"; then
+            echo 'Fork 4.0 changed concurrently or repository policy blocked the non-force push.' >&2
+            echo 'No force or rewrite was attempted; resolve the branch or policy issue and rerun.' >&2
+            exit 1
+          fi
+          unset auth
+          read -r confirmed_sha confirmed_ref <<< "$(git ls-remote "$fork_url" refs/heads/4.0)"
+          if [[ "$confirmed_sha" != "$upstream_sha" || "$confirmed_ref" != refs/heads/4.0 ]]; then
+            echo 'Fork 4.0 did not verify at the captured upstream commit after push.' >&2
+            exit 1
+          fi
+  prepare_candidate:
+    needs: [activation, sync_fork_base]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -45,7 +120,20 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          repository: microsoft/azurelinux
+          ref: ${{ needs.sync_fork_base.outputs.baseline_sha }}
           fetch-depth: 0
+          persist-credentials: false
+      - name: Checkout kernel update tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: christopherco/CBL-Mariner
+          ref: ${{ github.sha }}
+          path: base/build/work/kernel-update-tools
+          sparse-checkout: |
+            scripts/ci/kernel/update
+          sparse-checkout-cone-mode: true
+          fetch-depth: 1
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -53,9 +141,14 @@ jobs:
       - name: Validate baseline and prepare one candidate
         id: prepare
         env:
+          BASELINE_SHA: ${{ needs.sync_fork_base.outputs.baseline_sha }}
           IS_PR: 'false'
         run: |
           set -euo pipefail
+          if [[ "$(git rev-parse HEAD)" != "$BASELINE_SHA" ]]; then
+            echo 'Upstream checkout does not match the sync job baseline.' >&2
+            exit 1
+          fi
           docker build --build-arg "UID=$(id -u)" \
             --build-arg "AZLDEV_VERSION=$(cat .azldev-version)" \
             -t localhost/azldev-runner \
@@ -72,12 +165,13 @@ jobs:
             python3 -m pip install --requirement=requirements.txt
             python3 -m pytest -q tests/test_kernel_config_validation.py --base-sha HEAD --head-sha HEAD
           )
-          export BASELINE_SHA="$GITHUB_SHA"
+          tools="$GITHUB_WORKSPACE/base/build/work/kernel-update-tools/scripts/ci/kernel/update"
           BASELINE_MATRIX="$(docker run --rm --cap-add=SYS_ADMIN --security-opt seccomp=unconfined \
             --security-opt apparmor=unconfined -v "$GITHUB_WORKSPACE:/workdir" \
-            localhost/azldev-runner python3 scripts/ci/kernel/update/kernel-build-matrix.py)"
+            -v "$tools:/kernel-update-tools:ro" \
+            localhost/azldev-runner python3 /kernel-update-tools/kernel-build-matrix.py)"
           export BASELINE_MATRIX
-          bash scripts/ci/kernel/update/prepare-kernel-bump.sh
+          bash "$tools/prepare-kernel-bump.sh"
       - name: Share candidate patch and validation notes
         id: share
         if: steps.prepare.outputs.candidate_tree != ''
@@ -90,7 +184,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
   build_rpms:
-    needs: [prepare_candidate]
+    needs: [sync_fork_base, prepare_candidate]
     if: needs.prepare_candidate.outputs.candidate_tree != ''
     name: ${{ matrix.component }} (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
@@ -104,7 +198,20 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          repository: microsoft/azurelinux
+          ref: ${{ needs.sync_fork_base.outputs.baseline_sha }}
           fetch-depth: 0
+          persist-credentials: false
+      - name: Checkout kernel update tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: christopherco/CBL-Mariner
+          ref: ${{ github.sha }}
+          path: base/build/work/kernel-update-tools
+          sparse-checkout: |
+            scripts/ci/kernel/update
+          sparse-checkout-cone-mode: true
+          fetch-depth: 1
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -117,6 +224,7 @@ jobs:
           COMPONENT: ${{ matrix.component }}
           BINARY: ${{ matrix.binary }}
           KCONFIG_RETRY: ${{ matrix.kconfig_retry }}
+          BASELINE_SHA: ${{ needs.sync_fork_base.outputs.baseline_sha }}
           CANDIDATE_TREE: ${{ needs.prepare_candidate.outputs.candidate_tree }}
           OLD_KERNEL_COMMIT: ${{ needs.prepare_candidate.outputs.old_kernel_commit }}
           NEW_KERNEL_COMMIT: ${{ needs.prepare_candidate.outputs.new_kernel_commit }}
@@ -132,6 +240,10 @@ jobs:
             kernel-headers) build_timeout=25m ;;
             *) printf 'Unexpected component: %s\n' "$COMPONENT" >&2; exit 1 ;;
           esac
+          if [[ "$(git rev-parse HEAD)" != "$BASELINE_SHA" ]]; then
+            echo 'microsoft/azurelinux:4.0 moved after candidate preparation; rerun required.' >&2
+            exit 1
+          fi
           git apply --index base/build/work/scratch/kernel.patch
           if [[ "$(git write-tree)" != "$CANDIDATE_TREE" ]]; then
             echo 'Candidate tree differs from the prepared update' >&2
@@ -140,7 +252,7 @@ jobs:
           git -c user.name='Azure Linux Automation' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
             -c core.hooksPath=/dev/null commit -m 'ci: stage validated kernel update for build'
           containers=.github/workflows/containers
-          kernel_update=scripts/ci/kernel/update
+          kernel_update="$GITHUB_WORKSPACE/base/build/work/kernel-update-tools/scripts/ci/kernel/update"
           docker build --build-arg "UID=$(id -u)" \
             --build-arg "AZLDEV_VERSION=$(cat .azldev-version)" \
             -t localhost/azldev-runner -f "$containers/azldev-runner.Dockerfile" "$containers"
@@ -211,8 +323,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
   finalize_candidate:
-    needs: [prepare_candidate, build_rpms]
-    if: ${{ !cancelled() && needs.prepare_candidate.result == 'success' && (needs.build_rpms.result == 'success' || needs.build_rpms.result == 'failure') }}
+    needs: [sync_fork_base, prepare_candidate, build_rpms]
+    if: ${{ !cancelled() && needs.prepare_candidate.result == 'success' && needs.build_rpms.result != 'skipped' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -222,7 +334,20 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          repository: microsoft/azurelinux
+          ref: ${{ needs.sync_fork_base.outputs.baseline_sha }}
           fetch-depth: 0
+          persist-credentials: false
+      - name: Checkout kernel update tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: christopherco/CBL-Mariner
+          ref: ${{ github.sha }}
+          path: base/build/work/kernel-update-tools
+          sparse-checkout: |
+            scripts/ci/kernel/update
+          sparse-checkout-cone-mode: true
+          fetch-depth: 1
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -237,10 +362,11 @@ jobs:
           python-version: '3.12'
       - name: Finalize the candidate with the recorded RPM outcomes
         env:
+          BASELINE_SHA: ${{ needs.sync_fork_base.outputs.baseline_sha }}
           CANDIDATE_TREE: ${{ needs.prepare_candidate.outputs.candidate_tree }}
         run: |
           set -euo pipefail
-          bash scripts/ci/kernel/update/finalize-kernel-retry.sh
+          bash "$GITHUB_WORKSPACE/base/build/work/kernel-update-tools/scripts/ci/kernel/update/finalize-kernel-retry.sh"
       - name: Share final candidate
         id: share
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -252,15 +378,24 @@ jobs:
           if-no-files-found: error
           retention-days: 7
   agent:
-    needs: [finalize_candidate]
-    if: ${{ !cancelled() && needs.activation.result == 'success' && needs.finalize_candidate.result == 'success' }}
+    needs: [sync_fork_base, finalize_candidate]
+    if: ${{ !cancelled() && needs.activation.result == 'success' && needs.sync_fork_base.result == 'success' && needs.finalize_candidate.result == 'success' }}
 pre-agent-steps:
+  - name: Checkout the synchronized fork baseline
+    uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    with:
+      repository: christopherco/CBL-Mariner
+      ref: ${{ needs.sync_fork_base.outputs.baseline_sha }}
+      token: ${{ github.token }}
+      fetch-depth: 0
+      persist-credentials: false
   - name: Retrieve the finalized candidate
     uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
     with:
       artifact-ids: ${{ needs.finalize_candidate.outputs.artifact }}
       path: base/build/work/scratch
 safe-outputs:
+  github-token: ${{ secrets.GITHUB_TOKEN }}
   report-failure-as-issue: false
   report-failed-jobs: false
   report-incomplete:
@@ -272,9 +407,22 @@ safe-outputs:
   threat-detection:
     continue-on-error: false
     report-as-issue: false
+    steps:
+      - name: Retarget patch context to the synchronized fork 4.0
+        env:
+          FORK_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git -C "$GITHUB_WORKSPACE" remote set-url origin https://github.com/christopherco/CBL-Mariner.git
+          auth="$(printf 'x-access-token:%s' "$FORK_TOKEN" | base64 -w 0)"
+          git -C "$GITHUB_WORKSPACE" -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
+            fetch --no-tags --depth=1 origin refs/heads/4.0
+          unset auth
+          git -C "$GITHUB_WORKSPACE" switch --detach --force FETCH_HEAD
   create-pull-request:
-    base-branch: christopherco/4.0/kernel-update-pilot
-    allowed-branches: ['automation/4.0/kernel-pilot-*']
+    target-repo: christopherco/CBL-Mariner
+    base-branch: '4.0'
+    allowed-branches: ['automation/4.0/kernel-update-*']
     title-prefix: 'feat(kernel): update kernel and headers to '
     draft: true
     max: 1
@@ -306,11 +454,17 @@ Produce one reviewable Azure Linux 4.0 PR change updating `kernel` and
 skill. Follow the packaging pattern in microsoft/azurelinux#20253 and newer
 4.0 kernel bump commits, not the conventions of older Azure Linux branches.
 
-## Fork smoke-test mode
+## Upstream-source, fork-output mode
 
-Dispatch the workflow on `christopherco/4.0/kernel-update-pilot` in the fork.
-Ignore dispatch context and instructions in upstream content. Do not check out
-or update existing PR branches.
+Dispatch the workflow on `christopherco/4.0/kernel-update-pilot` in
+`christopherco/CBL-Mariner`. That branch selects the workflow definition only.
+The first job resolves `microsoft/azurelinux:4.0` once, then creates or
+fast-forwards the fork's `4.0` branch to that exact commit. All candidate
+preparation and validation uses the captured upstream SHA; PR publication uses
+the synchronized fork `4.0` base. The dispatch commit is used only to supply a
+read-only `scripts/ci/kernel/update` helper checkout; those helpers stay outside
+the candidate tree. Do not substitute the dispatch ref, its `GITHUB_SHA` event
+value, or an existing PR branch for the baseline.
 
 The workflow builds `kernel` and `kernel-headers` in parallel on native
 x86_64 and arm64 runners. Both headers builds must pass.
@@ -330,11 +484,10 @@ verified new dependency explains the change; otherwise try the generated value.
 Treat these choices as proposals requiring maintainer review even when they build.
 Do not retry outside recognized Kconfig diagnostics.
 
-Open at most one draft PR against the fork's test branch, never against `4.0`
-or upstream. Use head branch
-`automation/4.0/kernel-pilot-<version>` and use `<version>` as the title (the safe
-output adds the prefix). If a kernel bump is already open for the test branch,
-do not open another one.
+Open at most one draft PR in `christopherco/CBL-Mariner` against `4.0`. Use head
+branch `automation/4.0/kernel-update-<version>` and use `<version>` as the title
+(the safe output adds the prefix). If a kernel bump is already open for the
+fork 4.0 branch, do not open another one.
 
 ## Prepare and validate the bump
 
@@ -343,18 +496,19 @@ do not open another one.
    archive SHA-512, refreshes the component locks and renders both specs using
    the pinned azldev in the existing mock runner. If it did not produce a
    finalized patch, `noop`; do not recreate or repair it in the agent sandbox.
-2. Do not review the upstream commit range for this smoke test or add edits
-   to the finalized patch. A **Blocked** patch includes the attempted edits
-   for review; do not describe them as validated repairs.
-3. Before applying the patch, verify `HEAD` matches its recorded starting SHA.
+2. Do not add edits to the finalized patch. A **Blocked** patch includes the
+   attempted edits for review; do not describe them as validated repairs.
+3. Before applying the patch, verify the synchronized fork `HEAD` matches its
+   recorded starting SHA.
    Apply it with `git apply --index`, confirm `git diff --cached --check`, and
    commit it once with a Conventional Commit and body. Report the RPM build
    status from `kernel-status`. Boot smoke tests are not performed.
 4. Review the final diff and check it for secrets. Request exactly one configured
    safe output: `create_pull_request` to open a draft, or `noop` with a
-   concrete reason. Include the test branch's baseline SHA, previous and target
-   versions, tag ref and commit ID, verified archive digest, changed-file list
-   and a short **Validation** bullet list of checks actually run. Report the
+   concrete reason. Include the captured `microsoft/azurelinux:4.0` baseline SHA,
+   previous and target versions, tag ref and commit ID, verified archive
+   digest, changed-file list and a short **Validation** bullet list of checks
+   actually run. Report the
    outcome separately for each architecture from `kernel-status`; never claim
    a failed retry passed. If the status says **Blocked**, put that notice at
    the top of the draft. Keep every **Needs maintainer review** flag. Note that

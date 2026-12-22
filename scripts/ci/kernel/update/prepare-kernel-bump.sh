@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+tools_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 mkdir -p base/build/work/scratch
 status="$PWD/base/build/work/scratch/kernel-status"
 patch="$PWD/base/build/work/scratch/kernel.patch"
 upstream=https://github.com/microsoft/CBL-Mariner-Linux-Kernel
-policy="$(python3 - <<'PY'
+policy="$(python3 - "$tools_dir/update.toml" <<'PY'
 import re
+import sys
 import tomllib
 from pathlib import Path
 
-policy = tomllib.loads(Path("scripts/ci/kernel/update/update.toml").read_text())["upstream"]
+policy = tomllib.loads(Path(sys.argv[1]).read_text())["upstream"]
 prefix = policy["tag-prefix"]
 series = policy["series"]
 if not re.fullmatch(r"[a-z0-9-]+/[a-z0-9-]+", prefix) or not re.fullmatch(r"[0-9]+\.[0-9]+", series):
@@ -156,6 +158,7 @@ PY
 run_in_container() {
   docker run --rm --cap-add=SYS_ADMIN --security-opt seccomp=unconfined \
     --security-opt apparmor=unconfined -v "$PWD:/workdir" \
+    -v "$tools_dir:/kernel-update-tools:ro" \
     "$@"
 }
 render() {
@@ -179,7 +182,7 @@ git -c core.hooksPath=/dev/null commit -qm "feat(kernel): update kernel and head
 render
 git diff --exit-code
 matrix="$(run_in_container localhost/azldev-runner python3 \
-  scripts/ci/kernel/update/kernel-build-matrix.py)"
+  /kernel-update-tools/kernel-build-matrix.py)"
 [[ "$matrix" == "$BASELINE_MATRIX" ]] || {
   echo 'Kernel build matrix changed since the baseline; maintainer review required.' >&2
   exit 1
