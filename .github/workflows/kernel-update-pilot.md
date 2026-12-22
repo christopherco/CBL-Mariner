@@ -48,7 +48,7 @@ jobs:
       - name: Create or fast-forward the fork 4.0 base
         id: sync
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          SYNC_TOKEN: ${{ secrets.GH_AW_GITHUB_TOKEN || github.token }}
         run: |
           set -euo pipefail
           upstream_url=https://github.com/microsoft/azurelinux.git
@@ -91,7 +91,7 @@ jobs:
           else
             echo "Creating fork 4.0 at $upstream_sha."
           fi
-          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w 0)"
+          auth="$(printf 'x-access-token:%s' "$SYNC_TOKEN" | base64 -w 0)"
           if ! git -C "$sync_repo" \
             -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
             push "$fork_url" "$upstream_sha:refs/heads/4.0"; then
@@ -262,7 +262,7 @@ jobs:
               localhost/azldev-runner "$@"
           }
           build() {
-            in_mock bash /workdir/scripts/ci/components/build-component.sh "$COMPONENT" /workdir
+            in_mock azldev -C /workdir comp build -p "$COMPONENT"
           }
           result="$PWD/base/build/work/scratch/kernel-repair-evidence"
           mkdir -p "$result"
