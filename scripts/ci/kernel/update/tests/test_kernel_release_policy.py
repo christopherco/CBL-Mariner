@@ -24,7 +24,7 @@ def test_same_version_content_change_increments_manual_release() -> None:
 
 
 def test_kconfig_retry_does_not_recompute_package_release() -> None:
-    """Internal retry attempts stay within the already prepared candidate."""
+    """Kconfig permutation refreshes stay within the prepared candidate."""
     refresh = (UPDATE_DIR / "refresh-kernel-retry.sh").read_text()
     assert "azl_pkgrelease" not in refresh
     assert "kernel-release-policy.py" not in refresh

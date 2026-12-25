@@ -9,5 +9,7 @@ kernel = "kernel-core"
 kernel-headers = "kernel-headers"
 
 [retry]
-# Retry kernel %prep once for recognized Kconfig failures; never retry headers.
+# Build bounded, evidence-backed Kconfig repair permutations; never retry headers.
 kconfig = true
+# Fail before building if the complete, deduplicated Cartesian product exceeds this cap.
+max-permutations = 8

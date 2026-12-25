@@ -11,7 +11,9 @@ from pathlib import Path
 
 import pytest
 
-eligible_jobs = runpy.run_path(str(Path(__file__).resolve().parents[1] / "kernel-build-matrix.py"))["eligible_jobs"]
+helper = runpy.run_path(str(Path(__file__).resolve().parents[1] / "kernel-build-matrix.py"))
+eligible_jobs = helper["eligible_jobs"]
+retry_policy = helper["retry_policy"]
 PACKAGES = {"kernel": "kernel-core", "kernel-headers": "kernel-headers"}
 
 
@@ -46,9 +48,20 @@ def test_rejects_lost_target(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.parametrize("kconfig_retry", [False, True])
 def test_only_opted_in_kernel_jobs_retry(monkeypatch: pytest.MonkeyPatch, *, kconfig_retry: bool) -> None:
-    """Opting in enables the existing Kconfig retry only for native kernel jobs."""
+    """Opting in enables Kconfig repair only for native kernel jobs."""
     mock_query(monkeypatch)
     jobs = eligible_jobs(PACKAGES, kconfig_retry=kconfig_retry)
     assert {(job["arch"], job["component"]) for job in jobs if job["kconfig_retry"]} == (
         {("x86_64", "kernel"), ("aarch64", "kernel")} if kconfig_retry else set()
     )
+
+
+def test_retry_policy_accepts_bounded_permutation_cap() -> None:
+    """The matrix parser accepts the planner's bounded fan-out policy."""
+    assert retry_policy({"retry": {"kconfig": True, "max-permutations": 8}})
+
+
+def test_retry_policy_rejects_unbounded_enabled_repair() -> None:
+    """Never enable Kconfig repair without a positive global cap."""
+    with pytest.raises(ValueError, match="positive integer"):
+        retry_policy({"retry": {"kconfig": True}})

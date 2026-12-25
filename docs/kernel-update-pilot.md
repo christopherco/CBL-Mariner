@@ -20,14 +20,21 @@ gh workflow run kernel-update-pilot.lock.yml -R christopherco/CBL-Mariner \
 ```
 
 If a newer eligible tag exists, the workflow prepares one paired update and
-builds `kernel` and `kernel-headers` directly with `azldev` on native x86_64 and
-Arm64 runners. A recognized kernel config failure can trigger one retry per
-architecture. The workflow opens a draft in `christopherco/CBL-Mariner` against
-its synchronized `4.0`; it never publishes RPMs or boot-tests them. No eligible
-tag means no builds or draft.
+builds `kernel-headers` and an initial `kernel` candidate directly with
+`azldev` on native x86_64 and Arm64 runners. For a recognized Kconfig failure,
+it resolves immutable upstream evidence and builds the complete deduplicated
+Cartesian product of generated and verified preserving alternatives, capped at
+eight permutations globally and bounded at four parallel builds. A passing
+initial build needs no permutation. The finalizer selects one passing
+generated-value configuration when possible; if every permutation fails, it
+preserves a concrete deterministic candidate in a **Blocked** draft. The
+workflow opens a draft in `christopherco/CBL-Mariner` against its synchronized
+`4.0`; it never publishes RPMs or boot-tests them. No eligible tag means no
+builds or draft.
 
-Review the source pin and checksum, the four build outcomes, and any proposed
-Kconfig changes.
+Review the source pin and checksum, the two header outcomes, the two initial
+kernel outcomes, every permutation's exact Kconfig changes and causal commits,
+and the selected result for each architecture.
 
 The workflow deliberately never force-pushes or rewrites the fork base. If fork
 `4.0` is ahead of or diverged from the captured upstream commit, the sync job

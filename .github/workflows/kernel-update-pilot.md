@@ -115,6 +115,8 @@ jobs:
       candidate_tree: ${{ steps.prepare.outputs.candidate_tree }}
       candidate_artifact: ${{ steps.share.outputs.artifact-id }}
       build_matrix: ${{ steps.prepare.outputs.build_matrix }}
+      header_matrix: ${{ steps.prepare.outputs.header_matrix }}
+      kernel_matrix: ${{ steps.prepare.outputs.kernel_matrix }}
       old_kernel_commit: ${{ steps.prepare.outputs.old_kernel_commit }}
       new_kernel_commit: ${{ steps.prepare.outputs.new_kernel_commit }}
     steps:
@@ -183,18 +185,19 @@ jobs:
             base/build/work/scratch/kernel-status
           if-no-files-found: error
           retention-days: 7
-  build_rpms:
+  build_headers:
     needs: [sync_fork_base, prepare_candidate]
     if: needs.prepare_candidate.outputs.candidate_tree != ''
-    name: ${{ matrix.component }} (${{ matrix.arch }})
+    name: kernel-headers (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 300
+    timeout-minutes: 45
     permissions:
       contents: read
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
-        include: ${{ fromJSON(needs.prepare_candidate.outputs.build_matrix || '[]') }}
+        include: ${{ fromJSON(needs.prepare_candidate.outputs.header_matrix || '[]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -217,29 +220,19 @@ jobs:
         with:
           artifact-ids: ${{ needs.prepare_candidate.outputs.candidate_artifact }}
           path: base/build/work/scratch
-      - name: Build and verify the candidate RPM
+      - name: Build and verify the candidate kernel-headers RPM
         id: rpm
         env:
           EXPECTED_ARCH: ${{ matrix.arch }}
-          COMPONENT: ${{ matrix.component }}
           BINARY: ${{ matrix.binary }}
-          KCONFIG_RETRY: ${{ matrix.kconfig_retry }}
           BASELINE_SHA: ${{ needs.sync_fork_base.outputs.baseline_sha }}
           CANDIDATE_TREE: ${{ needs.prepare_candidate.outputs.candidate_tree }}
-          OLD_KERNEL_COMMIT: ${{ needs.prepare_candidate.outputs.old_kernel_commit }}
-          NEW_KERNEL_COMMIT: ${{ needs.prepare_candidate.outputs.new_kernel_commit }}
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           if [[ "$(uname -m)" != "$EXPECTED_ARCH" ]]; then
             printf 'Expected native %s runner, got %s\n' "$EXPECTED_ARCH" "$(uname -m)" >&2
             exit 1
           fi
-          case "$COMPONENT" in
-            kernel) build_timeout=280m ;;
-            kernel-headers) build_timeout=25m ;;
-            *) printf 'Unexpected component: %s\n' "$COMPONENT" >&2; exit 1 ;;
-          esac
           if [[ "$(git rev-parse HEAD)" != "$BASELINE_SHA" ]]; then
             echo 'microsoft/azurelinux:4.0 moved after candidate preparation; rerun required.' >&2
             exit 1
@@ -252,59 +245,15 @@ jobs:
           git -c user.name='Azure Linux Automation' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
             -c core.hooksPath=/dev/null commit -m 'ci: stage validated kernel update for build'
           containers=.github/workflows/containers
-          kernel_update="$GITHUB_WORKSPACE/base/build/work/kernel-update-tools/scripts/ci/kernel/update"
           docker build --build-arg "UID=$(id -u)" \
             --build-arg "AZLDEV_VERSION=$(cat .azldev-version)" \
             -t localhost/azldev-runner -f "$containers/azldev-runner.Dockerfile" "$containers"
-          in_mock() {
-            timeout "$build_timeout" docker run --rm --cap-add=SYS_ADMIN --security-opt seccomp=unconfined \
-              --security-opt apparmor=unconfined -v "$GITHUB_WORKSPACE:/workdir" \
-              localhost/azldev-runner "$@"
-          }
-          build() {
-            in_mock azldev -C /workdir comp build -p "$COMPONENT"
-          }
-          result="$PWD/base/build/work/scratch/kernel-repair-evidence"
+          timeout 25m docker run --rm --cap-add=SYS_ADMIN --security-opt seccomp=unconfined \
+            --security-opt apparmor=unconfined -v "$GITHUB_WORKSPACE:/workdir" \
+            localhost/azldev-runner azldev -C /workdir comp build -p kernel-headers
+          result="$PWD/base/build/work/scratch/kernel-result-$GITHUB_RUN_ATTEMPT-kernel-headers-$EXPECTED_ARCH"
           mkdir -p "$result"
           : > "$result/notes.md"
-          if build; then
-            :
-          else
-            rc=$?
-            if [[ "$KCONFIG_RETRY" != true || "$COMPONENT" != kernel || "$rc" != 1 ]]; then
-              exit "$rc"
-            fi
-            shopt -s nullglob
-            logs=(base/build/work/kernel/*/rpm-build-*/build.log)
-            if [[ "${#logs[@]}" != 1 ]]; then
-              echo 'Expected exactly one fresh kernel RPM build log; refusing retry.' >&2
-              exit 1
-            fi
-            echo 'Kernel RPM failure diagnostics:'
-            grep -aE 'Kconfig symbols|Unsupported CONFIG_|Found .*config items|after generation|Mismatches found|Bad exit status|^error:' \
-              "${logs[0]}" | tail -n 40 | LC_ALL=C tr -cd '\11\12\40-\176' | sed 's/^/  /' || :
-            git diff --exit-code HEAD
-            timeout 5m python3 "$kernel_update/repair-kernel-config.py" "${logs[0]}" "$EXPECTED_ARCH" \
-              "$OLD_KERNEL_COMMIT" "$NEW_KERNEL_COMMIT" "$result/notes.md"
-            config="6.18-$EXPECTED_ARCH-azl.config"
-            bash "$kernel_update/refresh-kernel-retry.sh" "$EXPECTED_ARCH"
-            if [[ -d base/out ]]; then
-              mv base/out "$(mktemp -d "$PWD/base/build/work/scratch/failed-output.XXXXXX")/"
-            fi
-            echo 'Retrying the kernel build once with the proposed configuration.'
-            cp -- "base/comps/kernel/$config" "$result/repaired.config"
-            if build; then
-              :
-            else
-              rc=$?
-              if [[ "$rc" == 1 ]]; then
-                git diff --exit-code HEAD
-                echo retry-failed > "$result/status"
-                echo 'share=true' >> "$GITHUB_OUTPUT"
-              fi
-              exit "$rc"
-            fi
-          fi
           if [[ ! -d base/out/rpms || -z "$(find base/out/rpms -type f \
             -name "$BINARY-[0-9]*.${EXPECTED_ARCH}.rpm" -print -quit)" ]]; then
             printf 'No %s binary RPM produced for %s\n' "$BINARY" "$EXPECTED_ARCH" >&2
@@ -313,18 +262,350 @@ jobs:
           git diff --exit-code HEAD
           echo passed > "$result/status"
           echo 'share=true' >> "$GITHUB_OUTPUT"
-          printf '%s binary RPM verified for %s. No RPMs uploaded.\n' "$BINARY" "$EXPECTED_ARCH"
-      - name: Share RPM outcome and any Kconfig proposal
+          printf '%s binary RPM verified for %s. No RPMs uploaded.\n' \
+            "$BINARY" "$EXPECTED_ARCH" > "$result/notes.md"
+          cat -- "$result/notes.md"
+      - name: Share kernel-headers RPM outcome
         if: ${{ !cancelled() && steps.rpm.outputs.share == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: kernel-result-${{ github.run_attempt }}-${{ matrix.component }}-${{ matrix.arch }}
-          path: base/build/work/scratch/kernel-repair-evidence/
+          name: kernel-result-${{ github.run_attempt }}-kernel-headers-${{ matrix.arch }}
+          path: base/build/work/scratch/kernel-result-${{ github.run_attempt }}-kernel-headers-${{ matrix.arch }}/
+          if-no-files-found: error
+          retention-days: 7
+  probe_kernels:
+    needs: [sync_fork_base, prepare_candidate]
+    if: needs.prepare_candidate.outputs.candidate_tree != ''
+    name: kernel initial probe (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 300
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include: ${{ fromJSON(needs.prepare_candidate.outputs.kernel_matrix || '[]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: microsoft/azurelinux
+          ref: ${{ needs.sync_fork_base.outputs.baseline_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.prepare_candidate.outputs.candidate_artifact }}
+          path: base/build/work/scratch
+      - name: Build the initial kernel candidate
+        id: probe
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+          BINARY: ${{ matrix.binary }}
+          BASELINE_SHA: ${{ needs.sync_fork_base.outputs.baseline_sha }}
+          CANDIDATE_TREE: ${{ needs.prepare_candidate.outputs.candidate_tree }}
+        run: |
+          set -euo pipefail
+          if [[ "$(uname -m)" != "$EXPECTED_ARCH" ]]; then
+            printf 'Expected native %s runner, got %s\n' "$EXPECTED_ARCH" "$(uname -m)" >&2
+            exit 1
+          fi
+          if [[ "$(git rev-parse HEAD)" != "$BASELINE_SHA" ]]; then
+            echo 'microsoft/azurelinux:4.0 moved after candidate preparation; rerun required.' >&2
+            exit 1
+          fi
+          git apply --index base/build/work/scratch/kernel.patch
+          if [[ "$(git write-tree)" != "$CANDIDATE_TREE" ]]; then
+            echo 'Candidate tree differs from the prepared update' >&2
+            exit 1
+          fi
+          git -c user.name='Azure Linux Automation' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            -c core.hooksPath=/dev/null commit -m 'ci: stage kernel candidate for initial build'
+          containers=.github/workflows/containers
+          docker build --build-arg "UID=$(id -u)" \
+            --build-arg "AZLDEV_VERSION=$(cat .azldev-version)" \
+            -t localhost/azldev-runner -f "$containers/azldev-runner.Dockerfile" "$containers"
+          result="$PWD/base/build/work/scratch/kernel-probe-$GITHUB_RUN_ATTEMPT-kernel-$EXPECTED_ARCH"
+          mkdir -p "$result"
+          : > "$result/notes.md"
+          if timeout 280m docker run --rm --cap-add=SYS_ADMIN --security-opt seccomp=unconfined \
+            --security-opt apparmor=unconfined -v "$GITHUB_WORKSPACE:/workdir" \
+            localhost/azldev-runner azldev -C /workdir comp build -p kernel; then
+            if [[ ! -d base/out/rpms || -z "$(find base/out/rpms -type f \
+              -name "$BINARY-[0-9]*.${EXPECTED_ARCH}.rpm" -print -quit)" ]]; then
+              printf 'No %s binary RPM produced for %s\n' "$BINARY" "$EXPECTED_ARCH" >&2
+              exit 1
+            fi
+            echo passed > "$result/status"
+            echo "Initial $EXPECTED_ARCH kernel candidate RPM passed; no permutation is needed." > "$result/notes.md"
+          else
+            rc=$?
+            shopt -s nullglob
+            logs=(base/build/work/kernel/*/rpm-build-*/build.log)
+            if [[ "${#logs[@]}" != 1 ]]; then
+              printf 'Initial kernel build failed with rc=%s without exactly one RPM build log.\n' "$rc" >&2
+              exit 1
+            fi
+            cp -- "${logs[0]}" "$result/build.log"
+            echo failed > "$result/status"
+            printf 'Initial %s kernel candidate failed with rc=%s; planning complete Kconfig permutations.\n' \
+              "$EXPECTED_ARCH" "$rc" > "$result/notes.md"
+            echo 'Kernel RPM failure diagnostics:'
+            grep -aE 'Kconfig symbols|Unsupported CONFIG_|Found .*config items|after generation|Mismatches found|Bad exit status|^error:' \
+              "${logs[0]}" | tail -n 40 | LC_ALL=C tr -cd '\11\12\40-\176' | sed 's/^/  /' || :
+          fi
+          git diff --exit-code HEAD
+          echo 'share=true' >> "$GITHUB_OUTPUT"
+      - name: Share the initial kernel probe evidence
+        if: ${{ !cancelled() && steps.probe.outputs.share == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kernel-probe-${{ github.run_attempt }}-kernel-${{ matrix.arch }}
+          path: base/build/work/scratch/kernel-probe-${{ github.run_attempt }}-kernel-${{ matrix.arch }}/
+          if-no-files-found: error
+          retention-days: 7
+  plan_kconfig_permutations:
+    needs: [sync_fork_base, prepare_candidate, probe_kernels]
+    if: ${{ needs.prepare_candidate.result == 'success' && needs.probe_kernels.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      permutation_count: ${{ steps.plan.outputs.permutation_count }}
+      permutation_matrix: ${{ steps.plan.outputs.permutation_matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: microsoft/azurelinux
+          ref: ${{ needs.sync_fork_base.outputs.baseline_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Checkout kernel update tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: christopherco/CBL-Mariner
+          ref: ${{ github.sha }}
+          path: base/build/work/kernel-update-tools
+          sparse-checkout: |
+            scripts/ci/kernel/update
+          sparse-checkout-cone-mode: true
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.prepare_candidate.outputs.candidate_artifact }}
+          path: base/build/work/scratch
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: kernel-probe-${{ github.run_attempt }}-kernel-*
+          path: base/build/work/scratch
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Enumerate all bounded Kconfig permutations
+        id: plan
+        env:
+          BASELINE_SHA: ${{ needs.sync_fork_base.outputs.baseline_sha }}
+          CANDIDATE_TREE: ${{ needs.prepare_candidate.outputs.candidate_tree }}
+          OLD_KERNEL_COMMIT: ${{ needs.prepare_candidate.outputs.old_kernel_commit }}
+          NEW_KERNEL_COMMIT: ${{ needs.prepare_candidate.outputs.new_kernel_commit }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "$(git rev-parse HEAD)" != "$BASELINE_SHA" ]]; then
+            echo 'Upstream checkout does not match the captured baseline.' >&2
+            exit 1
+          fi
+          git apply --index base/build/work/scratch/kernel.patch
+          test "$(git write-tree)" = "$CANDIDATE_TREE"
+          git -c user.name='Azure Linux Automation' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            -c core.hooksPath=/dev/null commit -m 'ci: stage kernel candidate for Kconfig planning'
+          tools="$GITHUB_WORKSPACE/base/build/work/kernel-update-tools/scripts/ci/kernel/update"
+          scratch="$PWD/base/build/work/scratch"
+          plan_dir="$scratch/kernel-permutation-plan-$GITHUB_RUN_ATTEMPT"
+          matrix_file="$scratch/kernel-permutation-matrix.json"
+          plan_args=(
+            plan
+            --config-dir "$PWD"
+            --old "$OLD_KERNEL_COMMIT"
+            --target "$NEW_KERNEL_COMMIT"
+            --policy "$tools/update.toml"
+            --output-dir "$plan_dir"
+            --output "$matrix_file"
+            --summary "$GITHUB_STEP_SUMMARY"
+          )
+          for arch in x86_64 aarch64; do
+            probe_dir="$scratch/kernel-probe-$GITHUB_RUN_ATTEMPT-kernel-$arch"
+            case "$(cat -- "$probe_dir/status")" in
+              passed) ;;
+              failed)
+                test -s "$probe_dir/build.log"
+                plan_args+=(--failed-log "$arch=$probe_dir/build.log")
+                ;;
+              *) echo "Invalid initial kernel result for $arch." >&2; exit 1 ;;
+            esac
+          done
+          python3 "$tools/repair-kernel-config.py" "${plan_args[@]}"
+          permutation_count="$(python3 -c \
+            'import json,sys; print(json.load(open(sys.argv[1]))["permutation_count"])' \
+            "$plan_dir/manifest.json")"
+          permutation_matrix="$(cat -- "$matrix_file")"
+          printf 'permutation_count=%s\n' "$permutation_count" >> "$GITHUB_OUTPUT"
+          printf 'permutation_matrix=%s\n' "$permutation_matrix" >> "$GITHUB_OUTPUT"
+          printf 'Planned %s complete Kconfig permutation(s); the matrix is not truncated.\n' "$permutation_count"
+      - name: Share the Kconfig permutation plan
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kernel-permutation-plan-${{ github.run_attempt }}
+          path: base/build/work/scratch/kernel-permutation-plan-${{ github.run_attempt }}/
+          if-no-files-found: error
+          retention-days: 7
+  build_kconfig_permutations:
+    needs: [sync_fork_base, prepare_candidate, plan_kconfig_permutations]
+    if: needs.plan_kconfig_permutations.outputs.permutation_count != '0'
+    name: >-
+      Kconfig ${{ matrix.arch }} / ${{ matrix.permutation_id }} /
+      ${{ matrix.change_summary }} / ${{ matrix.causal_summary }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 300
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include: ${{ fromJSON(needs.plan_kconfig_permutations.outputs.permutation_matrix || '[]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: microsoft/azurelinux
+          ref: ${{ needs.sync_fork_base.outputs.baseline_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Checkout kernel update tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: christopherco/CBL-Mariner
+          ref: ${{ github.sha }}
+          path: base/build/work/kernel-update-tools
+          sparse-checkout: |
+            scripts/ci/kernel/update
+          sparse-checkout-cone-mode: true
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.prepare_candidate.outputs.candidate_artifact }}
+          path: base/build/work/scratch
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: kernel-permutation-plan-${{ github.run_attempt }}
+          path: base/build/work/scratch
+      - name: Build the labeled Kconfig permutation
+        id: rpm
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+          PERMUTATION_ID: ${{ matrix.permutation_id }}
+          PERMUTATION_LABEL: ${{ matrix.label }}
+          CHANGE_SUMMARY: ${{ matrix.change_summary }}
+          CAUSAL_SUMMARY: ${{ matrix.causal_summary }}
+          CONFIG_PATH: ${{ matrix.config_path }}
+          BASELINE_SHA: ${{ needs.sync_fork_base.outputs.baseline_sha }}
+          CANDIDATE_TREE: ${{ needs.prepare_candidate.outputs.candidate_tree }}
+        run: |
+          set -euo pipefail
+          if [[ "$(uname -m)" != "$EXPECTED_ARCH" ]]; then
+            printf 'Expected native %s runner, got %s\n' "$EXPECTED_ARCH" "$(uname -m)" >&2
+            exit 1
+          fi
+          if [[ "$(git rev-parse HEAD)" != "$BASELINE_SHA" ]]; then
+            echo 'microsoft/azurelinux:4.0 moved after permutation planning; rerun required.' >&2
+            exit 1
+          fi
+          git apply --index base/build/work/scratch/kernel.patch
+          test "$(git write-tree)" = "$CANDIDATE_TREE"
+          git -c user.name='Azure Linux Automation' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            -c core.hooksPath=/dev/null commit -m "ci: stage $PERMUTATION_ID"
+          tools="$GITHUB_WORKSPACE/base/build/work/kernel-update-tools/scripts/ci/kernel/update"
+          plan_dir="$PWD/base/build/work/scratch/kernel-permutation-plan-$GITHUB_RUN_ATTEMPT"
+          config="$plan_dir/$CONFIG_PATH"
+          metadata="$(dirname -- "$config")/permutation.json"
+          python3 - "$metadata" "$PERMUTATION_ID" "$EXPECTED_ARCH" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          row = json.loads(Path(sys.argv[1]).read_text())
+          if row["id"] != sys.argv[2] or row["arch"] != sys.argv[3]:
+              raise SystemExit("Permutation metadata does not match this matrix row")
+          PY
+          result="$PWD/base/build/work/scratch/kernel-permutation-result-$GITHUB_RUN_ATTEMPT-$PERMUTATION_ID"
+          mkdir -p "$result"
+          cp -- "$metadata" "$result/permutation.json"
+          cp -- "$config" "base/comps/kernel/6.18-$EXPECTED_ARCH-azl.config"
+          cp -- "base/comps/kernel/6.18-$EXPECTED_ARCH-azl.config" "$result/repaired.config"
+          printf 'Permutation %s (%s)\nExact config changes: %s\nCausal commits: %s\n' \
+            "$PERMUTATION_ID" "$EXPECTED_ARCH" "$CHANGE_SUMMARY" "$CAUSAL_SUMMARY" | tee "$result/notes.md"
+          printf '## %s\n\n- Architecture: `%s`\n- Label: %s\n- Changes: %s\n- Causal commits: %s\n' \
+            "$PERMUTATION_ID" "$EXPECTED_ARCH" "$PERMUTATION_LABEL" "$CHANGE_SUMMARY" "$CAUSAL_SUMMARY" \
+            >> "$GITHUB_STEP_SUMMARY"
+          containers=.github/workflows/containers
+          docker build --build-arg "UID=$(id -u)" \
+            --build-arg "AZLDEV_VERSION=$(cat .azldev-version)" \
+            -t localhost/azldev-runner -f "$containers/azldev-runner.Dockerfile" "$containers"
+          bash "$tools/refresh-kernel-retry.sh" "$EXPECTED_ARCH"
+          if timeout 280m docker run --rm --cap-add=SYS_ADMIN --security-opt seccomp=unconfined \
+            --security-opt apparmor=unconfined -v "$GITHUB_WORKSPACE:/workdir" \
+            localhost/azldev-runner azldev -C /workdir comp build -p kernel; then
+            if [[ ! -d base/out/rpms || -z "$(find base/out/rpms -type f \
+              -name "kernel-core-[0-9]*.${EXPECTED_ARCH}.rpm" -print -quit)" ]]; then
+              printf 'No kernel-core binary RPM produced for %s / %s\n' \
+                "$EXPECTED_ARCH" "$PERMUTATION_ID" >&2
+              exit 1
+            fi
+            echo passed > "$result/status"
+            outcome=passed
+          else
+            rc=$?
+            shopt -s nullglob
+            logs=(base/build/work/kernel/*/rpm-build-*/build.log)
+            if [[ "${#logs[@]}" != 1 ]]; then
+              printf '%s failed with rc=%s without exactly one RPM build log.\n' "$PERMUTATION_ID" "$rc" >&2
+              exit 1
+            fi
+            cp -- "${logs[0]}" "$result/build.log"
+            echo failed > "$result/status"
+            outcome=failed
+          fi
+          git diff --exit-code HEAD
+          printf 'Result: %s\n' "$outcome" | tee -a "$result/notes.md"
+          printf '\n- Result: **%s**\n' "$outcome" >> "$GITHUB_STEP_SUMMARY"
+          echo 'share=true' >> "$GITHUB_OUTPUT"
+      - name: Share the labeled permutation outcome
+        if: ${{ !cancelled() && steps.rpm.outputs.share == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kernel-permutation-result-${{ github.run_attempt }}-${{ matrix.permutation_id }}
+          path: base/build/work/scratch/kernel-permutation-result-${{ github.run_attempt }}-${{ matrix.permutation_id }}/
           if-no-files-found: error
           retention-days: 7
   finalize_candidate:
-    needs: [sync_fork_base, prepare_candidate, build_rpms]
-    if: ${{ !cancelled() && needs.prepare_candidate.result == 'success' && needs.build_rpms.result != 'skipped' }}
+    needs:
+      - sync_fork_base
+      - prepare_candidate
+      - build_headers
+      - probe_kernels
+      - plan_kconfig_permutations
+      - build_kconfig_permutations
+    if: >-
+      ${{ !cancelled() &&
+          needs.prepare_candidate.result == 'success' &&
+          needs.build_headers.result == 'success' &&
+          needs.probe_kernels.result == 'success' &&
+          needs.plan_kconfig_permutations.result == 'success' &&
+          (needs.build_kconfig_permutations.result == 'success' ||
+           needs.build_kconfig_permutations.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -355,7 +636,20 @@ jobs:
           path: base/build/work/scratch
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: kernel-result-${{ github.run_attempt }}-*
+          pattern: kernel-result-${{ github.run_attempt }}-kernel-headers-*
+          path: base/build/work/scratch
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: kernel-probe-${{ github.run_attempt }}-kernel-*
+          path: base/build/work/scratch
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: kernel-permutation-plan-${{ github.run_attempt }}
+          path: base/build/work/scratch
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.plan_kconfig_permutations.outputs.permutation_count != '0'
+        with:
+          pattern: kernel-permutation-result-${{ github.run_attempt }}-*
           path: base/build/work/scratch
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -466,23 +760,32 @@ read-only `scripts/ci/kernel/update` helper checkout; those helpers stay outside
 the candidate tree. Do not substitute the dispatch ref, its `GITHUB_SHA` event
 value, or an existing PR branch for the baseline.
 
-The workflow builds `kernel` and `kernel-headers` in parallel on native
-x86_64 and arm64 runners. Both headers builds must pass.
+The workflow builds `kernel-headers` and an initial `kernel` candidate on native
+x86_64 and arm64 runners. Both header builds and both initial kernel probe jobs
+must complete. A passing initial kernel build needs no Kconfig permutation.
 The `scripts/ci/kernel/update/update.toml` recipe holds the kernel's ref policy
 and expected RPMs. The matrix is checked against both baseline and candidate
 rendered specs using target-specific `azldev comp query` calls. An excluded
 target, missing expected RPM, or parse failure requires a maintainer.
-The only exception to requiring the selected kernel builds to pass is a recorded
-failed retry after a Kconfig proposal was applied; then publish a **Blocked** draft.
+For every failed initial kernel build, the planner diagnoses only recognized
+Kconfig policy output, resolves immutable upstream evidence, and emits the
+complete deduplicated Cartesian product of generated and verified
+policy-preserving alternatives. The configured global cap is 8; exceeding it
+must fail rather than truncate. Each alternative is rebuilt independently with
+bounded parallelism and its exact change, causal commit, and result are retained.
+The only exception to requiring a selected kernel build to pass is when every
+permutation for an architecture fails; then retain one deterministic concrete
+candidate and publish a **Blocked** draft.
 RPMs and SRPMs stay in each build runner's `base/out/` and are not uploaded.
 No eligible candidate means no build or draft.
-The kernel recipe opts into one retry per architecture for recognized Kconfig
-failures during kernel `%prep`. Kernel headers never retry. Verify upstream
-renames and disabled-symbol removals.
-For new tristate mismatches, prefer preserving the requested mode if a
-verified new dependency explains the change; otherwise try the generated value.
-Treat these choices as proposals requiring maintainer review even when they build.
-Do not retry outside recognized Kconfig diagnostics.
+Kernel headers are never repaired. Verify upstream renames and disabled-symbol
+removals. For a tristate mismatch, always include the Kconfig-generated value;
+include an option that preserves the requested mode only when upstream history
+verifies the minimal dependency promotion. Selection prefers a passing generated
+configuration, uses the deterministic least-invasive option among passing
+results, and keeps a clearly **Blocked** concrete option if none pass. Treat all
+choices as proposals requiring maintainer review. Never plan outside recognized
+Kconfig diagnostics or with incomplete build evidence.
 
 Open at most one draft PR in `christopherco/CBL-Mariner` against `4.0`. Use head
 branch `automation/4.0/kernel-update-<version>` and use `<version>` as the title
@@ -510,7 +813,7 @@ fork 4.0 branch, do not open another one.
    digest, changed-file list and a short **Validation** bullet list of checks
    actually run. Report the
    outcome separately for each architecture from `kernel-status`; never claim
-   a failed retry passed. If the status says **Blocked**, put that notice at
+   a failed permutation passed. If the status says **Blocked**, put that notice at
    the top of the draft. Keep every **Needs maintainer review** flag. Note that
    boot tests were not run. If `kernel-status` contains **Kconfig changes**,
    copy its bullets and full commit URLs into the PR description, one per
