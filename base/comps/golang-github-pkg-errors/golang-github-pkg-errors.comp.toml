@@ -1,0 +1,26 @@
+[components.golang-github-pkg-errors]
+
+[[components.golang-github-pkg-errors.overlays]]
+description = "Run TestStackTrace and TestStackTraceFormat instead of injecting t.Skip into them"
+type = "spec-search-replace"
+section = "%check"
+regex = '^(for test in "TestStackTrace".*|; do|awk -i inplace .*|done)$'
+[components.golang-github-pkg-errors.overlays.metadata]
+category = "azl-compatibility"
+upstream-status = "inapplicable"
+
+[[components.golang-github-pkg-errors.overlays]]
+description = "Pass constant format strings in tests so that the vet run by go test accepts them"
+type = "patch-add"
+source = "fix-test-format-strings.patch"
+[components.golang-github-pkg-errors.overlays.metadata]
+category = "azl-compatibility"
+upstream-status = "upstreamable"
+
+[[components.golang-github-pkg-errors.overlays]]
+description = "Accept the name newer Go compilers give an inlined closure in TestStackTrace"
+type = "patch-add"
+source = "fix-test-closure-name.patch"
+[components.golang-github-pkg-errors.overlays.metadata]
+category = "azl-compatibility"
+upstream-status = "upstreamable"
