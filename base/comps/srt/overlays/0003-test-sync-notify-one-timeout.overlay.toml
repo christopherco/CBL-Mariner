@@ -1,0 +1,10 @@
+# The test gave the notified thread 500 microseconds to finish, which is too
+# short on a busy builder.
+[metadata]
+category = "azl-compatibility"
+upstream-status = "upstreamable"
+
+[[overlays]]
+description = "Give the notified thread 500 ms to finish in SyncEvent.WaitForTwoNotifyOne"
+type = "patch-add"
+source = "../srt-test-sync-notify-one-timeout.patch"

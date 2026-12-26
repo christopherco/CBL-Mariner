@@ -1,0 +1,30 @@
+From 1332f4f6ec6adfa26ef42583e6e9097ecd690a02 Mon Sep 17 00:00:00 2001
+From: "github-actions[bot]" <github-actions[bot]@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 11:45:12 +0000
+Subject: [PATCH 2/2] tests: give the notified thread time to finish in
+ WaitForTwoNotifyOne
+
+The test allowed 500 microseconds between notify_one() and the end of the
+notified thread. On a busy machine the thread gets the signal but is not
+scheduled in time, and its future is still reported as timed out. Wait up to
+500 milliseconds, which is still well below the 3 second timeout of the
+thread that must not be notified.
+---
+ test/test_sync.cpp | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/test/test_sync.cpp b/test/test_sync.cpp
+index ffbbc2b..7460061 100644
+--- a/test/test_sync.cpp
++++ b/test/test_sync.cpp
+@@ -463,8 +463,8 @@ TEST(SyncEvent, WaitForTwoNotifyOne)
+     using wait_t = decltype(future_t().wait_for(chrono::microseconds(0)));
+ 
+     std::array<wait_t, 2> wait_state = {
+-        future_result[0].wait_for(chrono::microseconds(500)),
+-        future_result[1].wait_for(chrono::microseconds(500))
++        future_result[0].wait_for(chrono::milliseconds(500)),
++        future_result[1].wait_for(chrono::milliseconds(500))
+     };
+ 
+     cerr << "SyncEvent::WaitForTwoNotifyOne: NOTIFICATION came from " << notified_clients.size()
