@@ -1,0 +1,65 @@
+Load the git tests without dulwich.tests.
+
+python3-dulwich does not ship dulwich.tests. Define make_object locally and
+report dulwich's inherited object store tests as skipped when unavailable,
+instead of failing to load all of breezy.git.tests.
+
+diff -ru a/breezy/git/tests/test_mapping.py b/breezy/git/tests/test_mapping.py
+--- a/breezy/git/tests/test_mapping.py	2026-12-26 11:02:08.979175898 +0000
++++ b/breezy/git/tests/test_mapping.py	2026-12-26 11:02:09.108474145 +0000
+@@ -17,7 +17,6 @@
+ """Tests for mapping."""
+ 
+ from dulwich.objects import Blob, Commit, Tag, parse_timezone
+-from dulwich.tests.utils import make_object
+ 
+ from ...revision import Revision
+ from .. import tests
+@@ -32,6 +31,13 @@
+ )
+ 
+ 
++def make_object(cls, **attrs):
++    obj = cls()
++    for name, value in attrs.items():
++        setattr(obj, name, value)
++    return obj
++
++
+ class TestRevidConversionV1(tests.TestCase):
+     def test_simple_git_to_bzr_revision_id(self):
+         self.assertEqual(
+diff -ru a/breezy/git/tests/test_transportgit.py b/breezy/git/tests/test_transportgit.py
+--- a/breezy/git/tests/test_transportgit.py	2026-12-26 11:02:08.979515881 +0000
++++ b/breezy/git/tests/test_transportgit.py	2026-12-26 11:02:09.108616930 +0000
+@@ -17,12 +17,28 @@
+ """Tests for bzr-git's object store."""
+ 
+ from dulwich.objects import Blob
+-from dulwich.tests.test_object_store import PackBasedObjectStoreTests
+-from dulwich.tests.utils import make_object
+ 
+ from ...tests import TestCaseWithTransport
+ from ..transportgit import TransportObjectStore, TransportRefsContainer
+ 
++try:
++    from dulwich.tests.test_object_store import PackBasedObjectStoreTests
++except ModuleNotFoundError:
++
++    class PackBasedObjectStoreTests:
++        def tearDown(self):
++            pass
++
++        def test_dulwich_object_store_contract(self):
++            self.skipTest("dulwich.tests is not installed")
++
++
++def make_object(cls, **attrs):
++    obj = cls()
++    for name, value in attrs.items():
++        setattr(obj, name, value)
++    return obj
++
+ 
+ class TransportObjectStoreTests(PackBasedObjectStoreTests, TestCaseWithTransport):  # type: ignore
+     def setUp(self):

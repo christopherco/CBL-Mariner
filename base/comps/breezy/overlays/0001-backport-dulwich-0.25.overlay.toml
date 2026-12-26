@@ -1,0 +1,11 @@
+[metadata]
+category = "upstream-backport"
+upstream-status = "upstreamed"
+commits = [
+    { url = "https://github.com/breezy-team/breezy/commit/5efb0708fc51c9e855c81378f65706262c009974" },
+]
+
+[[overlays]]
+description = "Backport dulwich 0.25 support; without it brz fails to import its git support"
+type = "patch-add"
+source = "../breezy-dulwich-0.25.patch"

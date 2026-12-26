@@ -1,0 +1,8 @@
+[metadata]
+category = "azl-compatibility"
+upstream-status = "upstreamable"
+
+[[overlays]]
+description = "Load breezy.git.tests although python3-dulwich does not ship dulwich.tests"
+type = "patch-add"
+source = "../breezy-test-without-dulwich-tests.patch"
