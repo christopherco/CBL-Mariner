@@ -62,6 +62,6 @@ def test_retry_policy_accepts_bounded_permutation_cap() -> None:
 
 
 def test_retry_policy_rejects_unbounded_enabled_repair() -> None:
-    """Never enable Kconfig repair without a positive global cap."""
+    """Never enable Kconfig repair without a positive per-architecture cap."""
     with pytest.raises(ValueError, match="positive integer"):
         retry_policy({"retry": {"kconfig": True}})

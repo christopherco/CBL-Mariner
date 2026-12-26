@@ -10,14 +10,9 @@ if [[ "$(git rev-parse HEAD)" != "$BASELINE_SHA" ]]; then
 fi
 
 scratch="$PWD/base/build/work/scratch"
-plan_dir="$scratch/kernel-permutation-plan-$GITHUB_RUN_ATTEMPT"
-manifest="$plan_dir/manifest.json"
+plan_root="$scratch/kernel-permutation-plan-$GITHUB_RUN_ATTEMPT"
 selection="$scratch/kernel-permutation-selection.json"
 selected_configs="$scratch/kernel-selected-configs.tsv"
-if [[ ! -f "$manifest" ]]; then
-  echo 'Missing Kconfig permutation manifest; refusing draft.' >&2
-  exit 1
-fi
 
 for arch in x86_64 aarch64; do
   headers="$scratch/kernel-result-$GITHUB_RUN_ATTEMPT-kernel-headers-$arch"
@@ -27,23 +22,29 @@ for arch in x86_64 aarch64; do
   fi
 done
 
+# Each architecture plans alone, and only when its initial build failed. Combine
+# whatever was planned here; the probe results below decide who needed a plan.
+plans=()
+for arch in x86_64 aarch64; do
+  if [[ -e "$plan_root-$arch" ]]; then
+    plans+=(--plan "$arch=$plan_root-$arch/manifest.json")
+  fi
+done
 python3 "$update_dir/repair-kernel-config.py" select \
-  --manifest "$manifest" \
+  "${plans[@]}" \
   --results-root "$scratch" \
   --attempt "$GITHUB_RUN_ATTEMPT" \
   --output "$selection"
 
-python3 - "$manifest" "$selection" "$scratch" "$selected_configs" "$GITHUB_RUN_ATTEMPT" <<'PY'
+python3 - "$selection" "$scratch" "$selected_configs" "$GITHUB_RUN_ATTEMPT" <<'PY'
 import json
 import sys
 from pathlib import Path
 
-manifest_path, selection_path, scratch_path, selected_path, attempt = sys.argv[1:]
-manifest = json.loads(Path(manifest_path).read_text())
+selection_path, scratch_path, selected_path, attempt = sys.argv[1:]
 selection = json.loads(Path(selection_path).read_text())
 scratch = Path(scratch_path)
 selections = {entry["arch"]: entry for entry in selection["architectures"]}
-manifest_arches = {entry["arch"] for entry in manifest["permutations"]}
 selected = []
 for arch in ("x86_64", "aarch64"):
     probe = scratch / f"kernel-probe-{attempt}-kernel-{arch}"
@@ -53,7 +54,7 @@ for arch in ("x86_64", "aarch64"):
         raise SystemExit(f"Missing initial kernel RPM evidence for {arch}")
     status = status_file.read_text().strip()
     if status == "passed":
-        if arch in manifest_arches:
+        if arch in selections:
             raise SystemExit(f"Initial kernel build passed but {arch} has repair permutations")
         continue
     if status != "failed":
@@ -62,18 +63,18 @@ for arch in ("x86_64", "aarch64"):
     if not build_log.is_file() or not build_log.read_bytes():
         raise SystemExit(f"Missing initial kernel failure log for {arch}")
     if arch not in selections:
-        raise SystemExit(f"Failed initial kernel build for {arch} has no selected permutation")
+        raise SystemExit(f"Failed initial kernel build for {arch} has no Kconfig permutation plan")
     choice = selections[arch]
     selected.append(f"{arch}\t{choice['selected_config_path']}\t{choice['selected_id']}")
 Path(selected_path).write_text("\n".join(selected) + ("\n" if selected else ""))
 PY
 
-python3 - "$manifest" "$selection" "$scratch" "$scratch/kernel-status" "$GITHUB_RUN_ATTEMPT" <<'PY'
+python3 - "$selection" "$scratch" "$scratch/kernel-status" "$GITHUB_RUN_ATTEMPT" <<'PY'
 import json
 import sys
 from pathlib import Path
 
-manifest_path, selection_path, scratch_path, status_path, attempt = sys.argv[1:]
+selection_path, scratch_path, status_path, attempt = sys.argv[1:]
 selection = json.loads(Path(selection_path).read_text())
 scratch = Path(scratch_path)
 status = Path(status_path)
@@ -123,7 +124,7 @@ git -c user.name='Azure Linux Automation' -c user.email='41898282+github-actions
 proposed=()
 while IFS=$'\t' read -r arch config_relative permutation_id; do
   [[ -n "$arch" ]] || continue
-  config="$plan_dir/$config_relative"
+  config="$plan_root-$arch/$config_relative"
   [[ -f "$config" ]] || {
     echo "Missing selected config for $arch permutation $permutation_id." >&2
     exit 1

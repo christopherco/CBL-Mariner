@@ -11,5 +11,6 @@ kernel-headers = "kernel-headers"
 [retry]
 # Build bounded, evidence-backed Kconfig repair permutations; never retry headers.
 kconfig = true
-# Fail before building if the complete, deduplicated Cartesian product exceeds this cap.
+# Applies to each architecture separately. Fail before building any permutation if
+# its complete, deduplicated Cartesian product exceeds this cap; never truncate it.
 max-permutations = 8

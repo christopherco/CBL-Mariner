@@ -808,12 +808,17 @@ def policy_cap(path: Path) -> int:
     return cap
 
 
-def parse_arch_log(value: str) -> tuple[str, Path]:
-    """Parse an ARCH=PATH planner argument."""
-    arch, separator, raw_path = value.partition("=")
-    if separator != "=" or arch not in RUNNERS or not raw_path:
-        raise ValueError(f"Expected ARCH=PATH for one of {sorted(RUNNERS)}, got {value!r}")
-    return arch, Path(raw_path)
+def parse_arch_plans(values: Sequence[str]) -> dict[str, Path]:
+    """Parse ARCH=PATH selector arguments, one plan per architecture."""
+    plans: dict[str, Path] = {}
+    for value in values:
+        arch, separator, raw_path = value.partition("=")
+        if separator != "=" or arch not in RUNNERS or not raw_path:
+            raise ValueError(f"Expected ARCH=PATH for one of {sorted(RUNNERS)}, got {value!r}")
+        if arch in plans:
+            raise ValueError(f"Duplicate Kconfig permutation plan for {arch}")
+        plans[arch] = Path(raw_path)
+    return plans
 
 
 def write_plan(
@@ -822,7 +827,7 @@ def write_plan(
     cap: int,
     summary: Path | None,
 ) -> dict[str, object]:
-    """Persist permutation configs and the matrix manifest."""
+    """Persist one architecture's permutation configs and matrix manifest."""
     if len(permutations) > cap:
         raise ValueError(
             f"{len(permutations)} unique Kconfig permutations exceed the configured cap {cap}; "
@@ -881,18 +886,15 @@ def write_plan(
     if summary is not None:
         with summary.open("a") as stream:
             stream.write("## Kconfig permutations\n\n")
-            if not manifest_rows:
-                stream.write("No Kconfig repair permutations were needed.\n")
-            else:
-                stream.write("| Permutation | Architecture | Exact config changes | Causal commit |\n")
-                stream.write("|---|---|---|---|\n")
-                for row in matrix:
-                    change_summary = str(row["change_summary"]).replace(" | ", "<br>")
-                    causal_summary = str(row["causal_summary"]).replace(" | ", "<br>")
-                    stream.write(
-                        f"| `{row['permutation_id']}` | `{row['arch']}` | "
-                        f"{change_summary} | {causal_summary} |\n"
-                    )
+            stream.write("| Permutation | Architecture | Exact config changes | Causal commit |\n")
+            stream.write("|---|---|---|---|\n")
+            for row in matrix:
+                change_summary = str(row["change_summary"]).replace(" | ", "<br>")
+                causal_summary = str(row["causal_summary"]).replace(" | ", "<br>")
+                stream.write(
+                    f"| `{row['permutation_id']}` | `{row['arch']}` | "
+                    f"{change_summary} | {causal_summary} |\n"
+                )
     return manifest
 
 
@@ -941,8 +943,8 @@ def select_permutations(
     }
 
 
-def load_plan_manifest(manifest_path: Path) -> list[dict[str, object]]:
-    """Validate and return the complete permutation manifest."""
+def load_plan_manifest(arch: str, manifest_path: Path) -> list[dict[str, object]]:
+    """Validate and return one architecture's complete permutation manifest."""
     manifest = json.loads(manifest_path.read_text())
     if not isinstance(manifest, dict):
         raise TypeError("Invalid Kconfig permutation manifest")
@@ -950,16 +952,15 @@ def load_plan_manifest(manifest_path: Path) -> list[dict[str, object]]:
         raise ValueError("Unsupported Kconfig permutation manifest version")
     cap = integer_field(manifest.get("cap"), "manifest.cap")
     permutations = record_list_field(manifest.get("permutations"), "manifest.permutations")
-    if cap < 1 or len(permutations) > cap:
-        raise ValueError("Invalid Kconfig permutation cap or manifest count")
+    if not 1 <= len(permutations) <= cap:
+        raise ValueError(f"Invalid Kconfig permutation cap or manifest count for {arch}")
     if integer_field(manifest.get("permutation_count"), "manifest.permutation_count") != len(permutations):
         raise ValueError("Kconfig permutation manifest count does not match its entries")
     permutation_ids = [string_field(row.get("id"), "manifest.permutation.id") for row in permutations]
     if len(set(permutation_ids)) != len(permutation_ids):
         raise ValueError("Kconfig permutation manifest contains missing or duplicate IDs")
-    architectures = {string_field(row.get("arch"), "manifest.permutation.arch") for row in permutations}
-    if set(architectures) - RUNNERS.keys():
-        raise ValueError("Kconfig permutation manifest contains an unexpected architecture")
+    if {string_field(row.get("arch"), "manifest.permutation.arch") for row in permutations} != {arch}:
+        raise ValueError(f"Kconfig permutation manifest for {arch} contains another architecture")
     return permutations
 
 
@@ -996,13 +997,11 @@ def permutation_result_status(
     return status
 
 
-def select_results(manifest_path: Path, results_root: Path, attempt: str) -> dict[str, object]:
-    """Validate all artifacts and select each failed architecture independently."""
-    permutations = load_plan_manifest(manifest_path)
-    architectures = sorted({str(row["arch"]) for row in permutations})
+def select_results(plans: Mapping[str, Path], results_root: Path, attempt: str) -> dict[str, object]:
+    """Combine per-architecture plans, requiring every result, and select each independently."""
     selections = []
-    for arch in architectures:
-        arch_rows = [row for row in permutations if row["arch"] == arch]
+    for arch, manifest_path in sorted(plans.items()):
+        arch_rows = load_plan_manifest(arch, manifest_path)
         statuses = {
             string_field(row["id"], "manifest.permutation.id"): permutation_result_status(
                 row, manifest_path, results_root, attempt
@@ -1019,22 +1018,11 @@ def select_results(manifest_path: Path, results_root: Path, attempt: str) -> dic
 
 
 def plan_command(args: argparse.Namespace) -> None:
-    """Create the complete bounded permutation manifest and config bundle."""
+    """Plan one failed architecture; the permutation cap applies to it alone."""
     cap = policy_cap(args.policy)
-    config_dir = args.config_dir
-    all_permutations: list[dict[str, object]] = []
-    for value in args.failed_log:
-        arch, log = parse_arch_log(value)
-        config = config_dir / "base" / "comps" / "kernel" / f"6.18-{arch}-azl.config"
-        all_permutations.extend(
-            plan_arch(log, config, arch, (args.old, args.target), cap)
-        )
-        if len(all_permutations) > cap:
-            raise ValueError(
-                f"{len(all_permutations)} unique Kconfig permutations exceed the configured cap {cap}; "
-                "maintainer review required"
-            )
-    manifest = write_plan(args.output_dir, all_permutations, cap, args.summary)
+    config = args.config_dir / "base" / "comps" / "kernel" / f"6.18-{args.arch}-azl.config"
+    permutations = plan_arch(args.failed_log, config, args.arch, (args.old, args.target), cap)
+    manifest = write_plan(args.output_dir, permutations, cap, args.summary)
     args.output.write_text(json.dumps(manifest["matrix"], separators=(",", ":")) + "\n")
 
 
@@ -1042,7 +1030,7 @@ def select_command(args: argparse.Namespace) -> None:
     """Select concrete configs from complete mutation and build evidence."""
     args.output.write_text(
         json.dumps(
-            select_results(args.manifest, args.results_root, args.attempt),
+            select_results(parse_arch_plans(args.plan), args.results_root, args.attempt),
             indent=2,
             sort_keys=True,
         )
@@ -1054,8 +1042,9 @@ def main() -> None:
     """Plan or select Kconfig repair permutations."""
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
-    plan = subparsers.add_parser("plan", help="Plan all bounded repair permutations")
-    plan.add_argument("--failed-log", action="append", default=[], help="ARCH=PATH for an initial failed build")
+    plan = subparsers.add_parser("plan", help="Plan one architecture's bounded repair permutations")
+    plan.add_argument("--arch", choices=sorted(RUNNERS), required=True)
+    plan.add_argument("--failed-log", type=Path, required=True, help="RPM log of its failed initial build")
     plan.add_argument("--config-dir", type=Path, required=True)
     plan.add_argument("--old", required=True)
     plan.add_argument("--target", required=True)
@@ -1065,7 +1054,9 @@ def main() -> None:
     plan.add_argument("--summary", type=Path)
     plan.set_defaults(handler=plan_command)
     select = subparsers.add_parser("select", help="Select complete permutation outcomes")
-    select.add_argument("--manifest", type=Path, required=True)
+    select.add_argument(
+        "--plan", action="append", default=[], help="ARCH=MANIFEST for each architecture that planned repairs"
+    )
     select.add_argument("--results-root", type=Path, required=True)
     select.add_argument("--attempt", required=True)
     select.add_argument("--output", type=Path, required=True)

@@ -116,7 +116,8 @@ jobs:
       candidate_artifact: ${{ steps.share.outputs.artifact-id }}
       build_matrix: ${{ steps.prepare.outputs.build_matrix }}
       header_matrix: ${{ steps.prepare.outputs.header_matrix }}
-      kernel_matrix: ${{ steps.prepare.outputs.kernel_matrix }}
+      kernel_matrix_x86_64: ${{ steps.prepare.outputs.kernel_matrix_x86_64 }}
+      kernel_matrix_aarch64: ${{ steps.prepare.outputs.kernel_matrix_aarch64 }}
       old_kernel_commit: ${{ steps.prepare.outputs.old_kernel_commit }}
       new_kernel_commit: ${{ steps.prepare.outputs.new_kernel_commit }}
     steps:
@@ -273,7 +274,10 @@ jobs:
           path: base/build/work/scratch/kernel-result-${{ github.run_attempt }}-kernel-headers-${{ matrix.arch }}/
           if-no-files-found: error
           retention-days: 7
-  probe_kernels:
+  # Each architecture runs its own probe -> plan -> build chain, so neither waits
+  # for the other. The aarch64 jobs reuse the x86_64 definitions through YAML
+  # anchors; `gh aw compile` expands them into ordinary jobs in the lock file.
+  probe_kernel_x86_64: &probe_kernel
     needs: [sync_fork_base, prepare_candidate]
     if: needs.prepare_candidate.outputs.candidate_tree != ''
     name: kernel initial probe (${{ matrix.arch }})
@@ -281,11 +285,11 @@ jobs:
     timeout-minutes: 300
     permissions:
       contents: read
+    outputs:
+      outcome: ${{ steps.probe.outputs.outcome }}
     strategy:
-      fail-fast: false
-      max-parallel: 2
       matrix:
-        include: ${{ fromJSON(needs.prepare_candidate.outputs.kernel_matrix || '[]') }}
+        include: ${{ fromJSON(needs.prepare_candidate.outputs.kernel_matrix_x86_64 || '[]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -355,7 +359,7 @@ jobs:
               "${logs[0]}" | tail -n 40 | LC_ALL=C tr -cd '\11\12\40-\176' | sed 's/^/  /' || :
           fi
           git diff --exit-code HEAD
-          echo 'share=true' >> "$GITHUB_OUTPUT"
+          printf 'outcome=%s\nshare=true\n' "$(cat -- "$result/status")" >> "$GITHUB_OUTPUT"
       - name: Share the initial kernel probe evidence
         if: ${{ !cancelled() && steps.probe.outputs.share == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -364,16 +368,24 @@ jobs:
           path: base/build/work/scratch/kernel-probe-${{ github.run_attempt }}-kernel-${{ matrix.arch }}/
           if-no-files-found: error
           retention-days: 7
-  plan_kconfig_permutations:
-    needs: [sync_fork_base, prepare_candidate, probe_kernels]
-    if: ${{ needs.prepare_candidate.result == 'success' && needs.probe_kernels.result == 'success' }}
+  probe_kernel_aarch64:
+    <<: *probe_kernel
+    strategy:
+      matrix:
+        include: ${{ fromJSON(needs.prepare_candidate.outputs.kernel_matrix_aarch64 || '[]') }}
+  # Skipped when the initial build passed: that architecture plans nothing.
+  plan_kconfig_x86_64: &plan_kconfig
+    needs: [sync_fork_base, prepare_candidate, probe_kernel_x86_64]
+    if: needs.probe_kernel_x86_64.outputs.outcome == 'failed'
+    name: Kconfig plan (x86_64)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
     outputs:
-      permutation_count: ${{ steps.plan.outputs.permutation_count }}
       permutation_matrix: ${{ steps.plan.outputs.permutation_matrix }}
+    env:
+      PLAN_ARCH: x86_64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -398,8 +410,8 @@ jobs:
           path: base/build/work/scratch
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: kernel-probe-${{ github.run_attempt }}-kernel-*
-          path: base/build/work/scratch
+          name: kernel-probe-${{ github.run_attempt }}-kernel-${{ env.PLAN_ARCH }}
+          path: base/build/work/scratch/kernel-probe-${{ github.run_attempt }}-kernel-${{ env.PLAN_ARCH }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
@@ -423,47 +435,49 @@ jobs:
             -c core.hooksPath=/dev/null commit -m 'ci: stage kernel candidate for Kconfig planning'
           tools="$GITHUB_WORKSPACE/base/build/work/kernel-update-tools/scripts/ci/kernel/update"
           scratch="$PWD/base/build/work/scratch"
-          plan_dir="$scratch/kernel-permutation-plan-$GITHUB_RUN_ATTEMPT"
+          probe_dir="$scratch/kernel-probe-$GITHUB_RUN_ATTEMPT-kernel-$PLAN_ARCH"
+          if [[ "$(cat -- "$probe_dir/status")" != failed || ! -s "$probe_dir/build.log" ]]; then
+            echo "Missing initial kernel failure evidence for $PLAN_ARCH." >&2
+            exit 1
+          fi
+          # The artifact holds its own named directory, so every consumer unpacks it
+          # to the same path whether one architecture planned or both did.
+          plan_name="kernel-permutation-plan-$GITHUB_RUN_ATTEMPT-$PLAN_ARCH"
+          plan_dir="$scratch/kernel-permutation-plan-artifact-$GITHUB_RUN_ATTEMPT-$PLAN_ARCH/$plan_name"
           matrix_file="$scratch/kernel-permutation-matrix.json"
-          plan_args=(
-            plan
-            --config-dir "$PWD"
-            --old "$OLD_KERNEL_COMMIT"
-            --target "$NEW_KERNEL_COMMIT"
-            --policy "$tools/update.toml"
-            --output-dir "$plan_dir"
-            --output "$matrix_file"
+          python3 "$tools/repair-kernel-config.py" plan \
+            --arch "$PLAN_ARCH" \
+            --failed-log "$probe_dir/build.log" \
+            --config-dir "$PWD" \
+            --old "$OLD_KERNEL_COMMIT" \
+            --target "$NEW_KERNEL_COMMIT" \
+            --policy "$tools/update.toml" \
+            --output-dir "$plan_dir" \
+            --output "$matrix_file" \
             --summary "$GITHUB_STEP_SUMMARY"
-          )
-          for arch in x86_64 aarch64; do
-            probe_dir="$scratch/kernel-probe-$GITHUB_RUN_ATTEMPT-kernel-$arch"
-            case "$(cat -- "$probe_dir/status")" in
-              passed) ;;
-              failed)
-                test -s "$probe_dir/build.log"
-                plan_args+=(--failed-log "$arch=$probe_dir/build.log")
-                ;;
-              *) echo "Invalid initial kernel result for $arch." >&2; exit 1 ;;
-            esac
-          done
-          python3 "$tools/repair-kernel-config.py" "${plan_args[@]}"
           permutation_count="$(python3 -c \
             'import json,sys; print(json.load(open(sys.argv[1]))["permutation_count"])' \
             "$plan_dir/manifest.json")"
           permutation_matrix="$(cat -- "$matrix_file")"
-          printf 'permutation_count=%s\n' "$permutation_count" >> "$GITHUB_OUTPUT"
           printf 'permutation_matrix=%s\n' "$permutation_matrix" >> "$GITHUB_OUTPUT"
-          printf 'Planned %s complete Kconfig permutation(s); the matrix is not truncated.\n' "$permutation_count"
+          printf 'Planned %s complete Kconfig permutation(s) for %s; the matrix is not truncated.\n' \
+            "$permutation_count" "$PLAN_ARCH"
       - name: Share the Kconfig permutation plan
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: kernel-permutation-plan-${{ github.run_attempt }}
-          path: base/build/work/scratch/kernel-permutation-plan-${{ github.run_attempt }}/
+          name: kernel-permutation-plan-${{ github.run_attempt }}-${{ env.PLAN_ARCH }}
+          path: base/build/work/scratch/kernel-permutation-plan-artifact-${{ github.run_attempt }}-${{ env.PLAN_ARCH }}/
           if-no-files-found: error
           retention-days: 7
-  build_kconfig_permutations:
-    needs: [sync_fork_base, prepare_candidate, plan_kconfig_permutations]
-    if: needs.plan_kconfig_permutations.outputs.permutation_count != '0'
+  plan_kconfig_aarch64:
+    <<: *plan_kconfig
+    needs: [sync_fork_base, prepare_candidate, probe_kernel_aarch64]
+    if: needs.probe_kernel_aarch64.outputs.outcome == 'failed'
+    name: Kconfig plan (aarch64)
+    env:
+      PLAN_ARCH: aarch64
+  build_kconfig_x86_64: &build_kconfig
+    needs: [sync_fork_base, prepare_candidate, plan_kconfig_x86_64]
     name: >-
       Kconfig ${{ matrix.arch }} / ${{ matrix.permutation_id }} /
       ${{ matrix.change_summary }} / ${{ matrix.causal_summary }}
@@ -475,7 +489,7 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        include: ${{ fromJSON(needs.plan_kconfig_permutations.outputs.permutation_matrix || '[]') }}
+        include: ${{ fromJSON(needs.plan_kconfig_x86_64.outputs.permutation_matrix || '[]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -500,8 +514,8 @@ jobs:
           path: base/build/work/scratch
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: kernel-permutation-plan-${{ github.run_attempt }}
-          path: base/build/work/scratch/kernel-permutation-plan-${{ github.run_attempt }}
+          name: kernel-permutation-plan-${{ github.run_attempt }}-${{ matrix.arch }}
+          path: base/build/work/scratch
       - name: Build the labeled Kconfig permutation
         id: rpm
         env:
@@ -528,7 +542,7 @@ jobs:
           git -c user.name='Azure Linux Automation' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
             -c core.hooksPath=/dev/null commit -m "ci: stage $PERMUTATION_ID"
           tools="$GITHUB_WORKSPACE/base/build/work/kernel-update-tools/scripts/ci/kernel/update"
-          plan_dir="$PWD/base/build/work/scratch/kernel-permutation-plan-$GITHUB_RUN_ATTEMPT"
+          plan_dir="$PWD/base/build/work/scratch/kernel-permutation-plan-$GITHUB_RUN_ATTEMPT-$EXPECTED_ARCH"
           config="$plan_dir/$CONFIG_PATH"
           metadata="$(dirname -- "$config")/permutation.json"
           python3 - "$metadata" "$PERMUTATION_ID" "$EXPECTED_ARCH" <<'PY'
@@ -592,22 +606,37 @@ jobs:
           path: base/build/work/scratch/kernel-permutation-artifact-${{ github.run_attempt }}-${{ matrix.permutation_id }}/
           if-no-files-found: error
           retention-days: 7
+  build_kconfig_aarch64:
+    <<: *build_kconfig
+    needs: [sync_fork_base, prepare_candidate, plan_kconfig_aarch64]
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include: ${{ fromJSON(needs.plan_kconfig_aarch64.outputs.permutation_matrix || '[]') }}
   finalize_candidate:
     needs:
       - sync_fork_base
       - prepare_candidate
       - build_headers
-      - probe_kernels
-      - plan_kconfig_permutations
-      - build_kconfig_permutations
+      - probe_kernel_x86_64
+      - probe_kernel_aarch64
+      - plan_kconfig_x86_64
+      - plan_kconfig_aarch64
+      - build_kconfig_x86_64
+      - build_kconfig_aarch64
+    # Waits for both architectures. Skipped plan and build jobs mean that initial
+    # build passed; any failure or cancellation publishes nothing. Keep this bare:
+    # gh-aw folds it with a trailing newline, and GitHub's parser turns an
+    # expression marker followed by any text into a string, not a boolean.
     if: >-
-      ${{ !cancelled() &&
-          needs.prepare_candidate.result == 'success' &&
-          needs.build_headers.result == 'success' &&
-          needs.probe_kernels.result == 'success' &&
-          needs.plan_kconfig_permutations.result == 'success' &&
-          (needs.build_kconfig_permutations.result == 'success' ||
-           needs.build_kconfig_permutations.result == 'skipped') }}
+      !cancelled() &&
+      needs.prepare_candidate.result == 'success' &&
+      needs.build_headers.result == 'success' &&
+      needs.probe_kernel_x86_64.result == 'success' &&
+      needs.probe_kernel_aarch64.result == 'success' &&
+      !contains(needs.*.result, 'failure') &&
+      !contains(needs.*.result, 'cancelled')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -636,20 +665,31 @@ jobs:
         with:
           artifact-ids: ${{ needs.prepare_candidate.outputs.candidate_artifact }}
           path: base/build/work/scratch
+      # Evidence that must exist is fetched by exact name, so a gap fails here.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: kernel-result-${{ github.run_attempt }}-kernel-headers-*
+          name: kernel-result-${{ github.run_attempt }}-kernel-headers-x86_64
+          path: base/build/work/scratch/kernel-result-${{ github.run_attempt }}-kernel-headers-x86_64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kernel-result-${{ github.run_attempt }}-kernel-headers-aarch64
+          path: base/build/work/scratch/kernel-result-${{ github.run_attempt }}-kernel-headers-aarch64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kernel-probe-${{ github.run_attempt }}-kernel-x86_64
+          path: base/build/work/scratch/kernel-probe-${{ github.run_attempt }}-kernel-x86_64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kernel-probe-${{ github.run_attempt }}-kernel-aarch64
+          path: base/build/work/scratch/kernel-probe-${{ github.run_attempt }}-kernel-aarch64
+      # Zero, one or two plans, and their results, each unpack to a fixed path.
+      # finalize-kernel-retry.sh decides which ones the probe results require.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: kernel-permutation-plan-${{ github.run_attempt }}-*
           path: base/build/work/scratch
+          merge-multiple: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: kernel-probe-${{ github.run_attempt }}-kernel-*
-          path: base/build/work/scratch
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: kernel-permutation-plan-${{ github.run_attempt }}
-          path: base/build/work/scratch/kernel-permutation-plan-${{ github.run_attempt }}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: needs.plan_kconfig_permutations.outputs.permutation_count != '0'
         with:
           pattern: kernel-permutation-result-${{ github.run_attempt }}-*
           path: base/build/work/scratch
@@ -764,8 +804,12 @@ the candidate tree. Do not substitute the dispatch ref, its `GITHUB_SHA` event
 value, or an existing PR branch for the baseline.
 
 The workflow builds `kernel-headers` and an initial `kernel` candidate on native
-x86_64 and arm64 runners. Both header builds and both initial kernel probe jobs
-must complete. A passing initial kernel build needs no Kconfig permutation.
+x86_64 and arm64 runners. Each architecture runs its own initial kernel build,
+Kconfig plan and permutation builds without waiting for the other, and plans
+nothing when its initial build passes. Finalization waits for both header builds
+and both architectures. If planning is refused or a job breaks on one
+architecture, the other still finishes and keeps its results, but no draft is
+published.
 The `scripts/ci/kernel/update/update.toml` recipe holds the kernel's ref policy
 and expected RPMs. The matrix is checked against both baseline and candidate
 rendered specs using target-specific `azldev comp query` calls. An excluded
@@ -773,9 +817,10 @@ target, missing expected RPM, or parse failure requires a maintainer.
 For every failed initial kernel build, the planner diagnoses only recognized
 Kconfig policy output, resolves immutable upstream evidence, and emits the
 complete deduplicated Cartesian product of generated and verified
-policy-preserving alternatives. The configured global cap is 8; exceeding it
-must fail rather than truncate. Each alternative is rebuilt independently with
-bounded parallelism and its exact change, causal commit, and result are retained.
+policy-preserving alternatives. Each architecture has its own configured cap of 8
+permutations; exceeding it must fail rather than truncate. Each alternative is
+rebuilt independently, at most four at once per architecture, and its exact
+change, causal commit, and result are retained.
 An architecture-specific `make listnewconfig` wrapper may contain one or more
 exact generated assignment lines. Each line is retained as a fixed addition in
 every permutation only after verifying that its symbol is absent from the old

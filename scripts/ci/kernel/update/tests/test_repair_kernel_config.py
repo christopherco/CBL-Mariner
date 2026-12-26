@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import runpy
 from pathlib import Path
@@ -20,6 +21,8 @@ diagnose = helper["diagnose"]
 mismatch_options = helper["mismatch_options"]
 new_item_changes = helper["new_item_changes"]
 new_item_evidence = helper["new_item_evidence"]
+parse_arch_plans = helper["parse_arch_plans"]
+plan_command = helper["plan_command"]
 select_results = helper["select_results"]
 select_permutations = helper["select_permutations"]
 write_plan = helper["write_plan"]
@@ -594,40 +597,150 @@ def test_final_selection_rejects_missing_permutation_result() -> None:
         )
 
 
-def test_result_selection_requires_complete_artifact(tmp_path: Path) -> None:
-    """Accept complete evidence and reject a missing result file."""
-    plan_dir = tmp_path / "plan"
-    permutation_id = "aarch64-p01-generated"
-    config_relative = f"aarch64/{permutation_id}/6.18-aarch64-azl.config"
-    config = plan_dir / config_relative
-    config.parent.mkdir(parents=True)
-    config.write_text("CONFIG_EXAMPLE=m\n")
-    row = {
-        "id": permutation_id,
-        "arch": "aarch64",
-        "config_path": config_relative,
-        "preserve_count": 0,
-        "change_count": 1,
-        "changes": [],
-        "causal_urls": [],
-        "label": "EXAMPLE=generated-m",
-    }
+def complete_plan(root: Path, arch: str, statuses: list[str]) -> Path:
+    """Write one architecture's plan with a complete result for each status."""
+    plan_dir = root / f"kernel-permutation-plan-1-{arch}"
+    rows = []
+    for number, status in enumerate(statuses, start=1):
+        permutation_id = f"{arch}-p{number:02d}-generated"
+        config_relative = f"{arch}/{permutation_id}/6.18-{arch}-azl.config"
+        config = plan_dir / config_relative
+        config.parent.mkdir(parents=True)
+        config.write_text(f"CONFIG_EXAMPLE_{number}=m\n")
+        row = {
+            "id": permutation_id,
+            "arch": arch,
+            "config_path": config_relative,
+            "preserve_count": 0,
+            "change_count": 1,
+            "changes": [],
+            "causal_urls": [],
+            "label": "EXAMPLE=generated-m",
+        }
+        rows.append(row)
+        result_dir = root / f"kernel-permutation-result-1-{permutation_id}"
+        result_dir.mkdir()
+        (result_dir / "status").write_text(f"{status}\n")
+        (result_dir / "permutation.json").write_text(json.dumps(row))
+        (result_dir / "repaired.config").write_bytes(config.read_bytes())
+        (result_dir / "notes.md").write_text(f"{permutation_id} {status}.\n")
+        if status == "failed":
+            (result_dir / "build.log").write_text("error: Bad exit status\n")
     manifest = plan_dir / "manifest.json"
     manifest.write_text(
-        json.dumps({"version": 1, "cap": 8, "permutation_count": 1, "permutations": [row]})
+        json.dumps({"version": 1, "cap": 8, "permutation_count": len(rows), "permutations": rows})
     )
-    result_dir = tmp_path / f"kernel-permutation-result-1-{permutation_id}"
-    result_dir.mkdir()
-    (result_dir / "status").write_text("passed\n")
-    (result_dir / "permutation.json").write_text(json.dumps(row))
-    (result_dir / "repaired.config").write_bytes(config.read_bytes())
-    notes = result_dir / "notes.md"
-    notes.write_text(f"{permutation_id} passed.\n")
+    return manifest
 
-    selection = select_results(manifest, tmp_path, "1")
+
+def test_result_selection_requires_complete_artifact(tmp_path: Path) -> None:
+    """Accept complete evidence and reject a missing result file."""
+    plans = {"aarch64": complete_plan(tmp_path, "aarch64", ["passed"])}
+
+    selection = select_results(plans, tmp_path, "1")
     assert selection["blocked"] is False
-    assert selection["architectures"][0]["selected_id"] == permutation_id
+    assert selection["architectures"][0]["selected_id"] == "aarch64-p01-generated"
 
-    notes.unlink()
+    (tmp_path / "kernel-permutation-result-1-aarch64-p01-generated" / "notes.md").unlink()
     with pytest.raises(ValueError, match="Missing complete result artifact"):
-        select_results(manifest, tmp_path, "1")
+        select_results(plans, tmp_path, "1")
+
+
+def test_combined_plans_select_each_architecture_alone(tmp_path: Path) -> None:
+    """One architecture's failures must not change the other's selection."""
+    plans = {
+        "x86_64": complete_plan(tmp_path, "x86_64", ["failed", "failed"]),
+        "aarch64": complete_plan(tmp_path, "aarch64", ["failed", "passed"]),
+    }
+    selection = select_results(plans, tmp_path, "1")
+    outcome = {row["arch"]: (row["selected_id"], row["blocked"]) for row in selection["architectures"]}
+    assert outcome == {
+        "aarch64": ("aarch64-p02-generated", False),
+        "x86_64": ("x86_64-p01-generated", True),
+    }
+    assert selection["blocked"] is True
+    assert selection["multiple_passed"] is False
+
+
+def test_combined_plans_require_every_result_from_both(tmp_path: Path) -> None:
+    """A gap on one architecture refuses the draft even if the other is complete."""
+    plans = {arch: complete_plan(tmp_path, arch, ["passed", "passed"]) for arch in ("aarch64", "x86_64")}
+    (tmp_path / "kernel-permutation-result-1-x86_64-p02-generated" / "status").unlink()
+    with pytest.raises(ValueError, match="Missing complete result artifact for x86_64"):
+        select_results(plans, tmp_path, "1")
+
+
+def test_combined_plan_must_belong_to_its_architecture(tmp_path: Path) -> None:
+    """Never apply one architecture's permutations to the other."""
+    manifest = complete_plan(tmp_path, "aarch64", ["passed"])
+    with pytest.raises(ValueError, match="manifest for x86_64 contains another architecture"):
+        select_results({"x86_64": manifest}, tmp_path, "1")
+    with pytest.raises(ValueError, match="Duplicate Kconfig permutation plan for aarch64"):
+        parse_arch_plans([f"aarch64={manifest}", f"aarch64={manifest}"])
+
+
+def plan_two_way_mismatches(
+    monkeypatch: pytest.MonkeyPatch,
+    root: Path,
+    arch: str,
+    count: int,
+) -> argparse.Namespace:
+    """Run the planner on mismatches that each have a generated and a preserving repair."""
+    symbols = [f"SENSOR_{number}" for number in range(count)]
+    scope = plan_command.__globals__
+    monkeypatch.setitem(scope, "definition_paths", lambda _ref, wanted: dict.fromkeys(wanted, "Kconfig"))
+    monkeypatch.setitem(
+        scope,
+        "mismatch_evidence",
+        lambda symbol, _source: ("d" * 40, set(), {symbol.replace("SENSOR", "GATE")}),
+    )
+    kconfig_arch = "arm64" if arch == "aarch64" else arch
+    log = root / f"{arch}.log"
+    log.write_text(
+        prep_log(
+            f"Error: Mismatches found in configuration files for {kconfig_arch} {arch}\n"
+            + "".join(
+                f"Found CONFIG_{symbol}=m after generation, had CONFIG_{symbol}=y in Source tree\n"
+                for symbol in symbols
+            )
+        )
+    )
+    config = root / "base" / "comps" / "kernel" / f"6.18-{arch}-azl.config"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(
+        "".join(f"CONFIG_{symbol}=y\nCONFIG_{symbol.replace('SENSOR', 'GATE')}=m\n" for symbol in symbols)
+    )
+    policy = root / "update.toml"
+    policy.write_text("[retry]\nmax-permutations = 8\n")
+    args = argparse.Namespace(
+        arch=arch,
+        failed_log=log,
+        config_dir=root,
+        old="0" * 40,
+        target="1" * 40,
+        policy=policy,
+        output_dir=root / f"plan-{arch}",
+        output=root / f"matrix-{arch}.json",
+        summary=None,
+    )
+    plan_command(args)
+    return args
+
+
+def test_each_architecture_may_plan_up_to_the_limit(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Two full plans exceed one shared limit but not the per-architecture one."""
+    limit = 8
+    for arch in ("aarch64", "x86_64"):
+        args = plan_two_way_mismatches(monkeypatch, tmp_path, arch, 3)
+        matrix = json.loads(args.output.read_text())
+        assert [row["arch"] for row in matrix] == [arch] * limit
+
+
+def test_architecture_over_its_limit_is_refused_alone(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Refuse the oversized plan without output and leave the other plan usable."""
+    plan_two_way_mismatches(monkeypatch, tmp_path, "aarch64", 3)
+    with pytest.raises(ValueError, match="x86_64: 9 unique Kconfig permutations exceed the configured cap 8"):
+        plan_two_way_mismatches(monkeypatch, tmp_path, "x86_64", 4)
+    assert not (tmp_path / "plan-x86_64").exists()
+    assert not (tmp_path / "matrix-x86_64.json").exists()
+    assert (tmp_path / "plan-aarch64" / "manifest.json").is_file()

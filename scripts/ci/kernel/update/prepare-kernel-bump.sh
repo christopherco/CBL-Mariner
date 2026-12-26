@@ -195,16 +195,22 @@ matrix="$(run_in_container localhost/azldev-runner python3 \
 header_matrix="$(python3 -c \
   'import json,sys; print(json.dumps([row for row in json.load(sys.stdin) if row["component"] == "kernel-headers"], separators=(",", ":")))' \
   <<< "$matrix")"
-kernel_matrix="$(python3 -c \
-  'import json,sys; print(json.dumps([row for row in json.load(sys.stdin) if row["component"] == "kernel"], separators=(",", ":")))' \
-  <<< "$matrix")"
+# Each architecture's kernel build, planning and repairs run in their own jobs.
+kernel_matrix() {
+  python3 -c \
+    'import json,sys; print(json.dumps([row for row in json.load(sys.stdin) if row["component"] == "kernel" and row["arch"] == sys.argv[1]], separators=(",", ":")))' \
+    "$1" <<< "$matrix"
+}
+kernel_matrix_x86_64="$(kernel_matrix x86_64)"
+kernel_matrix_aarch64="$(kernel_matrix aarch64)"
 git diff --binary "$head_sha" HEAD > "$patch"
 printf 'Previous version: %s\nCandidate version: %s\nTag ref: %s\nTag commit: %s\nSHA-512: %s\n%s\n' \
   "$old" "$latest" "$ref" "$tag_commit" "$digest" \
   'Validation: lock update, clean post-commit re-render, diff check, and kernel config tests passed.' >> "$status"
 printf 'candidate_tree=%s\n' "$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
 printf 'build_matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
-printf 'header_matrix=%s\nkernel_matrix=%s\n' "$header_matrix" "$kernel_matrix" >> "$GITHUB_OUTPUT"
+printf 'header_matrix=%s\nkernel_matrix_x86_64=%s\nkernel_matrix_aarch64=%s\n' \
+  "$header_matrix" "$kernel_matrix_x86_64" "$kernel_matrix_aarch64" >> "$GITHUB_OUTPUT"
 old_ref="refs/tags/$tag_prefix/$old"
 old_commit="$(awk -v ref="$old_ref" '$2 == ref {direct=$1} $2 == ref "^{}" {peeled=$1}
   END {print peeled ? peeled : direct}' <<< "$tags")"

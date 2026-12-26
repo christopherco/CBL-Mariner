@@ -21,20 +21,29 @@ gh workflow run kernel-update-pilot.lock.yml -R christopherco/CBL-Mariner \
 
 If a newer eligible tag exists, the workflow prepares one paired update and
 builds `kernel-headers` and an initial `kernel` candidate directly with
-`azldev` on native x86_64 and Arm64 runners. For a recognized Kconfig failure,
-it resolves immutable upstream evidence and builds the complete deduplicated
-Cartesian product of generated and verified preserving alternatives, capped at
-eight permutations globally and bounded at four parallel builds. A passing
-initial build needs no permutation. Exact `make listnewconfig` assignment lines
-under the architecture-specific recommendation wrapper are added as fixed edits
-to every alternative only after verifying the symbol is new and the target
-declaration introduced that direct default; duplicate or unknown lines fail
-planning. The finalizer selects one passing
-generated-value configuration when possible; if every permutation fails, it
-preserves a concrete deterministic candidate in a **Blocked** draft. The
-workflow opens a draft in `christopherco/CBL-Mariner` against its synchronized
-`4.0`; it never publishes RPMs or boot-tests them. No eligible tag means no
-builds or draft.
+`azldev` on native x86_64 and Arm64 runners.
+
+Each architecture runs its own initial build, plan and permutation builds, so
+neither waits for the other. An architecture whose initial build passes plans
+nothing. For a recognized Kconfig failure, the plan resolves immutable upstream
+evidence and covers the complete deduplicated Cartesian product of generated and
+verified preserving alternatives. Each architecture may plan at most eight
+permutations and builds at most four at once; a larger product fails planning
+and is never truncated. Exact `make listnewconfig` assignment lines under the
+architecture-specific recommendation wrapper are added as fixed edits to every
+alternative only after verifying the symbol is new and the target declaration
+introduced that direct default; duplicate or unknown lines fail planning.
+
+The finalizer waits for both architectures, combines their plans, and requires a
+complete result for every planned permutation. It selects one passing
+generated-value configuration when possible; if every permutation for an
+architecture fails, it preserves a concrete deterministic candidate in a
+**Blocked** draft. If planning is refused or a job breaks on one architecture,
+the other still finishes and uploads its results, but no draft is published.
+
+The workflow opens a draft in `christopherco/CBL-Mariner` against its
+synchronized `4.0`; it never publishes RPMs or boot-tests them. No eligible tag
+means no builds or draft.
 
 Review the source pin and checksum, the two header outcomes, the two initial
 kernel outcomes, every permutation's exact Kconfig changes and causal commits,
