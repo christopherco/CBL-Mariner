@@ -15,6 +15,9 @@ PR Control Tower check
 | `check_base_promotions.py` | Requires every newly listed Base component to have `changeType` of `added` or `changed` in the same range's `changed-components.json`. |
 | `prepare_base_promotion_merge.sh` | Creates and checks out a temporary merge of the captured target and PR head for the Base promotion comparison; conflicts fail the gate. |
 
+[`check-reenablement/`](check-reenablement/README.md) has the helpers for the daily
+workflow that re-enables disabled package tests.
+
 ## Base promotion gate
 
 Publishing configuration does not affect build fingerprints. A routing-only

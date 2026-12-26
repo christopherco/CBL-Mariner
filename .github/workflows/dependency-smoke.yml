@@ -28,6 +28,7 @@ jobs:
       matrix:
         dir:
           - scripts/ci/components
+          - scripts/ci/components/check-reenablement
           - scripts/ci/control-tower
           - scripts/ci/render-specs-check
           - scripts/ci/spec-review
