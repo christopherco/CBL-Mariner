@@ -1,0 +1,18 @@
+Accept the closure name of newer Go compilers
+
+With inlining, Go 1.21 and later name this closure after the functions it
+was inlined through.
+
+diff --git a/stack_test.go b/stack_test.go
+index aa10a72..fc4aac0 100644
+--- a/stack_test.go
++++ b/stack_test.go
+@@ -145,7 +145,7 @@ func TestStackTrace(t *testing.T) {
+ 				return Errorf("hello %s", fmt.Sprintf("world: %s", "ooh"))
+ 			}()
+ 		}()), []string{
+-			`github.com/pkg/errors.TestStackTrace.func2.1` +
++			`github.com/pkg/errors.(TestStackTrace.func2.1|TestStackTrace.TestStackTrace.func2.func3)` +
+ 				"\n\t.+/github.com/pkg/errors/stack_test.go:145", // this is the stack of Errorf
+ 			`github.com/pkg/errors.TestStackTrace.func2` +
+ 				"\n\t.+/github.com/pkg/errors/stack_test.go:146", // this is the stack of Errorf's caller
