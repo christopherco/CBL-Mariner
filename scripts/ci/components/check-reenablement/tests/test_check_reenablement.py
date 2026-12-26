@@ -1,0 +1,160 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+"""Exercise the daily selection order and the guard on proposed commits."""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+import candidate_scope as scope
+import pytest
+import select_components as selector
+
+
+def _pull(component: str, state: str) -> dict[str, str]:
+    """Describe a PR on the branch that gh-aw creates for a component."""
+    return {"headRefName": f"automation/4.0/reenable-check/{component}-0123456789abcdef", "state": state}
+
+
+def _run(component: str, day: int, status: str = "completed") -> dict[str, str]:
+    """Describe a run of the workflow."""
+    title = f"Re-enable checks: {component}"
+    return {"displayTitle": title, "createdAt": f"2026-12-{day:02}T00:00:00Z", "status": status}
+
+
+def test_untried_components_come_before_the_oldest_attempts() -> None:
+    """Rotate through the list instead of retrying the same failures."""
+    runs = [_run("a", 1), _run("a", 9), _run("c", 5), _run("e", 3), _run("daily queue", 2)]
+    assert selector.select(["a", "b", "c", "d", "e"], [], runs, 3, 10) == ["b", "d", "e"], "untried, then oldest"
+    assert selector.select(["a", "c", "e"], [], runs, 3, 10) == ["e", "c", "a"], "the latest attempt counts"
+
+
+def test_components_that_had_a_pull_are_not_attempted_again() -> None:
+    """Leave a component to maintainers once a PR was opened for it."""
+    pulls = [_pull("a", "CLOSED"), _pull("b", "OPEN")]
+    assert selector.select(["a", "b", "c"], pulls, [], 3, 10) == ["c"], "a was closed and b is open"
+
+
+def test_open_pull_limit_pauses_the_queue() -> None:
+    """Stop adding review work once enough PRs are open."""
+    pulls = [_pull("p", "OPEN"), _pull("q", "OPEN"), _pull("r", "CLOSED")]
+    assert selector.select(["a", "b"], pulls, [], 2, 3) == ["a"], "one slot left"
+    assert selector.select(["a", "b"], pulls, [], 2, 2) == [], "no slots left"
+    assert selector.select(["a", "b"], pulls, [], 2, 1) == [], "over the limit"
+
+
+def test_runs_in_progress_count_as_open_pulls() -> None:
+    """Keep to the limit when a second queue starts before the first one's runs end."""
+    runs = [_run("a", 1, "in_progress"), _run("p", 1, "in_progress"), _run("daily queue", 1, "in_progress")]
+    picks = selector.select(["a", "b", "c"], [_pull("p", "OPEN")], runs, 2, 3)
+    assert picks == ["b"], "a and p take two of the three places, and the queue itself takes none"
+
+
+def _git(*args: str) -> str:
+    """Run git in the fixture repository."""
+    identity = ("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false")
+    return subprocess.run(["git", *identity, *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _write(files: dict[str, str]) -> None:
+    """Write files relative to the fixture repository."""
+    for name, text in files.items():
+        Path(name).parent.mkdir(parents=True, exist_ok=True)
+        Path(name).write_text(text, encoding="utf-8")
+
+
+def _disabled(*components: str) -> str:
+    """Render the disabled list in its committed layout."""
+    entries = "".join(f'    "{name}",\n' for name in components)
+    return f"[component-groups.{scope.GROUP}]\ncomponents = [\n{entries}]\n"
+
+
+def test_only_locked_components_still_disabled_upstream_are_candidates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Skip what upstream re-enabled since the fork was last synced."""
+    monkeypatch.chdir(tmp_path)
+    _write(
+        {
+            scope.DISABLED_LIST: _disabled("a", "b", "c"),
+            "lockless-components.txt": "c\n",
+            "upstream.toml": _disabled("b", "c", "d"),
+        }
+    )
+    assert selector.candidates(tmp_path, Path("upstream.toml")) == ["b"], "a is enabled upstream, c is lockless"
+
+
+SPEC = "%check\n%if %{without tests}\nexit 0\n%endif\n%pytest\n%files\n"
+DISABLED_SPEC = SPEC.replace("%check\n", f"%check\n{scope.DISABLED_COMMENT}: reason\nexit 0\n\n")
+GOOD = {
+    scope.DISABLED_LIST: _disabled("bar", "baz"),
+    scope.COMPONENT_LIST: "[components.bar]\n",
+    "base/comps/foo/foo.comp.toml": "[components.foo]\n",
+    "locks/foo.lock": "upstream-commit = 'a'\ninput-fingerprint = 'new'\n",
+    "specs/f/foo/foo.spec": SPEC,
+}
+
+
+@pytest.fixture
+def base(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Commit a baseline in which foo, bar and baz skip their checks."""
+    monkeypatch.chdir(tmp_path)
+    _git("init")
+    _write(
+        {
+            scope.DISABLED_LIST: _disabled("foo", "bar", "baz"),
+            scope.COMPONENT_LIST: "[components.bar]\n[components.foo]\n",
+            "locks/foo.lock": "upstream-commit = 'a'\ninput-fingerprint = 'old'\n",
+            "specs/f/foo/foo.spec": DISABLED_SPEC,
+        }
+    )
+    _git("add", "--all")
+    _git("commit", "--message", "base")
+    return _git("rev-parse", "HEAD")
+
+
+def _errors(base: str, files: dict[str, str]) -> list[str]:
+    """Commit a proposal for foo and run the guard on it."""
+    _write(files)
+    _git("add", "--all")
+    _git("commit", "--message", "proposal")
+    return scope.scope_errors("foo", base, "HEAD")
+
+
+def test_guard_accepts_a_fix_that_gives_the_component_its_own_file(base: str) -> None:
+    """Allow the inline entry to move when a component gains overlays."""
+    assert _errors(base, GOOD) == [], "every change belongs to foo"
+
+
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [
+        ({scope.DISABLED_LIST: _disabled("baz")}, "must change only by removing foo"),
+        ({scope.DISABLED_LIST: _disabled("foo", "bar", "baz")}, "must change only by removing foo"),
+        ({scope.COMPONENT_LIST: "[components.bar]\nspec = {}\n"}, "changes entries other than foo"),
+        ({"base/comps/foobar/foobar.comp.toml": ""}, "does not belong to foo"),
+        ({"base/comps/foo/foo.comp.toml": "[components.foo]\n[components.bar]\n"}, "must define only foo"),
+        ({"base/comps/foo/x.comp.toml": "[component-groups.x]\ncomponents = []\n"}, "must define only foo"),
+        ({"locks/bar.lock": "new\n"}, "does not belong to foo"),
+        ({"locks/foo.lock": "upstream-commit = 'b'\ninput-fingerprint = 'new'\n"}, "pins a different source"),
+        ({"specs/f/foo/foo.spec": DISABLED_SPEC}, "exits before running the tests"),
+        ({"specs/f/foo/foo.spec": SPEC.replace("%pytest", "  exit 0\n%pytest")}, "exits before running the tests"),
+    ],
+)
+def test_guard_rejects_changes_outside_the_component(base: str, change: dict[str, str], error: str) -> None:
+    """Reject wider edits and any proposal that leaves %check disabled."""
+    errors = _errors(base, GOOD | change)
+    assert len(errors) == 1, errors
+    assert error in errors[0], errors
+
+
+def test_guard_ignores_exit_outside_check() -> None:
+    """Scriptlets may exit early; only %check has to run."""
+    assert scope.check_exits("%check\n%pytest\n%postun\nexit 0\n") == [], "exit 0 is in %postun"
+
+
+def test_enable_check_refuses_unknown_components() -> None:
+    """Fail before building when the component is not disabled."""
+    with pytest.raises(ValueError, match="foo is not on its own line"):
+        scope.enable_check(_disabled("bar"), "foo")
