@@ -1,0 +1,32 @@
+[metadata]
+category = "azl-compatibility"
+upstream-status = "upstreamable"
+
+[[overlays]]
+description = "BuildRequires for running the test suite"
+type = "spec-insert-tag"
+tag = "BuildRequires"
+value = "python3-testtools"
+
+[[overlays]]
+description = "BuildRequires for running the test suite"
+type = "spec-insert-tag"
+tag = "BuildRequires"
+value = "python3-testscenarios"
+
+[[overlays]]
+description = "BuildRequires for running the test suite"
+type = "spec-insert-tag"
+tag = "BuildRequires"
+value = "python3-subunit"
+
+[[overlays]]
+description = "Run the upstream test suite against the installed package, outside the source tree"
+type = "spec-append-lines"
+section = "%check"
+lines = [
+    "mkdir selftest",
+    "pushd selftest",
+    "env -u PYTHONDONTWRITEBYTECODE brz selftest --parallel=fork -Oselftest.timeout=600",
+    "popd",
+]

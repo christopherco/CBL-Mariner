@@ -1,0 +1,8 @@
+[metadata]
+category = "azl-compatibility"
+upstream-status = "upstreamable"
+
+[[overlays]]
+description = "Accept zlib-ng compressed sizes in tests that hardcode classic zlib output"
+type = "patch-add"
+source = "../breezy-test-zlib-ng.patch"

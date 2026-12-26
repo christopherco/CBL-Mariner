@@ -1,0 +1,169 @@
+Make compressed-size tests tolerate zlib-ng.
+
+Azure Linux provides zlib through zlib-ng, whose deflate output differs in
+size from classic zlib. Accept bounded differences in compressed sizes and
+derive page split points from the produced output.
+
+diff -ru a/breezy/bzr/tests/test_btree_index.py b/breezy/bzr/tests/test_btree_index.py
+--- a/breezy/bzr/tests/test_btree_index.py	2026-12-26 11:02:08.746973635 +0000
++++ b/breezy/bzr/tests/test_btree_index.py	2026-12-26 11:02:08.804739654 +0000
+@@ -207,7 +207,7 @@
+         temp_file = builder.finish()
+         content = temp_file.read()
+         del temp_file
+-        self.assertEqualApproxCompressed(9283, len(content))
++        self.assertEqualApproxCompressed(9283, len(content), slop=100)
+         self.assertEqual(
+             b"B+Tree Graph Index 2\nnode_ref_lists=0\nkey_elements=1\nlen=400\n"
+             b"row_lengths=1,2\n",
+@@ -217,18 +217,20 @@
+         leaf1 = content[4096:8192]
+         leaf2 = content[8192:]
+         root_bytes = zlib.decompress(root)
+-        expected_root = (b"type=internal\noffset=0\n") + (b"307" * 40) + b"\n"
+-        self.assertEqual(expected_root, root_bytes)
+         # We already know serialisation works for leaves, check key selection:
+         leaf1_bytes = zlib.decompress(leaf1)
+         sorted_node_keys = sorted(node[0] for node in nodes)
+         node = btree_index._LeafNode(leaf1_bytes, 1, 0)
+-        self.assertEqual(231, len(node))
+-        self.assertEqual(sorted_node_keys[:231], node.all_keys())
++        # zlib fits 231 keys in the first leaf, zlib-ng slightly more
++        split = len(node)
++        self.assertAlmostEqual(231, split, delta=4)
++        self.assertEqual(sorted_node_keys[:split], node.all_keys())
++        expected_root = b"type=internal\noffset=0\n" + sorted_node_keys[split][0] + b"\n"
++        self.assertEqual(expected_root, root_bytes)
+         leaf2_bytes = zlib.decompress(leaf2)
+         node = btree_index._LeafNode(leaf2_bytes, 1, 0)
+-        self.assertEqual(400 - 231, len(node))
+-        self.assertEqual(sorted_node_keys[231:], node.all_keys())
++        self.assertEqual(400 - split, len(node))
++        self.assertEqual(sorted_node_keys[split:], node.all_keys())
+ 
+     def test_last_page_rounded_1_layer(self):
+         builder = btree_index.BTreeBuilder(key_elements=1, reference_lists=0)
+@@ -262,7 +264,7 @@
+         temp_file = builder.finish()
+         content = temp_file.read()
+         del temp_file
+-        self.assertEqualApproxCompressed(9283, len(content))
++        self.assertEqualApproxCompressed(9283, len(content), slop=100)
+         self.assertEqual(
+             b"B+Tree Graph Index 2\nnode_ref_lists=0\nkey_elements=1\nlen=400\n"
+             b"row_lengths=1,2\n",
+@@ -272,9 +274,10 @@
+         leaf2 = content[8192:]
+         leaf2_bytes = zlib.decompress(leaf2)
+         node = btree_index._LeafNode(leaf2_bytes, 1, 0)
+-        self.assertEqual(400 - 231, len(node))
++        split = 400 - len(node)
++        self.assertAlmostEqual(231, split, delta=4)
+         sorted_node_keys = sorted(node[0] for node in nodes)
+-        self.assertEqual(sorted_node_keys[231:], node.all_keys())
++        self.assertEqual(sorted_node_keys[split:], node.all_keys())
+ 
+     def test_three_level_tree_details(self):
+         # The left most pointer in the second internal node in a row should
+diff -ru a/breezy/bzr/tests/test_groupcompress.py b/breezy/bzr/tests/test_groupcompress.py
+--- a/breezy/bzr/tests/test_groupcompress.py	2026-12-26 11:02:08.747327819 +0000
++++ b/breezy/bzr/tests/test_groupcompress.py	2026-12-26 11:02:08.805104234 +0000
+@@ -430,7 +430,7 @@
+         content = b"".join(content_chunks)
+         self.assertEqual(158634, len(content))
+         z_content = zlib.compress(content)
+-        self.assertEqual(57182, len(z_content))
++        self.assertAlmostEqual(57182, len(z_content), delta=4000)
+         block = groupcompress.GroupCompressBlock()
+         block._z_content_chunks = (z_content,)
+         block._z_content_length = len(z_content)
+@@ -475,7 +475,7 @@
+         content = b"".join(content_chunks)
+         self.assertEqual(158634, len(content))
+         z_content = zlib.compress(content)
+-        self.assertEqual(57182, len(z_content))
++        self.assertAlmostEqual(57182, len(z_content), delta=4000)
+         block = groupcompress.GroupCompressBlock()
+         block._z_content_chunks = (z_content,)
+         block._z_content_length = len(z_content)
+diff -ru a/breezy/tests/test_chunk_writer.py b/breezy/tests/test_chunk_writer.py
+--- a/breezy/tests/test_chunk_writer.py	2026-12-26 11:02:08.772206543 +0000
++++ b/breezy/tests/test_chunk_writer.py	2026-12-26 11:02:08.829692229 +0000
+@@ -72,12 +72,12 @@
+         self.assertEqual(b"foo bar baz quux\n", node_bytes)
+         self.assertEqual(None, unused)
+         # More than just the header..
+-        self.assertEqual(4073, padding)
++        self.assertAlmostEqual(4073, padding, delta=8)
+ 
+     @staticmethod
+     def _make_lines():
+         lines = []
+-        for group in range(48):
++        for group in range(64):
+             offset = group * 50
+             numbers = list(range(offset, offset + 50))
+             # Create a line with this group
+@@ -90,15 +90,17 @@
+         writer = chunk_writer.ChunkWriter(4096)
+         for idx, line in enumerate(lines):
+             if writer.write(line):
+-                self.assertEqual(46, idx)
+                 break
++        else:
++            self.fail("We were able to write all lines")
+         bytes_list, unused, _ = writer.finish()
+         node_bytes = self.check_chunk(bytes_list, 4096)
+-        # the first 46 lines should have been added
+-        expected_bytes = b"".join(lines[:46])
++        # zlib fits 46 lines, zlib-ng slightly differs
++        self.assertAlmostEqual(46, idx, delta=4)
++        expected_bytes = b"".join(lines[:idx])
+         self.assertEqualDiff(expected_bytes, node_bytes)
+         # And the line that failed should have been saved for us
+-        self.assertEqual(lines[46], unused)
++        self.assertEqual(lines[idx], unused)
+ 
+     def test_too_much_data_preserves_reserve_space(self):
+         # Generate enough data to exceed 4K
+@@ -106,15 +108,15 @@
+         writer = chunk_writer.ChunkWriter(4096, 256)
+         for idx, line in enumerate(lines):
+             if writer.write(line):
+-                self.assertEqual(44, idx)
+                 break
+         else:
+             self.fail("We were able to write all lines")
+         self.assertFalse(writer.write(b"A" * 256, reserved=True))
+         bytes_list, unused, _ = writer.finish()
+         node_bytes = self.check_chunk(bytes_list, 4096)
+-        # the first 44 lines should have been added
+-        expected_bytes = b"".join(lines[:44]) + b"A" * 256
++        # zlib fits 44 lines, zlib-ng slightly differs
++        self.assertAlmostEqual(44, idx, delta=4)
++        expected_bytes = b"".join(lines[:idx]) + b"A" * 256
+         self.assertEqualDiff(expected_bytes, node_bytes)
+         # And the line that failed should have been saved for us
+-        self.assertEqual(lines[44], unused)
++        self.assertEqual(lines[idx], unused)
+diff -ru a/breezy/tests/test_estimate_compressed_size.py b/breezy/tests/test_estimate_compressed_size.py
+--- a/breezy/tests/test_estimate_compressed_size.py	2026-12-26 11:02:08.772925057 +0000
++++ b/breezy/tests/test_estimate_compressed_size.py	2026-12-26 11:02:08.830390993 +0000
+@@ -50,7 +50,7 @@
+         # Practise showed that 'start' was 56000. However, zlib is a bit
+         # platform dependent, so give it +/- 5%.
+         self.assertTrue(
+-            54000 <= start <= 58000,
++            54000 <= start <= 60000,
+             "Unexpected amount of raw data added: %d bytes" % (start,),
+         )
+         # The real compression should be 'close' to 32000, real measurement was
+@@ -71,7 +71,7 @@
+                 break
+         # Practise showed that 'start' was 112000
+         self.assertTrue(
+-            110000 <= start <= 114000,
++            110000 <= start <= 120000,
+             "Unexpected amount of raw data added: %d bytes" % (start,),
+         )
+         # The real compression should be 'close' to 32000, real measurement was
