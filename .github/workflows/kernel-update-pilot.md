@@ -500,8 +500,8 @@ jobs:
           path: base/build/work/scratch
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: kernel-permutation-plan-${{ github.run_attempt }}
-          path: base/build/work/scratch
+          name: kernel-permutation-plan-${{ github.run_attempt }}
+          path: base/build/work/scratch/kernel-permutation-plan-${{ github.run_attempt }}
       - name: Build the labeled Kconfig permutation
         id: rpm
         env:
@@ -540,7 +540,9 @@ jobs:
           if row["id"] != sys.argv[2] or row["arch"] != sys.argv[3]:
               raise SystemExit("Permutation metadata does not match this matrix row")
           PY
-          result="$PWD/base/build/work/scratch/kernel-permutation-result-$GITHUB_RUN_ATTEMPT-$PERMUTATION_ID"
+          result_name="kernel-permutation-result-$GITHUB_RUN_ATTEMPT-$PERMUTATION_ID"
+          artifact_root="$PWD/base/build/work/scratch/kernel-permutation-artifact-$GITHUB_RUN_ATTEMPT-$PERMUTATION_ID"
+          result="$artifact_root/$result_name"
           mkdir -p "$result"
           cp -- "$metadata" "$result/permutation.json"
           cp -- "$config" "base/comps/kernel/6.18-$EXPECTED_ARCH-azl.config"
@@ -587,7 +589,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kernel-permutation-result-${{ github.run_attempt }}-${{ matrix.permutation_id }}
-          path: base/build/work/scratch/kernel-permutation-result-${{ github.run_attempt }}-${{ matrix.permutation_id }}/
+          path: base/build/work/scratch/kernel-permutation-artifact-${{ github.run_attempt }}-${{ matrix.permutation_id }}/
           if-no-files-found: error
           retention-days: 7
   finalize_candidate:
@@ -644,13 +646,14 @@ jobs:
           path: base/build/work/scratch
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: kernel-permutation-plan-${{ github.run_attempt }}
-          path: base/build/work/scratch
+          name: kernel-permutation-plan-${{ github.run_attempt }}
+          path: base/build/work/scratch/kernel-permutation-plan-${{ github.run_attempt }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.plan_kconfig_permutations.outputs.permutation_count != '0'
         with:
           pattern: kernel-permutation-result-${{ github.run_attempt }}-*
           path: base/build/work/scratch
+          merge-multiple: true
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
