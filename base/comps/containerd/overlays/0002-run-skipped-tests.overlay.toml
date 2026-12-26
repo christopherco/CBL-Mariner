@@ -1,0 +1,40 @@
+# Fedora skips several content-store tests (and, because -skip is an unanchored regex,
+# every test containing those names), the whole integration tree and the api module.
+# Run everything that works in an offline mock build. The integration and
+# integration/client packages stay excluded: they need a running containerd daemon.
+
+[metadata]
+category = "azl-compatibility"
+upstream-status = "upstreamable"
+
+[[overlays]]
+description = "Run the tests Fedora skips for an open() EINVAL failure"
+type = "spec-search-replace"
+section = "%check"
+regex = '^\s*-s "Test[A-Za-z]+"$'
+replacement = ""
+
+[[overlays]]
+description = "Remove the comment describing the dropped test skips"
+type = "spec-search-replace"
+section = "%check"
+regex = '^\s*%dnl tests below fail with create tmp file.*$'
+replacement = ""
+
+[[overlays]]
+description = "Exclude only the integration packages that need a daemon, so integration/remote runs"
+type = "spec-search-replace"
+section = "%check"
+regex = '^\s*-t integration$'
+replacement = "    -d integration -d integration/client"
+
+[[overlays]]
+description = "Run the api module tests against its identical copy in vendor/"
+type = "spec-search-replace"
+section = "%check"
+regex = '^%gocheck2 %\{test_ignores\}$'
+replacement = """
+%gocheck2 %{test_ignores}
+# api is a separate module without its own vendor tree
+cp -p api/runtime/bootstrap/v1/*_test.go vendor/github.com/containerd/containerd/api/runtime/bootstrap/v1/
+%gotest github.com/containerd/containerd/api/runtime/bootstrap/v1"""
