@@ -1,0 +1,23 @@
+# The spec left out TestIPv6, TestEPoll and SyncEvent.WaitForTwoNotifyOne. The
+# patches in 0002 and 0003 fix the two that fail; TestEPoll passes as it is.
+# Fedora 44 and later only leave out TestIPv6.
+[metadata]
+category = "azl-compatibility"
+upstream-status = "upstreamable"
+bugs = [
+    { url = "https://github.com/Haivision/srt/issues/1972" },
+    { url = "https://github.com/Haivision/srt/issues/3199" },
+]
+
+[[overlays]]
+description = "Run the tests that the spec leaves out: TestIPv6, TestEPoll and SyncEvent.WaitForTwoNotifyOne"
+type = "spec-search-replace"
+section = "%check"
+regex = '^%ctest -j1 -E .*$'
+replacement = "%ctest -j1"
+
+[[overlays]]
+description = "Drop the comments about the tests that are no longer left out"
+type = "spec-search-replace"
+section = "%check"
+regex = '^# - (TestIPv6|skip more) .*$|^# +https://github\.com/Haivision/srt/issues/1972#?$'

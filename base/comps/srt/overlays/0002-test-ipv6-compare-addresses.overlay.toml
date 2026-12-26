@@ -1,0 +1,11 @@
+# The spec builds with ENABLE_GETNAMEINFO, which makes sockaddr_any::str()
+# return "localhost:4200" where TestIPv6 expects the numeric address.
+[metadata]
+category = "azl-compatibility"
+upstream-status = "upstreamable"
+bugs = [{ url = "https://github.com/Haivision/srt/issues/1972" }]
+
+[[overlays]]
+description = "Compare addresses instead of their resolved names in TestIPv6"
+type = "patch-add"
+source = "../srt-test-ipv6-compare-addresses.patch"

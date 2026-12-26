@@ -5,7 +5,7 @@
 
 Name:           srt
 Version:        1.5.7
-Release: 5%{?dist}
+Release: 6%{?dist}
 Summary:        Secure Reliable Transport protocol tools
 
 License:        MPL-2.0
@@ -23,6 +23,8 @@ BuildRequires:  nettle-devel
 Requires: srt-libs%{?_isa} = %{version}-%{release}
 
 
+Patch0: srt-test-ipv6-compare-addresses.patch
+Patch1: srt-test-sync-notify-one-timeout.patch
 %description
 Secure Reliable Transport (SRT) is an open source transport technology that
 optimizes streaming performance across unpredictable networks, such as 
@@ -65,14 +67,11 @@ rm -f %{buildroot}/%{_libdir}/pkgconfig/haisrt.pc
 
 
 %check
-# Check section disabled: Disabling checks for initial set of failures.
-exit 0
-
 # tests do not work in parallel as of 1.5.4 rc0
-# - TestIPv6 are known broken due to v4_v6 mapping differnces between platforms
-#   https://github.com/Haivision/srt/issues/1972#
-# - skip more randomly failing tests
-%ctest -j1 -E 'TestIPv6|TestEPoll|WaitForTwoNotifyOne'
+
+
+
+%ctest -j1
 
 
 %ldconfig_scriptlets libs
