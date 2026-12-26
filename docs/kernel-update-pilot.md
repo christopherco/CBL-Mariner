@@ -25,7 +25,11 @@ builds `kernel-headers` and an initial `kernel` candidate directly with
 it resolves immutable upstream evidence and builds the complete deduplicated
 Cartesian product of generated and verified preserving alternatives, capped at
 eight permutations globally and bounded at four parallel builds. A passing
-initial build needs no permutation. The finalizer selects one passing
+initial build needs no permutation. Exact `make listnewconfig` assignment lines
+under the architecture-specific recommendation wrapper are added as fixed edits
+to every alternative only after verifying the symbol is new and the target
+declaration introduced that direct default; duplicate or unknown lines fail
+planning. The finalizer selects one passing
 generated-value configuration when possible; if every permutation fails, it
 preserves a concrete deterministic candidate in a **Blocked** draft. The
 workflow opens a draft in `christopherco/CBL-Mariner` against its synchronized

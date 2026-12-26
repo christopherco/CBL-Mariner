@@ -12,13 +12,17 @@ import pytest
 
 helper = runpy.run_path(str(Path(__file__).resolve().parents[1] / "repair-kernel-config.py"))
 ConfigChange = helper["ConfigChange"]
+NewItem = helper["NewItem"]
 RepairOption = helper["RepairOption"]
 Source = helper["Source"]
 combine_permutations = helper["combine_permutations"]
 diagnose = helper["diagnose"]
 mismatch_options = helper["mismatch_options"]
+new_item_changes = helper["new_item_changes"]
+new_item_evidence = helper["new_item_evidence"]
 select_results = helper["select_results"]
 select_permutations = helper["select_permutations"]
+write_plan = helper["write_plan"]
 
 X86_REPORT = """\
 Unknown Kconfig symbols in x86_64 x86_64:
@@ -33,6 +37,7 @@ Found CONFIG_RTC_DRV_EFI=m after generation, had CONFIG_RTC_DRV_EFI=y in Source 
 """
 LTC4286_REPORT = """\
 Found unset config items in arm64 aarch64, please set them to an appropriate value
+CONFIG_NVIDIA_OLYMPUS_1027_ERRATUM=y
 Error: Mismatches found in configuration files for arm64 aarch64
 Found CONFIG_SENSORS_LTC4286=m after generation, had CONFIG_SENSORS_LTC4286=y in Source tree
 """
@@ -55,6 +60,7 @@ def test_x86_unsupported_symbols(footer: str) -> None:
     assert diagnose(prep_log(X86_REPORT, footer), "x86_64") == (
         {"SATA_INIC162X", "LENOVO_WMI_DATA01"},
         {},
+        [],
     )
 
 
@@ -64,14 +70,20 @@ def test_arm_removal_and_rtc_mismatch(footer: str) -> None:
     assert diagnose(prep_log(ARM_REPORT, footer), "aarch64") == (
         {"SATA_INIC162X"},
         {"RTC_DRV_EFI": ("y", "m")},
+        [],
     )
 
 
-def test_ltc4286_unset_wrapper_is_parsed_exactly() -> None:
-    """Accept the hosted wrapper that is emitted before the LTC4286 mismatch."""
+def test_live_arm64_new_item_and_ltc4286_are_parsed_exactly() -> None:
+    """Accept the exact live listnewconfig assignment before the LTC4286 mismatch."""
     assert diagnose(prep_log(LTC4286_REPORT), "aarch64") == (
         set(),
         {"SENSORS_LTC4286": ("y", "m")},
+        [NewItem(
+            "NVIDIA_OLYMPUS_1027_ERRATUM",
+            "y",
+            "CONFIG_NVIDIA_OLYMPUS_1027_ERRATUM=y",
+        )],
     )
 
 
@@ -114,7 +126,60 @@ def test_new_symbols_and_multiple_mismatches() -> None:
             "DISABLED": ("y", "is not set"),
             "ENABLED": ("is not set", "y"),
         },
+        [],
     )
+
+
+def test_multiple_new_items_preserve_exact_assignment_order() -> None:
+    """Retain distinct listnewconfig recommendations without deduplicating them."""
+    report = (
+        "Found unset config items in arm64 aarch64, please set them to an appropriate value\n"
+        "CONFIG_FIRST_NEW_BOOL=y\n"
+        "# CONFIG_SECOND_NEW_TRISTATE is not set\n"
+        "Error: Mismatches found in configuration files for arm64 aarch64\n"
+        "Found CONFIG_SENSORS_LTC4286=m after generation, had CONFIG_SENSORS_LTC4286=y in Source tree\n"
+    )
+    assert diagnose(prep_log(report), "aarch64") == (
+        set(),
+        {"SENSORS_LTC4286": ("y", "m")},
+        [
+            NewItem("FIRST_NEW_BOOL", "y", "CONFIG_FIRST_NEW_BOOL=y"),
+            NewItem(
+                "SECOND_NEW_TRISTATE",
+                "is not set",
+                "# CONFIG_SECOND_NEW_TRISTATE is not set",
+            ),
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    "items",
+    [
+        "CONFIG_DUPLICATE=y\nCONFIG_DUPLICATE=y\n",
+        "CONFIG_DUPLICATE=y\n# CONFIG_DUPLICATE is not set\n",
+    ],
+)
+def test_duplicate_new_items_are_rejected(items: str) -> None:
+    """Never silently collapse duplicate or conflicting generated assignments."""
+    report = (
+        "Found unset config items in arm64 aarch64, please set them to an appropriate value\n"
+        f"{items}"
+        "Error: Mismatches found in configuration files for arm64 aarch64\n"
+        "Found CONFIG_SENSORS_LTC4286=m after generation, had CONFIG_SENSORS_LTC4286=y in Source tree\n"
+    )
+    with pytest.raises(ValueError, match="Duplicate or conflicting new Kconfig item"):
+        diagnose(prep_log(report), "aarch64")
+
+
+def test_unrecognized_new_item_line_is_rejected() -> None:
+    """Do not broaden listnewconfig parsing to arbitrary wrapper payloads."""
+    report = LTC4286_REPORT.replace(
+        "CONFIG_NVIDIA_OLYMPUS_1027_ERRATUM=y",
+        "CONFIG_NVIDIA_OLYMPUS_1027_ERRATUM=maybe",
+    )
+    with pytest.raises(ValueError, match="Unrecognized new Kconfig item"):
+        diagnose(prep_log(report), "aarch64")
 
 
 def test_ltc4286_has_generated_and_verified_preserve_options(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -186,6 +251,100 @@ def test_ltc4286_preserve_option_requires_verified_gate(monkeypatch: pytest.Monk
             "aarch64",
             Source("Kconfig", "old", "new"),
         )
+
+
+def test_new_item_evidence_requires_verified_target_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Require a target bool default and the introducing immutable commit."""
+    item = NewItem(
+        "NVIDIA_OLYMPUS_1027_ERRATUM",
+        "y",
+        "CONFIG_NVIDIA_OLYMPUS_1027_ERRATUM=y",
+    )
+    old = 'config OTHER_SYMBOL\n\tbool "Other symbol"\n'
+    target = (
+        f'{old}config {item.symbol}\n'
+        '\tbool "NVIDIA Olympus: device store/load ordering erratum"\n'
+        "\tdefault y\n"
+    )
+    commit = "4" * 40
+    scope = new_item_evidence.__globals__
+    monkeypatch.setitem(scope, "source_content", lambda _path, ref: old if ref == "old" else target)
+    monkeypatch.setitem(
+        scope,
+        "path_patches",
+        lambda _path, _ref: iter(
+            [
+                (
+                    commit,
+                    "arm64: errata: work around NVIDIA Olympus",
+                    (
+                        f"+config {item.symbol}\n"
+                        '+\tbool "NVIDIA Olympus: device store/load ordering erratum"\n'
+                        "+\tdefault y\n"
+                    ),
+                )
+            ]
+        ),
+    )
+    monkeypatch.setitem(scope, "reachable", lambda _sha, ref: ref == "new")
+
+    assert new_item_evidence(item, "arch/arm64/Kconfig", "old", "new") == commit
+
+
+def test_live_block_keeps_added_line_and_two_ltc_permutations(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Apply the live generated addition to both independent LTC4286 choices."""
+    expected_permutations = 2
+    expected_changes = 2
+    _, mismatches, items = diagnose(prep_log(LTC4286_REPORT), "aarch64")
+    commit = "5" * 40
+    scope = new_item_changes.__globals__
+    monkeypatch.setitem(scope, "new_item_evidence", lambda *_args: commit)
+    monkeypatch.setitem(scope, "mismatch_evidence", lambda *_args: (commit, set(), {"PMBUS"}))
+    text = "CONFIG_SENSORS_LTC4286=y\nCONFIG_PMBUS=m\n"
+    fixed = new_item_changes(
+        text,
+        items,
+        {"NVIDIA_OLYMPUS_1027_ERRATUM": "arch/arm64/Kconfig"},
+        "aarch64",
+        ("old", "new"),
+    )
+    options = mismatch_options(
+        text,
+        "SENSORS_LTC4286",
+        mismatches["SENSORS_LTC4286"],
+        "aarch64",
+        Source("drivers/hwmon/pmbus/Kconfig", "old", "new"),
+    )
+
+    permutations = combine_permutations(
+        text,
+        "aarch64",
+        fixed,
+        {"SENSORS_LTC4286": options},
+        cap=2,
+    )
+
+    assert len(permutations) == expected_permutations
+    assert [row["label"] for row in permutations] == [
+        "add CONFIG_NVIDIA_OLYMPUS_1027_ERRATUM=y; SENSORS_LTC4286=generated-m",
+        "add CONFIG_NVIDIA_OLYMPUS_1027_ERRATUM=y; SENSORS_LTC4286=preserve-y-via-PMBUS",
+    ]
+    assert all(
+        row["config_text"].endswith("CONFIG_NVIDIA_OLYMPUS_1027_ERRATUM=y\n")
+        for row in permutations
+    )
+    assert all(len(row["changes"]) == expected_changes for row in permutations)
+    assert all(row["changes"][0]["after"] == items[0].line for row in permutations)
+    summary = tmp_path / "summary.md"
+    manifest = write_plan(tmp_path / "plan", permutations, 8, summary)
+    assert manifest["permutation_count"] == expected_permutations
+    summary_text = summary.read_text()
+    assert "\\n" not in summary_text
+    assert "<br>" in summary_text
+    assert items[0].line in summary_text
 
 
 def change(symbol: str, before: str, after: str, kind: str = "generated") -> ConfigChange:
@@ -285,6 +444,35 @@ def test_permutation_labels_and_changes_are_visible() -> None:
     )
     assert permutations[0]["changes"][0]["causal_url"].startswith(
         "https://github.com/microsoft/CBL-Mariner-Linux-Kernel/commit/"
+    )
+
+
+def test_multiple_new_additions_are_applied_without_deduplication() -> None:
+    """Empty before-lines must not collapse distinct new config additions."""
+    expected_changes = 2
+    fixed = (
+        ConfigChange("FIRST_NEW_BOOL", "", "CONFIG_FIRST_NEW_BOOL=y", "generated-addition", "add first", "b" * 40),
+        ConfigChange(
+            "SECOND_NEW_BOOL",
+            "",
+            "CONFIG_SECOND_NEW_BOOL=y",
+            "generated-addition",
+            "add second",
+            "c" * 40,
+        ),
+    )
+
+    permutations = combine_permutations("CONFIG_EXISTING=y\n", "aarch64", fixed, {}, cap=1)
+
+    assert len(permutations) == 1
+    assert permutations[0]["config_text"] == (
+        "CONFIG_EXISTING=y\n"
+        "CONFIG_FIRST_NEW_BOOL=y\n"
+        "CONFIG_SECOND_NEW_BOOL=y\n"
+    )
+    assert permutations[0]["change_count"] == expected_changes
+    assert permutations[0]["label"] == (
+        "add CONFIG_FIRST_NEW_BOOL=y; add CONFIG_SECOND_NEW_BOOL=y"
     )
 
 

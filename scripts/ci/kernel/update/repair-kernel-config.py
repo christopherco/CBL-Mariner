@@ -35,6 +35,8 @@ VALUE_MISMATCH = re.compile(
 UNSET_MISMATCH = re.compile(
     rf"Found # CONFIG_({SYMBOL}) is not set, after generation, had CONFIG_\1 ([ym]) in Source tree"
 )
+NEW_ASSIGNMENT = re.compile(rf"CONFIG_({SYMBOL})=([ym])")
+NEW_UNSET = re.compile(rf"# CONFIG_({SYMBOL}) is not set")
 MODULE_GATE = re.compile(rf"depends on ({SYMBOL}) \|\| !\1")
 KCONFIG_IF = re.compile(rf"if ({SYMBOL})")
 
@@ -68,6 +70,14 @@ class ConfigChange(NamedTuple):
             "causal_commit": self.causal_commit,
             "causal_url": f"https://github.com/{REPO}/commit/{self.causal_commit}",
         }
+
+
+class NewItem(NamedTuple):
+    """One exact generated assignment reported for a new target Kconfig symbol."""
+
+    symbol: str
+    value: str
+    line: str
 
 
 class RepairOption(NamedTuple):
@@ -104,8 +114,32 @@ def mismatch_values(report: str) -> dict[str, tuple[str, str]]:
     return values
 
 
-def diagnose(log: str, arch: str) -> tuple[set[str], dict[str, tuple[str, str]]]:
-    """Identify native unsupported symbols and tristate mismatches."""
+def new_item_values(report: str) -> list[NewItem]:
+    """Parse one or more exact generated assignments under a native wrapper."""
+    items = []
+    seen: dict[str, str] = {}
+    lines = report.splitlines()
+    if not lines:
+        raise ValueError("Missing generated new-Kconfig assignments")
+    for line in lines:
+        if match := NEW_ASSIGNMENT.fullmatch(line):
+            symbol, value = match.groups()
+        elif match := NEW_UNSET.fullmatch(line):
+            (symbol,) = match.groups()
+            value = "is not set"
+        else:
+            raise ValueError("Unrecognized new Kconfig item; refusing to infer a fix")
+        if symbol in seen:
+            raise ValueError(f"Duplicate or conflicting new Kconfig item CONFIG_{symbol}")
+        seen[symbol] = value
+        items.append(NewItem(symbol, value, line))
+    if len(items) > MAX_SYMBOLS:
+        raise ValueError("Too many generated new-Kconfig assignments")
+    return items
+
+
+def diagnose(log: str, arch: str) -> tuple[set[str], dict[str, tuple[str, str]], list[NewItem]]:
+    """Identify native removals, new generated items, and tristate mismatches."""
     starts = list(re.finditer(r"(?m)^\+ \./process_configs\.sh -w -n -c [\d.]+\s*$", log))
     if not starts or not (end := PREP_END.search(log, starts[-1].end())):
         raise ValueError("No matching process_configs.sh failure in RPM %prep")
@@ -118,8 +152,10 @@ def diagnose(log: str, arch: str) -> tuple[set[str], dict[str, tuple[str, str]]]
         f"Found unset config items in {kconfig_arch} {arch}, "
         "please set them to an appropriate value\n"
     )
-    if mismatch_header and symbol_block.endswith(unset_wrapper):
-        symbol_block = symbol_block[: -len(unset_wrapper)]
+    new_items = []
+    if unset_wrapper in symbol_block:
+        symbol_block, _, report = symbol_block.partition(unset_wrapper)
+        new_items = new_item_values(report)
     elif "Found unset config items" in block or "Found misconfigured config" in block:
         raise ValueError("Unexpected Kconfig policy wrapper; refusing to infer a repair")
     values = mismatch_values(mismatch) if mismatch_header else {}
@@ -127,21 +163,29 @@ def diagnose(log: str, arch: str) -> tuple[set[str], dict[str, tuple[str, str]]]
         raise ValueError("Unexpected Kconfig mismatch header")
     header = re.search(rf"(?m)^Unknown Kconfig symbols in {kconfig_arch} {arch}:$", symbol_block)
     if header is None:
-        if values and "Unsupported " not in symbol_block and "Unknown Kconfig symbols" not in symbol_block:
-            return set(), values
+        if not symbol_block.strip() and (values or new_items):
+            return set(), values, new_items
         raise ValueError("No matching native unsupported-symbol report")
     matches = [UNSUPPORTED.fullmatch(line) for line in symbol_block[header.end() :].splitlines() if line.strip()]
     if not matches or any(match is None or match[2] != arch for match in matches):
         raise ValueError("No unambiguous native unsupported-symbol diagnostics")
     symbols = {match[1] for match in matches if match is not None}
-    if len(symbols) + len(values) > MAX_SYMBOLS or symbols.intersection(values):
+    new_symbols = {item.symbol for item in new_items}
+    if (
+        len(symbols) + len(values) + len(new_items) > MAX_SYMBOLS
+        or symbols.intersection(values)
+        or symbols.intersection(new_symbols)
+        or values.keys() & new_symbols
+    ):
         raise ValueError("Too many or conflicting Kconfig diagnostics for automatic repair")
-    return symbols, values
+    return symbols, values, new_items
 
 
-def old_definition_paths(revision: str, symbols: set[str]) -> dict[str, str]:
-    """Find canonical paths in the old endpoint, including files missed by compare limits."""
+def definition_paths(revision: str, symbols: set[str]) -> dict[str, str]:
+    """Find canonical Kconfig paths for symbols present at one endpoint."""
     paths: dict[str, str] = {}
+    if not symbols:
+        return paths
     connection = HTTPSConnection("codeload.github.com", timeout=30)
     connection.request("GET", f"/{REPO}/tar.gz/{revision}")
     with connection.getresponse() as response:
@@ -159,8 +203,14 @@ def old_definition_paths(revision: str, symbols: set[str]) -> dict[str, str]:
                     raise ValueError(f"Cannot inspect {path}")
                 for symbol in set(DECLARATION.findall(stream.read().decode())) & symbols:
                     if symbol in paths:
-                        raise ValueError(f"Multiple old definitions of CONFIG_{symbol}")
+                        raise ValueError(f"Multiple definitions of CONFIG_{symbol} at {revision}")
                     paths[symbol] = path
+    return paths
+
+
+def old_definition_paths(revision: str, symbols: set[str]) -> dict[str, str]:
+    """Require canonical paths in the old endpoint."""
+    paths = definition_paths(revision, symbols)
     if paths.keys() != symbols:
         raise ValueError(f"No old declaration for {sorted(symbols - paths.keys())}")
     return paths
@@ -338,6 +388,34 @@ def mismatch_evidence(symbol: str, source: Source) -> tuple[str, set[str], set[s
     raise ValueError(f"No verified causal commit in bounded history for CONFIG_{symbol} mismatch")
 
 
+def new_item_evidence(item: NewItem, path: str, old: str, target: str) -> str:
+    """Verify an exact generated addition and locate the immutable introducing commit."""
+    target_content = source_content(path, target)
+    props = definition(target_content, item.symbol)
+    default_value = "n" if item.value == "is not set" else item.value
+    bool_types = {line for line in props if line.startswith(("bool ", "def_bool "))}
+    tristate_types = {line for line in props if line.startswith(("tristate ", "def_tristate "))}
+    if not bool_types and not tristate_types:
+        raise ValueError(f"CONFIG_{item.symbol} lacks a verified bool or tristate declaration")
+    if item.value == "m" and bool_types and not tristate_types:
+        raise ValueError(f"CONFIG_{item.symbol}=m is incompatible with its bool declaration")
+    if f"default {default_value}" not in props:
+        raise ValueError(
+            f"Generated CONFIG_{item.symbol}={item.value} is not its verified direct target default"
+        )
+    for commit, _, patch in path_patches(path, target):
+        added = {line[1:].strip() for line in patch.splitlines() if line.startswith("+")}
+        if (
+            f"config {item.symbol}" not in added
+            or f"default {default_value}" not in added
+            or not reachable(commit, target)
+            or reachable(commit, old)
+        ):
+            continue
+        return commit
+    raise ValueError(f"No verified causal commit in bounded history for new CONFIG_{item.symbol}")
+
+
 def mismatch_options(text: str, symbol: str, values: tuple[str, str], arch: str, source: Source) -> list[RepairOption]:
     """Enumerate generated and evidence-backed preserve-original-mode choices."""
     requested, generated = values
@@ -393,6 +471,41 @@ def mismatch_options(text: str, symbol: str, values: tuple[str, str], arch: str,
     return options
 
 
+def new_item_changes(
+    text: str,
+    items: Sequence[NewItem],
+    paths: Mapping[str, str],
+    arch: str,
+    revisions: tuple[str, str],
+) -> list[ConfigChange]:
+    """Plan exact additions for verified target-generated Kconfig defaults."""
+    old, target = revisions
+    changes = []
+    for item in items:
+        entry = re.compile(
+            rf"(?m)^(?:# CONFIG_{re.escape(item.symbol)} is not set|CONFIG_{re.escape(item.symbol)}=)"
+        )
+        if entry.search(text):
+            raise ValueError(f"CONFIG_{item.symbol} unexpectedly exists in the source config")
+        if item.symbol not in paths:
+            raise ValueError(f"No unique target declaration for new CONFIG_{item.symbol}")
+        commit = new_item_evidence(item, paths[item.symbol], old, target)
+        changes.append(
+            ConfigChange(
+                item.symbol,
+                "",
+                item.line,
+                "generated-addition",
+                (
+                    f"add Kconfig-generated {item.line} for {arch} after verifying "
+                    f"its target {paths[item.symbol]} default"
+                ),
+                commit,
+            )
+        )
+    return changes
+
+
 def fixed_changes(
     text: str,
     symbols: set[str],
@@ -441,11 +554,24 @@ def fixed_changes(
     return changes
 
 
-def apply_changes(text: str, changes: Sequence[ConfigChange]) -> tuple[str, list[ConfigChange]]:
-    """Apply exact edits once, deduplicating identical shared dependency changes."""
+def unique_config_changes(changes: Sequence[ConfigChange]) -> list[ConfigChange]:
+    """Deduplicate identical edits while retaining distinct additions."""
     unique = []
     by_before: dict[str, ConfigChange] = {}
+    additions_by_symbol: dict[str, str] = {}
+    addition_lines: set[str] = set()
     for change in changes:
+        if not change.before:
+            if not change.after:
+                raise ValueError(f"Empty config change for CONFIG_{change.symbol}")
+            prior_after = additions_by_symbol.get(change.symbol)
+            if prior_after is not None and prior_after != change.after:
+                raise ValueError(f"Conflicting config additions for CONFIG_{change.symbol}")
+            additions_by_symbol[change.symbol] = change.after
+            if change.after not in addition_lines:
+                unique.append(change)
+                addition_lines.add(change.after)
+            continue
         prior = by_before.get(change.before)
         if prior is not None:
             if prior.after != change.after:
@@ -453,9 +579,14 @@ def apply_changes(text: str, changes: Sequence[ConfigChange]) -> tuple[str, list
             continue
         by_before[change.before] = change
         unique.append(change)
-    lines = text.splitlines()
-    trailing_newline = text.endswith("\n")
-    for change in unique:
+    return unique
+
+
+def replace_config_lines(lines: list[str], changes: Sequence[ConfigChange]) -> None:
+    """Apply exact replacements and removals to existing config lines."""
+    for change in changes:
+        if not change.before:
+            continue
         indexes = [index for index, line in enumerate(lines) if line == change.before]
         if len(indexes) != 1:
             raise ValueError(f"Expected exactly one config line: `{change.before}`")
@@ -464,6 +595,27 @@ def apply_changes(text: str, changes: Sequence[ConfigChange]) -> tuple[str, list
             lines[index] = change.after
         else:
             del lines[index]
+
+
+def append_config_additions(lines: list[str], changes: Sequence[ConfigChange]) -> None:
+    """Append distinct new assignments after proving they are absent."""
+    for change in changes:
+        if not change.before:
+            existing = re.compile(
+                rf"(?:# CONFIG_{re.escape(change.symbol)} is not set|CONFIG_{re.escape(change.symbol)}=)"
+            )
+            if any(existing.fullmatch(line) or existing.match(line) for line in lines):
+                raise ValueError(f"CONFIG_{change.symbol} unexpectedly exists before addition")
+            lines.append(change.after)
+
+
+def apply_changes(text: str, changes: Sequence[ConfigChange]) -> tuple[str, list[ConfigChange]]:
+    """Apply exact edits once, preserving every distinct generated addition."""
+    unique = unique_config_changes(changes)
+    lines = text.splitlines()
+    trailing_newline = text.endswith("\n")
+    replace_config_lines(lines, unique)
+    append_config_additions(lines, unique)
     updated = "\n".join(lines)
     if trailing_newline:
         updated += "\n"
@@ -508,9 +660,9 @@ def combine_permutations(
         if config in by_config:
             continue
         preserve_count = sum(option.kind == "preserve" for option in selected)
-        label = "; ".join(
-            [option.label for option in selected] if selected else ["fixed upstream repairs only"]
-        )
+        addition_labels = [f"add {change.after}" for change in fixed if not change.before]
+        option_labels = [option.label for option in selected]
+        label = "; ".join([*addition_labels, *option_labels] or ["fixed upstream repairs only"])
         digest = hashlib.sha256(config.encode()).hexdigest()[:10]
         kind_label = (
             "generated"
@@ -565,10 +717,25 @@ def plan_arch(
 ) -> list[dict[str, object]]:
     """Plan all bounded repairs for one failed native architecture."""
     old, target = revisions
-    symbols, mismatches = diagnose(log.read_text(errors="replace"), arch)
-    paths = old_definition_paths(old, symbols | mismatches.keys())
+    symbols, mismatches, new_items = diagnose(log.read_text(errors="replace"), arch)
+    old_symbols = symbols | mismatches.keys()
+    new_symbols = {item.symbol for item in new_items}
+    paths = definition_paths(old, old_symbols | new_symbols)
+    missing_old = old_symbols - paths.keys()
+    if missing_old:
+        raise ValueError(f"No old declaration for {sorted(missing_old)}")
+    unexpected_old = new_symbols & paths.keys()
+    if unexpected_old:
+        raise ValueError(f"New Kconfig items unexpectedly exist at the old endpoint: {sorted(unexpected_old)}")
+    new_paths = definition_paths(target, new_symbols)
+    missing_target = new_symbols - new_paths.keys()
+    if missing_target:
+        raise ValueError(f"No unique target declaration for {sorted(missing_target)}")
     text = config.read_text()
-    fixed = fixed_changes(text, symbols, paths, arch, revisions)
+    fixed = [
+        *fixed_changes(text, symbols, paths, arch, revisions),
+        *new_item_changes(text, new_items, new_paths, arch, revisions),
+    ]
     choices = {
         symbol: mismatch_options(text, symbol, values, arch, Source(paths[symbol], old, target))
         for symbol, values in sorted(mismatches.items())
@@ -618,7 +785,7 @@ def write_plan(
         config_relative = config_path.relative_to(output_dir).as_posix()
         changes = record_list_field(record["changes"], f"{permutation_id}.changes")
         change_summary = " | ".join(
-            f"{change['before']} -> {change['after'] or '<removed>'}" for change in changes
+            f"{change['before'] or '<absent>'} -> {change['after'] or '<removed>'}" for change in changes
         )
         causal_summary = " | ".join(string_list_field(record["causal_urls"], f"{permutation_id}.causal_urls"))
         row = {
@@ -661,12 +828,14 @@ def write_plan(
             if not manifest_rows:
                 stream.write("No Kconfig repair permutations were needed.\n")
             else:
-                stream.write("| Permutation | Architecture | Exact config changes | Causal commit |\\n")
-                stream.write("|---|---|---|---|\\n")
+                stream.write("| Permutation | Architecture | Exact config changes | Causal commit |\n")
+                stream.write("|---|---|---|---|\n")
                 for row in matrix:
+                    change_summary = str(row["change_summary"]).replace(" | ", "<br>")
+                    causal_summary = str(row["causal_summary"]).replace(" | ", "<br>")
                     stream.write(
                         f"| `{row['permutation_id']}` | `{row['arch']}` | "
-                        f"{row['change_summary']} | {row['causal_summary']} |\\n"
+                        f"{change_summary} | {causal_summary} |\n"
                     )
     return manifest
 

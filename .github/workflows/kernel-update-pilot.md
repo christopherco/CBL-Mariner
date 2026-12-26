@@ -773,6 +773,11 @@ complete deduplicated Cartesian product of generated and verified
 policy-preserving alternatives. The configured global cap is 8; exceeding it
 must fail rather than truncate. Each alternative is rebuilt independently with
 bounded parallelism and its exact change, causal commit, and result are retained.
+An architecture-specific `make listnewconfig` wrapper may contain one or more
+exact generated assignment lines. Each line is retained as a fixed addition in
+every permutation only after verifying that its symbol is absent from the old
+endpoint and its direct target default introduced the same value. Duplicate,
+conflicting, malformed, or unrecognized lines require maintainer review.
 The only exception to requiring a selected kernel build to pass is when every
 permutation for an architecture fails; then retain one deterministic concrete
 candidate and publish a **Blocked** draft.

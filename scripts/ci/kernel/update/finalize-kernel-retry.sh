@@ -96,7 +96,8 @@ for arch in ("x86_64", "aarch64"):
     for result in choice["results"]:
         marker = "SELECTED" if result["selected"] else "not selected"
         changes = " | ".join(
-            f"{item['before']} -> {item['after'] or '<removed>'}" for item in result["changes"]
+            f"{item['before'] or '<absent>'} -> {item['after'] or '<removed>'}"
+            for item in result["changes"]
         )
         causal = " | ".join(result["causal_urls"])
         lines.append(
@@ -166,7 +167,10 @@ for arch_result in selection["architectures"]:
             f"{' (selected)' if result['selected'] else ''}; {result['label']}."
         )
         for change in result["changes"]:
-            print(f"  - `{change['before']}` -> `{change['after'] or '<removed>'}`")
+            print(
+                f"  - `{change['before'] or '<absent>'}`"
+                f" -> `{change['after'] or '<removed>'}`"
+            )
             print(f"  - {change['causal_url']}")
         print(f"  - {result['description']}")
 PY
