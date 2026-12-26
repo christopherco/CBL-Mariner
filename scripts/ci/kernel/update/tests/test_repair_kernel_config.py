@@ -41,6 +41,22 @@ CONFIG_NVIDIA_OLYMPUS_1027_ERRATUM=y
 Error: Mismatches found in configuration files for arm64 aarch64
 Found CONFIG_SENSORS_LTC4286=m after generation, had CONFIG_SENSORS_LTC4286=y in Source tree
 """
+LIVE_ARM64_CONFIG = (
+    "/builddir/build/BUILD/kernel-6.18.71-build/kernel-6.18.71/"
+    "linux-6.18.71-2.1.azl4.aarch64/configs/kernel-6.18.71-aarch64.config"
+)
+LIVE_ARM64_LOG = (
+    "+ ./process_configs.sh -w -n -c 6.18.71\n"
+    f"Processing {LIVE_ARM64_CONFIG} ... \n"
+    "find: \u2018/configs\u2019: No such file or directory\n"
+    f"Processing {LIVE_ARM64_CONFIG} complete\n"
+    "Found unset config items in arm64 aarch64, please set them to an appropriate value\n"
+    "CONFIG_NVIDIA_OLYMPUS_1027_ERRATUM=y\n"
+    "Error: Mismatches found in configuration files for arm64 aarch64\n"
+    "Found CONFIG_SENSORS_LTC4286=m after generation, had CONFIG_SENSORS_LTC4286=y in Source tree\n"
+    "RPM build errors:\n"
+    "error: Bad exit status from /var/tmp/rpm-tmp.test (%prep)\n"
+)
 
 
 def prep_log(report: str, footer: str = "RPM build warnings:\n") -> str:
@@ -75,8 +91,8 @@ def test_arm_removal_and_rtc_mismatch(footer: str) -> None:
 
 
 def test_live_arm64_new_item_and_ltc4286_are_parsed_exactly() -> None:
-    """Accept the exact live listnewconfig assignment before the LTC4286 mismatch."""
-    assert diagnose(prep_log(LTC4286_REPORT), "aarch64") == (
+    """Accept the exact live native preamble, addition, and LTC4286 mismatch."""
+    assert diagnose(LIVE_ARM64_LOG, "aarch64") == (
         set(),
         {"SENSORS_LTC4286": ("y", "m")},
         [NewItem(
@@ -85,6 +101,47 @@ def test_live_arm64_new_item_and_ltc4286_are_parsed_exactly() -> None:
             "CONFIG_NVIDIA_OLYMPUS_1027_ERRATUM=y",
         )],
     )
+
+
+def test_live_native_preamble_allows_missing_optional_find_line() -> None:
+    """The exact find diagnostic may be absent without broadening the preamble."""
+    log = LIVE_ARM64_LOG.replace(
+        "find: \u2018/configs\u2019: No such file or directory\n",
+        "",
+    )
+    assert diagnose(log, "aarch64") == diagnose(LIVE_ARM64_LOG, "aarch64")
+
+
+def test_live_native_preamble_rejects_unknown_line() -> None:
+    """Never suppress an unrelated line from the processing preamble."""
+    log = LIVE_ARM64_LOG.replace(
+        f"Processing {LIVE_ARM64_CONFIG} complete\n",
+        f"Unexpected native output\nProcessing {LIVE_ARM64_CONFIG} complete\n",
+    )
+    with pytest.raises(ValueError, match="Unexpected native Kconfig processing"):
+        diagnose(log, "aarch64")
+
+
+def test_live_native_preamble_rejects_mismatched_path() -> None:
+    """Require the completion to name the same native config path."""
+    mismatched = LIVE_ARM64_CONFIG.replace("aarch64.config", "x86_64.config")
+    log = LIVE_ARM64_LOG.replace(
+        f"Processing {LIVE_ARM64_CONFIG} complete\n",
+        f"Processing {mismatched} complete\n",
+    )
+    with pytest.raises(ValueError, match="Mismatched native Kconfig processing paths"):
+        diagnose(log, "aarch64")
+
+
+def test_live_native_preamble_rejects_duplicate_wrapper() -> None:
+    """Never consume two listnewconfig recommendation wrappers."""
+    wrapper = (
+        "Found unset config items in arm64 aarch64, "
+        "please set them to an appropriate value\n"
+    )
+    log = LIVE_ARM64_LOG.replace(wrapper, wrapper + wrapper, 1)
+    with pytest.raises(ValueError, match="Duplicate or malformed Kconfig policy wrapper"):
+        diagnose(log, "aarch64")
 
 
 def test_other_unset_wrappers_still_block_planning() -> None:
@@ -298,7 +355,7 @@ def test_live_block_keeps_added_line_and_two_ltc_permutations(
     """Apply the live generated addition to both independent LTC4286 choices."""
     expected_permutations = 2
     expected_changes = 2
-    _, mismatches, items = diagnose(prep_log(LTC4286_REPORT), "aarch64")
+    _, mismatches, items = diagnose(LIVE_ARM64_LOG, "aarch64")
     commit = "5" * 40
     scope = new_item_changes.__globals__
     monkeypatch.setitem(scope, "new_item_evidence", lambda *_args: commit)

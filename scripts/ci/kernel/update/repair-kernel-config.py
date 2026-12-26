@@ -24,6 +24,8 @@ REPO = "microsoft/CBL-Mariner-Linux-Kernel"
 SYMBOL = r"[A-Za-z0-9_]+"
 MAX_SYMBOLS = 20
 MAX_KCONFIG_BYTES = 2_000_000
+NATIVE_PREAMBLE_LINES = 2
+NATIVE_PREAMBLE_LINES_WITH_FIND = 3
 RUNNERS = {"x86_64": "ubuntu-24.04", "aarch64": "ubuntu-24.04-arm"}
 SHA = re.compile(r"[0-9a-f]{40}")
 DECLARATION = re.compile(rf"(?m)^[ \t]*(?:menu)?config[ \t]+({SYMBOL})[ \t]*$")
@@ -37,6 +39,11 @@ UNSET_MISMATCH = re.compile(
 )
 NEW_ASSIGNMENT = re.compile(rf"CONFIG_({SYMBOL})=([ym])")
 NEW_UNSET = re.compile(rf"# CONFIG_({SYMBOL}) is not set")
+PROCESSING_CONFIG = re.compile(r"Processing[ \t]+(\S+)[ \t]+\.\.\.")
+PROCESSING_COMPLETE = re.compile(r"Processing[ \t]+(\S+)[ \t]+complete")
+MISSING_CONFIGS_DIRECTORY = re.compile(
+    r"find:[ \t]+\u2018/configs\u2019:[ \t]+No[ \t]+such[ \t]+file[ \t]+or[ \t]+directory"
+)
 MODULE_GATE = re.compile(rf"depends on ({SYMBOL}) \|\| !\1")
 KCONFIG_IF = re.compile(rf"if ({SYMBOL})")
 
@@ -138,6 +145,55 @@ def new_item_values(report: str) -> list[NewItem]:
     return items
 
 
+def validate_native_processing_preamble(report: str, arch: str) -> None:
+    """Accept only the bounded native process_configs.sh status preamble."""
+    lines = [line.strip(" \t") for line in report.splitlines() if line.strip(" \t")]
+    if (
+        len(lines) not in {NATIVE_PREAMBLE_LINES, NATIVE_PREAMBLE_LINES_WITH_FIND}
+        or (start := PROCESSING_CONFIG.fullmatch(lines[0])) is None
+    ):
+        raise ValueError("Unexpected native Kconfig processing preamble")
+    config = start[1]
+    expected_config = re.compile(
+        rf"\S+/configs/kernel-[0-9]+(?:\.[0-9]+)+-{re.escape(arch)}\.config"
+    )
+    if expected_config.fullmatch(config) is None:
+        raise ValueError(f"Unexpected native Kconfig processing path for {arch}")
+    complete_index = NATIVE_PREAMBLE_LINES - 1
+    if len(lines) == NATIVE_PREAMBLE_LINES_WITH_FIND:
+        if MISSING_CONFIGS_DIRECTORY.fullmatch(lines[1]) is None:
+            raise ValueError("Unexpected native Kconfig processing diagnostic")
+        complete_index = NATIVE_PREAMBLE_LINES_WITH_FIND - 1
+    complete = PROCESSING_COMPLETE.fullmatch(lines[complete_index])
+    if complete is None:
+        raise ValueError("Missing native Kconfig processing completion")
+    if complete[1] != config:
+        raise ValueError("Mismatched native Kconfig processing paths")
+
+
+def split_native_new_items(
+    block: str,
+    symbol_block: str,
+    wrapper: str,
+) -> tuple[str, list[NewItem]]:
+    """Split one exact native new-item wrapper from preceding diagnostics."""
+    marker = "Found unset config items"
+    marker_count = block.count(marker)
+    exact_count = block.count(wrapper)
+    if marker_count == 0:
+        if "Found misconfigured config" in block:
+            raise ValueError("Unexpected Kconfig policy wrapper; refusing to infer a repair")
+        return symbol_block, []
+    if exact_count == 0:
+        raise ValueError("Unexpected Kconfig policy wrapper; refusing to infer a repair")
+    if marker_count != 1 or exact_count != 1:
+        raise ValueError("Duplicate or malformed Kconfig policy wrapper")
+    prefix, separator, report = symbol_block.partition(wrapper)
+    if not separator:
+        raise ValueError("Unexpected Kconfig policy wrapper; refusing to infer a repair")
+    return prefix, new_item_values(report)
+
+
 def diagnose(log: str, arch: str) -> tuple[set[str], dict[str, tuple[str, str]], list[NewItem]]:
     """Identify native removals, new generated items, and tristate mismatches."""
     starts = list(re.finditer(r"(?m)^\+ \./process_configs\.sh -w -n -c [\d.]+\s*$", log))
@@ -152,20 +208,20 @@ def diagnose(log: str, arch: str) -> tuple[set[str], dict[str, tuple[str, str]],
         f"Found unset config items in {kconfig_arch} {arch}, "
         "please set them to an appropriate value\n"
     )
-    new_items = []
-    if unset_wrapper in symbol_block:
-        symbol_block, _, report = symbol_block.partition(unset_wrapper)
-        new_items = new_item_values(report)
-    elif "Found unset config items" in block or "Found misconfigured config" in block:
-        raise ValueError("Unexpected Kconfig policy wrapper; refusing to infer a repair")
+    symbol_block, new_items = split_native_new_items(block, symbol_block, unset_wrapper)
     values = mismatch_values(mismatch) if mismatch_header else {}
     if "Mismatches found" in symbol_block:
         raise ValueError("Unexpected Kconfig mismatch header")
     header = re.search(rf"(?m)^Unknown Kconfig symbols in {kconfig_arch} {arch}:$", symbol_block)
     if header is None:
-        if not symbol_block.strip() and (values or new_items):
+        if values or new_items:
+            if symbol_block.strip():
+                validate_native_processing_preamble(symbol_block, arch)
             return set(), values, new_items
         raise ValueError("No matching native unsupported-symbol report")
+    preamble = symbol_block[: header.start()]
+    if preamble.strip():
+        validate_native_processing_preamble(preamble, arch)
     matches = [UNSUPPORTED.fullmatch(line) for line in symbol_block[header.end() :].splitlines() if line.strip()]
     if not matches or any(match is None or match[2] != arch for match in matches):
         raise ValueError("No unambiguous native unsupported-symbol diagnostics")
