@@ -1,0 +1,20 @@
+# The Fedora spec skips these tests because opening the content store's temporary file fails
+# with "invalid argument" in some build roots. They pass in the Azure Linux build root.
+# The unanchored "TestContent" pattern also skipped TestContentRootDir and TestContentEncoding.
+# Remove this overlay once Fedora drops the skips.
+
+[metadata]
+category = "azl-temp-workaround"
+upstream-status = "upstreamable"
+
+[[overlays]]
+description = "Drop the skips of the content store tests, which pass in the Azure Linux build root"
+type = "spec-search-replace"
+section = "%check"
+regex = '^\s*-s "Test\w+"$'
+
+[[overlays]]
+description = "Drop the comment that explained the removed skips"
+type = "spec-search-replace"
+section = "%check"
+regex = '^\s*%dnl tests below fail with create tmp file: .*$'

@@ -1,0 +1,34 @@
+# Two exclusions in the Fedora spec are wider than their reasons. integration/remote only needs
+# a local unix socket, unlike integration and integration/client, which need a containerd daemon.
+# The api module has no vendor directory, so its tests can't resolve dependencies offline, but
+# the main module vendors the same api packages and builds the shipped binaries from them.
+# Remove this overlay once the Fedora spec runs these tests.
+
+[metadata]
+category = "azl-temp-workaround"
+upstream-status = "upstreamable"
+
+[[overlays]]
+description = "Correct the reason for excluding the daemon-based integration tests"
+type = "spec-search-replace"
+section = "%check"
+regex = '^\s*%dnl integration tests need network$'
+replacement = "    %dnl these need root and a running containerd; client also pulls images"
+
+[[overlays]]
+description = "Exclude only the integration packages that need a containerd daemon, so integration/remote runs"
+type = "spec-search-replace"
+section = "%check"
+regex = '^\s*-t integration$'
+replacement = "    -d integration -d integration/client"
+
+[[overlays]]
+description = "Run the api module's tests against the copy vendored by the main module"
+type = "spec-search-replace"
+section = "%check"
+regex = '^%gocheck2 %\{test_ignores\}$'
+replacement = """
+%gocheck2 %{test_ignores}
+# api has no vendor directory of its own; test the vendored copy that the binaries use
+cp -p api/runtime/bootstrap/v1/helpers_test.go vendor/github.com/containerd/containerd/api/runtime/bootstrap/v1/
+%gotest github.com/containerd/containerd/api/runtime/bootstrap/v1"""
