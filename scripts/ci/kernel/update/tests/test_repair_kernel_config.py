@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import json
 import runpy
+import sys
 from pathlib import Path
 
 import pytest
@@ -744,3 +745,56 @@ def test_architecture_over_its_limit_is_refused_alone(monkeypatch: pytest.Monkey
     assert not (tmp_path / "plan-x86_64").exists()
     assert not (tmp_path / "matrix-x86_64.json").exists()
     assert (tmp_path / "plan-aarch64" / "manifest.json").is_file()
+
+
+REFUSED_KCONFIG = """\
+Unrecognized new Kconfig item; refusing to infer a fix
+From the failed build log:
+Found unset config items in arm64 aarch64, please set them to an appropriate value
+CONFIG_NVIDIA_OLYMPUS_1027_ERRATUM=7
+Error: Mismatches found in configuration files for arm64 aarch64
+Found CONFIG_SENSORS_LTC4286=m after generation, had CONFIG_SENSORS_LTC4286=y in Source tree
+"""
+COMPILER_LOG = """\
+  CC      drivers/error.o
+drivers/a.c:1:2: error: bad
+make[2]: *** [scripts/Makefile.build:287: drivers/a.o] Error 1
+Child return code was: 1
+"""
+REFUSED_COMPILER = """\
+No matching process_configs.sh failure in RPM %prep
+From the failed build log:
+drivers/a.c:1:2: error: bad
+make[2]: *** [scripts/Makefile.build:287: drivers/a.o] Error 1
+"""
+
+
+@pytest.mark.parametrize(
+    ("log", "message"),
+    [
+        (LIVE_ARM64_LOG.replace("1027_ERRATUM=y", "1027_ERRATUM=7"), REFUSED_KCONFIG),
+        (COMPILER_LOG, REFUSED_COMPILER),
+    ],
+    ids=["kconfig", "compiler"],
+)
+def test_refused_plan_shows_what_a_person_has_to_judge(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path, log: str, message: str
+) -> None:
+    """The job log must hold the refused lines, because a notice can only quote that."""
+    (tmp_path / "build.log").write_text(log)
+    (tmp_path / "update.toml").write_text("[retry]\nmax-permutations = 8\n")
+    options = {"arch": "aarch64", "old": "0" * 40, "target": "1" * 40, "config-dir": tmp_path, "output-dir": tmp_path}
+    files = {"failed-log": "build.log", "policy": "update.toml", "output": "matrix.json"}
+    options |= {name: tmp_path / file for name, file in files.items()}
+    arguments = [str(part) for name, value in options.items() for part in (f"--{name}", value)]
+    monkeypatch.setattr(sys, "argv", ["repair-kernel-config.py", "plan", *arguments])
+    with pytest.raises(SystemExit, match="1"):
+        helper["main"]()
+    assert capsys.readouterr().err == f"Kconfig permutation planning refused: {message}"
+
+
+def test_long_refusals_are_cut() -> None:
+    """Keep the first errors, which usually cause the rest."""
+    limit = helper["MAX_QUOTED_LINES"]
+    lines = helper["refused_lines"]("".join(f"a.c:{number}: error: bad\n" for number in range(limit + 10)))
+    assert (lines[0], len(lines), lines[-1]) == ("a.c:0: error: bad", limit + 1, "... and 10 more in build.log")

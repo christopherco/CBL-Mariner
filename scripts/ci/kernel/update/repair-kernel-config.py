@@ -26,6 +26,7 @@ MAX_SYMBOLS = 20
 MAX_KCONFIG_BYTES = 2_000_000
 NATIVE_PREAMBLE_LINES = 2
 NATIVE_PREAMBLE_LINES_WITH_FIND = 3
+MAX_QUOTED_LINES = 20
 RUNNERS = {"x86_64": "ubuntu-24.04", "aarch64": "ubuntu-24.04-arm"}
 SHA = re.compile(r"[0-9a-f]{40}")
 DECLARATION = re.compile(rf"(?m)^[ \t]*(?:menu)?config[ \t]+({SYMBOL})[ \t]*$")
@@ -44,6 +45,8 @@ PROCESSING_COMPLETE = re.compile(r"Processing[ \t]+(\S+)[ \t]+complete")
 MISSING_CONFIGS_DIRECTORY = re.compile(
     r"find:[ \t]+\u2018/configs\u2019:[ \t]+No[ \t]+such[ \t]+file[ \t]+or[ \t]+directory"
 )
+RPM_FOOTER = re.compile(r"RPM build (?:warnings|errors):")
+BUILD_ERROR = re.compile(r"(?i)\berror:|\*\*\*")
 MODULE_GATE = re.compile(rf"depends on ({SYMBOL}) \|\| !\1")
 KCONFIG_IF = re.compile(rf"if ({SYMBOL})")
 
@@ -194,12 +197,32 @@ def split_native_new_items(
     return prefix, new_item_values(report)
 
 
+def kconfig_report(log: str) -> str | None:
+    """Return what the last native Kconfig check printed before it failed RPM %prep, if it did."""
+    starts = list(re.finditer(r"(?m)^\+ \./process_configs\.sh -w -n -c [\d.]+\s*$", log))
+    end = PREP_END.search(log, starts[-1].end()) if starts else None
+    return log[starts[-1].end() : end.start()] if end else None
+
+
+def refused_lines(log: str) -> list[str]:
+    """Pick the lines of a failed build log that a person needs when the planner refuses to repair it."""
+    report = kconfig_report(log)
+    if report is None:
+        lines = [line for line in log.splitlines() if BUILD_ERROR.search(line)] or log.splitlines()[-10:]
+    else:
+        noise = (PROCESSING_CONFIG, PROCESSING_COMPLETE, MISSING_CONFIGS_DIRECTORY, RPM_FOOTER)
+        lines = [line for line in report.splitlines() if not any(row.fullmatch(line.strip()) for row in noise)]
+    lines = [line.rstrip() for line in lines if line.strip()]
+    if len(lines) > MAX_QUOTED_LINES:
+        return [*lines[:MAX_QUOTED_LINES], f"... and {len(lines) - MAX_QUOTED_LINES} more in build.log"]
+    return lines
+
+
 def diagnose(log: str, arch: str) -> tuple[set[str], dict[str, tuple[str, str]], list[NewItem]]:
     """Identify native removals, new generated items, and tristate mismatches."""
-    starts = list(re.finditer(r"(?m)^\+ \./process_configs\.sh -w -n -c [\d.]+\s*$", log))
-    if not starts or not (end := PREP_END.search(log, starts[-1].end())):
+    block = kconfig_report(log)
+    if block is None:
         raise ValueError("No matching process_configs.sh failure in RPM %prep")
-    block = log[starts[-1].end() : end.start()]
     block = re.sub(r"(?m)^(?:RPM build (?:warnings|errors):[ \t]*\n(?:[ \t]*\n)*)+[ \t]*\Z", "", block)
     kconfig_arch = "arm64" if arch == "aarch64" else arch
     mismatch_heading = f"Error: Mismatches found in configuration files for {kconfig_arch} {arch}\n"
@@ -1069,7 +1092,10 @@ def main() -> None:
     try:
         args.handler(args)
     except ValueError as exc:
-        parser.exit(1, f"Kconfig permutation planning refused: {exc}\n")
+        if args.command == "select":
+            parser.exit(1, f"Kconfig permutation selection refused: {exc}\n")
+        evidence = "\n".join(refused_lines(args.failed_log.read_text(errors="replace")))
+        parser.exit(1, f"Kconfig permutation planning refused: {exc}\nFrom the failed build log:\n{evidence}\n")
 
 
 if __name__ == "__main__":

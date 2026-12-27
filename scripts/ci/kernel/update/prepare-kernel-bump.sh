@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# track-kernel-update.py already found that this version has to be built.
+: "${TARGET_VERSION:?TARGET_VERSION is required}"
 tools_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 mkdir -p base/build/work/scratch
 status="$PWD/base/build/work/scratch/kernel-status"
@@ -30,6 +32,11 @@ noop() {
   exit 0
 }
 
+refuse() {
+  printf 'Preparation refused: %s\n' "$1" | tee -a "$status" >&2
+  exit 1
+}
+
 check_paths() {
   git diff --raw --no-renames "$@" |
     awk -F '\t' '
@@ -53,20 +60,22 @@ pin() {
 }
 
 old="$(pin "$BASELINE_SHA" kernel)"
-[[ "$old" =~ ^[0-9]+(\.[0-9]+){3}$ && "$old" == "$(pin "$BASELINE_SHA" kernel-headers)" ]] ||
-  noop 'The 4.0 source pins are missing or inconsistent.'
+headers="$(pin "$BASELINE_SHA" kernel-headers)"
+[[ "$old" =~ ^[0-9]+(\.[0-9]+){3}$ && "$old" == "$headers" ]] ||
+  refuse "The 4.0 source pins are missing or differ: kernel '$old', kernel-headers '$headers'."
 
-tags="$(git ls-remote --tags "$upstream" "refs/tags/$tag_prefix/*")"
-latest="$(awk '$2 ~ /^refs\/tags\/[^/]+\/[^/]+\/[0-9]+(\.[0-9]+){3}$/ {split($2, p, "/"); print p[5]}' \
-  <<< "$tags" | sort -V | tail -n 1)"
-[[ -n "$latest" && "$latest" != "$old" && "$(printf '%s\n' "$latest" "$old" | sort -V | tail -n 1)" == "$latest" ]] ||
-  noop '4.0 has no newer AZL4 kernel tag.'
+latest="$TARGET_VERSION"
+[[ "$latest" =~ ^[0-9]+(\.[0-9]+){3}$ ]] || refuse "'$latest' is not a kernel version."
+# Only possible if 4.0 gained this version after the workflow checked it.
+[[ "$latest" != "$old" && "$(printf '%s\n' "$latest" "$old" | sort -V | tail -n 1)" == "$latest" ]] ||
+  noop "4.0 already has kernel $old."
 [[ "${latest%.*.*}" == "${old%.*.*}" && "${latest%.*.*}" == "$series" ]] ||
-  noop 'Kernel series changes require a maintainer.'
+  refuse "Going from $old to $latest changes the kernel series, which requires a maintainer."
+tags="$(git ls-remote --tags "$upstream" "refs/tags/$tag_prefix/*")"
 ref="refs/tags/$tag_prefix/$latest"
 tag_commit="$(awk -v ref="$ref" '$2 == ref {direct=$1} $2 == ref "^{}" {peeled=$1}
   END {print peeled ? peeled : direct}' <<< "$tags")"
-[[ "$tag_commit" =~ ^[0-9a-f]{40}$ ]]
+[[ "$tag_commit" =~ ^[0-9a-f]{40}$ ]] || refuse "The tag $tag_prefix/$latest no longer exists."
 
 if [[ "$IS_PR" == true ]]; then
   [[ "$(pin "$head_sha" kernel)" == "$latest" && "$(pin "$head_sha" kernel-headers)" == "$latest" ]] ||
@@ -81,7 +90,7 @@ digest="$(curl -fsSL --retry 2 --max-time 240 "$upstream/archive/$tag_prefix/$la
 live_tag="$(git ls-remote --tags "$upstream" "$ref" "$ref^{}")"
 [[ "$(awk -v ref="$ref" '$2 == ref {direct=$1} $2 == ref "^{}" {peeled=$1}
   END {print peeled ? peeled : direct}' <<< "$live_tag")" == "$tag_commit" ]] ||
-  noop 'The tag moved during archive download.'
+  refuse 'The tag moved during archive download.'
 
 git init --quiet "$scratch/repo"
 git -C "$scratch/repo" fetch --quiet --no-tags --no-recurse-submodules "$PWD" "$head_sha"
@@ -179,10 +188,10 @@ render
 git add -- base/comps/kernel base/comps/kernel-headers locks/kernel.lock locks/kernel-headers.lock \
   specs/k/kernel specs/k/kernel-headers
 if git diff --cached --quiet; then
-  noop 'No lock or rendered-spec drift to repair.'
+  refuse 'The update changed no lock or rendered spec.'
 fi
 git diff --cached --check
-check_paths --cached || noop 'The rendered candidate touched unexpected files.'
+check_paths --cached || refuse 'The rendered candidate touched unexpected files.'
 git -c core.hooksPath=/dev/null commit -qm "feat(kernel): update kernel and headers to $latest"
 render
 git diff --exit-code

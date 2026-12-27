@@ -14,3 +14,7 @@ kconfig = true
 # Applies to each architecture separately. Fail before building any permutation if
 # its complete, deduplicated Cartesian product exceeds this cap; never truncate it.
 max-permutations = 8
+
+[notice]
+# Assigned and mentioned when an update is stuck or waits for a fork sync.
+owner = "christopherco"

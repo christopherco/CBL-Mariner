@@ -3,17 +3,28 @@ name: Azure Linux 4.0 Kernel Update
 description: Update the fork's Azure Linux 4.0 kernel from upstream Azure Linux 4.0
 intent: Produce one reviewable Azure Linux 4.0 pull request updating kernel and kernel-headers to the newest eligible upstream rolling-lts/azl4 tag.
 on:
+  schedule:
+    # 22:23 PST or 23:23 PDT; GitHub often starts this fork's schedules hours late.
+    # Keep it away from reenable-component-checks, which is due at 02:35 UTC.
+    - cron: '23 6 * * *'
   workflow_dispatch:
+    inputs:
+      test_notice:
+        description: Only send a test notice. Nothing is checked or built.
+        type: boolean
+        default: false
   roles: [admin, maintainer, write]
+  needs: [check_update]
   reaction: none
   status-comment: false
-  skip-if-match:
-    query: 'repo:christopherco/CBL-Mariner is:pr is:open base:4.0 "update kernel and headers to" in:title'
-    scope: none
-if: github.repository == 'christopherco/CBL-Mariner' && github.ref == 'refs/heads/christopherco/4.0/kernel-update-pilot' && github.event_name == 'workflow_dispatch'
+if: needs.check_update.outputs.action == 'build'
 concurrency:
-  group: azl4-kernel-update-pilot
+  # A test notice builds nothing, so it does not wait for a running build.
+  group: azl4-kernel-update-pilot${{ inputs.test_notice && '-test-notice' || '' }}
   cancel-in-progress: false
+  # Keep every waiting run, so that the daily run never replaces one that a person started.
+  queue: max
+  job-discriminator: ${{ github.run_id }}
 permissions:
   contents: read
   pull-requests: read
@@ -36,6 +47,34 @@ network:
     - github
 timeout-minutes: 45
 jobs:
+  # Read-only, and first: a run with nothing to do ends here, before the fork is
+  # touched or a builder starts.
+  check_update:
+    if: github.repository == 'christopherco/CBL-Mariner' && github.ref == 'refs/heads/christopherco/4.0/kernel-update-pilot'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      action: ${{ steps.check.outputs.action }}
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - &checkout_tooling
+        name: Checkout kernel update tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            scripts/ci/kernel/update
+          sparse-checkout-cone-mode: true
+          persist-credentials: false
+      - name: Check whether a kernel update is due
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TEST_NOTICE: ${{ inputs.test_notice }}
+        run: python3 scripts/ci/kernel/update/track-kernel-update.py check
   sync_fork_base:
     needs: [activation]
     runs-on: ubuntu-24.04
@@ -44,6 +83,8 @@ jobs:
       contents: write
     outputs:
       baseline_sha: ${{ steps.sync.outputs.baseline_sha }}
+      fork_sha: ${{ steps.sync.outputs.fork_sha }}
+      refusal: ${{ steps.sync.outputs.refusal }}
     steps:
       - name: Create or fast-forward the fork 4.0 base
         id: sync
@@ -68,6 +109,7 @@ jobs:
               exit 1
             fi
           fi
+          printf 'fork_sha=%s\n' "${fork_sha:-missing}" >> "$GITHUB_OUTPUT"
           if [[ "$fork_sha" == "$upstream_sha" ]]; then
             echo 'Fork 4.0 already matches the captured upstream commit.'
             exit 0
@@ -85,6 +127,7 @@ jobs:
                ! git -C "$sync_repo" merge-base --is-ancestor "$fork_sha" "$upstream_sha"; then
               echo "Fork 4.0 ($fork_sha) is ahead of or diverged from upstream ($upstream_sha)." >&2
               echo 'Refusing to force-push or rewrite it; manually reconcile the branch, then rerun.' >&2
+              echo 'refusal=diverged' >> "$GITHUB_OUTPUT"
               exit 1
             fi
             echo "Fast-forwarding fork 4.0 from $fork_sha to $upstream_sha."
@@ -92,21 +135,28 @@ jobs:
             echo "Creating fork 4.0 at $upstream_sha."
           fi
           auth="$(printf 'x-access-token:%s' "$SYNC_TOKEN" | base64 -w 0)"
-          if ! git -C "$sync_repo" \
+          if ! pushed="$(git -C "$sync_repo" \
             -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
-            push "$fork_url" "$upstream_sha:refs/heads/4.0"; then
-            echo 'Fork 4.0 changed concurrently or repository policy blocked the non-force push.' >&2
-            echo 'No force or rewrite was attempted; resolve the branch or policy issue and rerun.' >&2
+            push "$fork_url" "$upstream_sha:refs/heads/4.0" 2>&1)"; then
+            printf '%s\n' "$pushed" >&2
+            if grep -q 'refusing to allow .* workflow' <<< "$pushed"; then
+              echo 'This token may not push upstream changes to workflow files; sync the fork by hand.' >&2
+              echo 'refusal=workflow-files' >> "$GITHUB_OUTPUT"
+            else
+              echo 'Fork 4.0 changed concurrently or repository policy blocked the non-force push.' >&2
+              echo 'No force or rewrite was attempted; resolve the branch or policy issue and rerun.' >&2
+            fi
             exit 1
           fi
           unset auth
+          printf '%s\n' "$pushed"
           read -r confirmed_sha confirmed_ref <<< "$(git ls-remote "$fork_url" refs/heads/4.0)"
           if [[ "$confirmed_sha" != "$upstream_sha" || "$confirmed_ref" != refs/heads/4.0 ]]; then
             echo 'Fork 4.0 did not verify at the captured upstream commit after push.' >&2
             exit 1
           fi
   prepare_candidate:
-    needs: [activation, sync_fork_base]
+    needs: [check_update, activation, sync_fork_base]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -145,6 +195,7 @@ jobs:
         id: prepare
         env:
           BASELINE_SHA: ${{ needs.sync_fork_base.outputs.baseline_sha }}
+          TARGET_VERSION: ${{ needs.check_update.outputs.version }}
           IS_PR: 'false'
         run: |
           set -euo pipefail
@@ -717,6 +768,71 @@ jobs:
   agent:
     needs: [sync_fork_base, finalize_candidate]
     if: ${{ !cancelled() && needs.activation.result == 'success' && needs.sync_fork_base.result == 'success' && needs.finalize_candidate.result == 'success' }}
+  # The only job that may write issues. It runs after any failure or cancellation,
+  # and `status-only` keeps it away from everything the agent wrote.
+  stuck_notice:
+    needs:
+      - check_update
+      - pre_activation
+      - activation
+      - sync_fork_base
+      - prepare_candidate
+      - build_headers
+      - probe_kernel_x86_64
+      - probe_kernel_aarch64
+      - plan_kconfig_x86_64
+      - plan_kconfig_aarch64
+      - build_kconfig_x86_64
+      - build_kconfig_aarch64
+      - finalize_candidate
+      - agent
+      - detection
+      - safe_outputs
+    detection-gate: status-only
+    if: always() && needs.check_update.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      issues: write
+      pull-requests: read
+    env:
+      # gh-aw lets a status-only job read this only through `env`, not in its own `if`.
+      ACTION: ${{ needs.check_update.outputs.action }}
+    steps:
+      - <<: *checkout_tooling
+        if: env.ACTION != 'none'
+      - name: Open, update or close the notice
+        if: env.ACTION != 'none'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check_update.outputs.version }}
+          FORK_SHA: ${{ needs.sync_fork_base.outputs.fork_sha }}
+          SYNC_REFUSAL: ${{ needs.sync_fork_base.outputs.refusal }}
+          FIRST_BUILD_X86_64: ${{ needs.probe_kernel_x86_64.outputs.outcome }}
+          FIRST_BUILD_AARCH64: ${{ needs.probe_kernel_aarch64.outputs.outcome }}
+          PULL_REQUEST: ${{ needs.safe_outputs.outputs.created_pr_url }}
+          RESULTS: >-
+            {
+            "pre_activation": "${{ needs.pre_activation.result }}",
+            "activation": "${{ needs.activation.result }}",
+            "sync_fork_base": "${{ needs.sync_fork_base.result }}",
+            "prepare_candidate": "${{ needs.prepare_candidate.result }}",
+            "build_headers": "${{ needs.build_headers.result }}",
+            "probe_kernel_x86_64": "${{ needs.probe_kernel_x86_64.result }}",
+            "probe_kernel_aarch64": "${{ needs.probe_kernel_aarch64.result }}",
+            "plan_kconfig_x86_64": "${{ needs.plan_kconfig_x86_64.result }}",
+            "plan_kconfig_aarch64": "${{ needs.plan_kconfig_aarch64.result }}",
+            "build_kconfig_x86_64": "${{ needs.build_kconfig_x86_64.result }}",
+            "build_kconfig_aarch64": "${{ needs.build_kconfig_aarch64.result }}",
+            "finalize_candidate": "${{ needs.finalize_candidate.result }}",
+            "agent": "${{ needs.agent.result }}",
+            "detection": "${{ needs.detection.result }}",
+            "safe_outputs": "${{ needs.safe_outputs.result }}"
+            }
+        run: python3 scripts/ci/kernel/update/track-kernel-update.py notice
 pre-agent-steps:
   - name: Checkout the synchronized fork baseline
     uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -797,14 +913,16 @@ skill. Follow the packaging pattern in microsoft/azurelinux#20253 and newer
 
 ## Upstream-source, fork-output mode
 
-Dispatch the workflow on `christopherco/4.0/kernel-update-pilot` in
-`christopherco/CBL-Mariner`. That branch selects the workflow definition only.
-The first job resolves `microsoft/azurelinux:4.0` once, then creates or
-fast-forwards the fork's `4.0` branch to that exact commit. All candidate
+The workflow runs daily or by hand on `christopherco/4.0/kernel-update-pilot`
+in `christopherco/CBL-Mariner`. That branch selects the workflow definition only.
+A read-only first job chose the version: the newest eligible tag, which upstream
+`4.0` does not have and no open PR pins. The sync job then resolves
+`microsoft/azurelinux:4.0` once, and creates or fast-forwards the fork's `4.0`
+branch to that exact commit. All candidate
 preparation and validation uses the captured upstream SHA; PR publication uses
-the synchronized fork `4.0` base. The dispatch commit is used only to supply a
-read-only `scripts/ci/kernel/update` helper checkout; those helpers stay outside
-the candidate tree. Do not substitute the dispatch ref, its `GITHUB_SHA` event
+the synchronized fork `4.0` base. The workflow's own commit is used only to supply
+a read-only `scripts/ci/kernel/update` helper checkout; those helpers stay outside
+the candidate tree. Do not substitute the workflow's ref, its `GITHUB_SHA` event
 value, or an existing PR branch for the baseline.
 
 The workflow builds `kernel-headers` and an initial `kernel` candidate on native
@@ -834,7 +952,6 @@ The only exception to requiring a selected kernel build to pass is when every
 permutation for an architecture fails; then retain one deterministic concrete
 candidate and publish a **Blocked** draft.
 RPMs and SRPMs stay in each build runner's `base/out/` and are not uploaded.
-No eligible candidate means no build or draft.
 Kernel headers are never repaired. Verify upstream renames and disabled-symbol
 removals. For a tristate mismatch, always include the Kconfig-generated value;
 include an option that preserves the requested mode only when upstream history
@@ -846,8 +963,10 @@ Kconfig diagnostics or with incomplete build evidence.
 
 Open at most one draft PR in `christopherco/CBL-Mariner` against `4.0`. Use head
 branch `automation/4.0/kernel-update-<version>` and use `<version>` as the title
-(the safe output adds the prefix). If a kernel bump is already open for the
-fork 4.0 branch, do not open another one.
+(the safe output adds the prefix). Do not open a second PR for the same version:
+if an open PR against fork `4.0` already pins `<version>` in
+`base/comps/kernel/kernel.comp.toml`, `noop` and name it. PRs for other versions
+do not matter, whatever their titles say.
 
 ## Prepare and validate the bump
 
