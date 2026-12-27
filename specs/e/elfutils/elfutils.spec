@@ -103,7 +103,9 @@ BuildRequires: gettext-devel
 
 # For s390x... FDO package notes are bogus.
 Patch1: elfutils-0.186-fdo-swap.patch
+Patch2: elfutils-0.196-stackprof-test-without-pmu.patch
 
+BuildRequires: fish
 %description
 Elfutils is a collection of utilities, including stack (to show
 backtraces), nm (for listing symbols from object files), size
@@ -369,9 +371,6 @@ install -Dm0644 %{SOURCE1} %{buildroot}%{_sysusersdir}/elfutils-debuginfod.conf
 %endif
 
 %check
-# Check section disabled: Disabling checks for initial set of failures.
-exit 0
-
 # Record some build root versions in build.log
 uname -r; rpm -q binutils gcc glibc || true
 

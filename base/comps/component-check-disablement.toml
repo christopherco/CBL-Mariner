@@ -7,7 +7,6 @@ components = [
     "breezy",
     "containerd",
     "dnf",
-    "elfutils",
     "fontconfig",
     "gdal",
     "git",

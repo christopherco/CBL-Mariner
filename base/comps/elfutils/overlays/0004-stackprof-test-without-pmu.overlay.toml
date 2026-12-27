@@ -1,0 +1,8 @@
+[metadata]
+category = "azl-temp-workaround"
+upstream-status = "upstreamable"
+
+[[overlays]]
+description = "Let run-stackprof-user.sh pass without collecting perf::BRANCHES samples when the kernel has no such hardware event, as on a VM without a PMU"
+type = "patch-add"
+source = "../elfutils-0.196-stackprof-test-without-pmu.patch"
