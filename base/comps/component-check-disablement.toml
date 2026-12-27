@@ -26,7 +26,6 @@ components = [
     "golang-github-grpc-ecosystem-gateway-2",
     "golang-github-jcmturner-gokrb5",
     "golang-github-jessevdk-flags",
-    "golang-github-jmespath",
     "golang-github-json-iterator",
     "golang-github-logr",
     "golang-github-mailru-easyjson",

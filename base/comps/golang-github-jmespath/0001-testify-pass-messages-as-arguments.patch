@@ -1,0 +1,71 @@
+From b2692be1a258fdc6286935f75d7192a7cf9febd3 Mon Sep 17 00:00:00 2001
+From: Azure Linux Automation
+ <41898282+github-actions[bot]@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 20:50:35 +0000
+Subject: [PATCH] testify: pass messages as arguments, not as format strings
+
+"go test" runs the printf check of "go vet". Since Go 1.24, that check
+rejects a call to a printf-like function whose format string is not a
+constant and that has no other arguments. A go.mod file that asks for an
+older Go turns this off, but the package is tested in GOPATH mode, where
+go.mod is not used. The bundled copy of testify has four such calls, three
+in TestCompare and one in mock.Arguments.Assert, so "go test" refuses to
+run the tests of its assert and mock packages.
+
+Print these messages with a constant "%s" format. This also keeps
+mock.Arguments.Assert from interpreting a "%" in the arguments that it
+reports. Other messages do not change.
+
+Downstream-only: written for Azure Linux, not submitted upstream.
+---
+ internal/testify/assert/assertion_order_test.go | 6 +++---
+ internal/testify/mock/mock.go                   | 2 +-
+ 2 files changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/internal/testify/assert/assertion_order_test.go b/internal/testify/assert/assertion_order_test.go
+index 4dd897a..0b46fe6 100644
+--- a/internal/testify/assert/assertion_order_test.go
++++ b/internal/testify/assert/assertion_order_test.go
+@@ -30,7 +30,7 @@ func TestCompare(t *testing.T) {
+ 		}
+ 
+ 		if resLess != 1 {
+-			t.Errorf("object less should be less than greater for type " + currCase.cType)
++			t.Errorf("%s", "object less should be less than greater for type "+currCase.cType)
+ 		}
+ 
+ 		resGreater, isComparable := compare(currCase.greater, currCase.less, reflect.ValueOf(currCase.less).Kind())
+@@ -39,7 +39,7 @@ func TestCompare(t *testing.T) {
+ 		}
+ 
+ 		if resGreater != -1 {
+-			t.Errorf("object greater should be greater than less for type " + currCase.cType)
++			t.Errorf("%s", "object greater should be greater than less for type "+currCase.cType)
+ 		}
+ 
+ 		resEqual, isComparable := compare(currCase.less, currCase.less, reflect.ValueOf(currCase.less).Kind())
+@@ -48,7 +48,7 @@ func TestCompare(t *testing.T) {
+ 		}
+ 
+ 		if resEqual != 0 {
+-			t.Errorf("objects should be equal for type " + currCase.cType)
++			t.Errorf("%s", "objects should be equal for type "+currCase.cType)
+ 		}
+ 	}
+ }
+diff --git a/internal/testify/mock/mock.go b/internal/testify/mock/mock.go
+index 7e27aa7..0fa5592 100644
+--- a/internal/testify/mock/mock.go
++++ b/internal/testify/mock/mock.go
+@@ -773,7 +773,7 @@ func (args Arguments) Assert(t TestingT, objects ...interface{}) bool {
+ 	}
+ 
+ 	// there are differences... report them...
+-	t.Logf(diff)
++	t.Logf("%s", diff)
+ 	t.Errorf("%sArguments do not match.", assert.CallerInfo())
+ 
+ 	return false
+-- 
+2.56.1
+

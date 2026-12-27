@@ -1,0 +1,9 @@
+[metadata]
+category = "upstream-backport"
+upstream-status = "upstreamable"
+commits = [{ url = "https://github.com/stretchr/testify/commit/e8837d5396cf9194344f16c051216546a991166c" }]
+
+[[overlays]]
+description = "Fix the bundled testify's TestEventuallyIssue805, which fails when a 1 ms condition finishes before the 1 ms timeout it races with"
+type = "patch-add"
+source = "../0002-testify-fix-flaky-TestEventuallyIssue805.patch"

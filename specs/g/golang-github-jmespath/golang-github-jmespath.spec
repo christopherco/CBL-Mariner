@@ -19,7 +19,7 @@ A JMESPath implementation in Go.}
 %global gosupfiles glide.lock glide.yaml
 
 Name:           %{goname}
-Release: 20%{?dist}
+Release: 21%{?dist}
 Summary:        Golang implementation of JMESPath
 
 # Upstream license specification: Apache-2.0
@@ -35,6 +35,8 @@ BuildRequires:  golang(github.com/pmezard/go-difflib/difflib)
 BuildRequires:  golang(github.com/stretchr/objx)
 BuildRequires:  golang(gopkg.in/yaml.v2)
 
+Patch0: 0001-testify-pass-messages-as-arguments.patch
+Patch1: 0002-testify-fix-flaky-TestEventuallyIssue805.patch
 %description
 %{common_description}
 
@@ -44,6 +46,7 @@ BuildRequires:  golang(gopkg.in/yaml.v2)
 %goprep
 cp %{S:1} %{S:2} .
 
+%autopatch -p1
 %build
 for cmd in cmd/* ; do
   %gobuild -o %{gobuilddir}/bin/$(basename $cmd) %{goipath}/$cmd
@@ -56,9 +59,6 @@ install -m 0755 -vp %{gobuilddir}/bin/* %{buildroot}%{_bindir}/
 
 %if %{with check}
 %check
-# Check section disabled: Disabling checks for initial set of failures.
-exit 0
-
 %gocheck
 %endif
 

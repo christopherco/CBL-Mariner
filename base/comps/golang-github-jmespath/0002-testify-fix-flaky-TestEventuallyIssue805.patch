@@ -1,0 +1,64 @@
+From 62cb1a5462e5c34d16ca83d326263622ed67155a Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Olivier=20Mengu=C3=A9?= <dolmen@cpan.org>
+Date: Wed, 5 Jul 2023 22:56:35 +0200
+Subject: [PATCH] assert: fix TestEventuallyTimeout
+
+Fix TestEventuallyIssue805 which was flaky because of the use of a timer
+that has exactly the same duration as the Eventually timout. But time is
+not a synchronization primitive.
+
+Now we use channels to ensure that the condition is still running and
+Eventually times out before checking its return value.
+
+The test is also renamed to TestEventuallyTimeout to more clearly show
+its purpose.
+
+Backport notes:
+- Applied to the copy of testify in internal/testify.
+- Upstream closes a second channel when the condition returns and waits
+  for it at the end of the test. That is left out: this older Eventually
+  starts the condition only on a tick, so if the timeout wins, the
+  condition never runs and the test would wait forever.
+- The t.Log calls are left out. The condition can return after the test
+  has ended, and logging then panics. Upstream removed them later, in
+  5dca985ff436d90ab22e35730f37ec049ed4fb0b.
+
+Upstream-reference: https://github.com/stretchr/testify/commit/e8837d5396cf9194344f16c051216546a991166c
+---
+ internal/testify/assert/assertions_test.go | 16 ++++++++++++++--
+ 1 file changed, 14 insertions(+), 2 deletions(-)
+
+diff --git a/internal/testify/assert/assertions_test.go b/internal/testify/assert/assertions_test.go
+index 35a643e..383f70b 100644
+--- a/internal/testify/assert/assertions_test.go
++++ b/internal/testify/assert/assertions_test.go
+@@ -2188,12 +2188,24 @@ func TestNeverTrue(t *testing.T) {
+ 	False(t, Never(mockT, condition, 100*time.Millisecond, 20*time.Millisecond))
+ }
+ 
+-func TestEventuallyIssue805(t *testing.T) {
++// Check that a long running condition doesn't block Eventually.
++// See issue 805 (and its long tail of following issues)
++func TestEventuallyTimeout(t *testing.T) {
+ 	mockT := new(testing.T)
+ 
+ 	NotPanics(t, func() {
+-		condition := func() bool { <-time.After(time.Millisecond); return true }
++		done := make(chan struct{})
++
++		// A condition function that returns after the Eventually timeout
++		condition := func() bool {
++			// Wait until Eventually times out and terminates
++			<-done
++			return true
++		}
++
+ 		False(t, Eventually(mockT, condition, time.Millisecond, time.Microsecond))
++
++		close(done)
+ 	})
+ }
+ 
+-- 
+2.56.1
+
