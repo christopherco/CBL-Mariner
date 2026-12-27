@@ -1,20 +1,18 @@
 #!/usr/bin/bash
 # Run %check several times in one build, to find tests that pass only sometimes.
-#   repeat-check.sh RUNS idle|busy HANG DEADLINE SCRIPT
+#   repeat-check.sh RUNS HANG DEADLINE SCRIPT
 # build() in component-check.sh makes rpmbuild call this in the mock root instead of
 # "/bin/sh -e SCRIPT". The first run is that, with one more variable, and must end by
 # DEADLINE (seconds since the epoch). The others follow, each from the state before the
-# first one, unless the first two fail. With "busy", they compete with other processes
-# for the CPUs. A run hangs if it uses almost no CPU time for HANG seconds. All runs must
-# pass. Lines that start with "check-run:" separate them in the build log.
+# first one, unless the first two fail. They compete with busy loops for the CPUs. A run
+# hangs if it uses almost no CPU time for HANG seconds. All runs must pass. Lines that
+# start with "check-run:" separate them in the build log.
 set -uo pipefail
 # With job control, the tests get the default signal handlers and their own process group.
 set -m
 
-runs=$1 load=$2 hang=$3 deadline=$4 script=$5
+runs=$1 hang=$2 deadline=$3 script=$4
 minutes_for_repeats=90
-# A run may take 5 minutes and this many times as long as the longest one that passed.
-[[ "$load" == busy ]] && patience=4 || patience=2
 
 # The last output may not end with a newline, for example if the tests hang.
 say() { printf '\ncheck-run: %s\n' "$*"; }
@@ -163,14 +161,15 @@ for ((n = 2; n <= runs; n++)); do
     say "stopped after 2 of $runs runs: both failed"
     break
   fi
-  # Until a run has passed, it is unknown how long one takes.
+  # A run may take 5 minutes and 4 times as long as the longest one that passed. Until one
+  # has passed, it is unknown how long it takes.
   now=$EPOCHSECONDS
-  limit=$((longest > 0 ? 300 + patience * longest : end - now))
+  limit=$((longest > 0 ? 300 + 4 * longest : end - now))
   if (( now + limit > end )); then
     say "stopped after $((n - 1)) of $runs runs: another one could take too long"
     break
   fi
-  if [[ "$load" == busy && ${#loops[@]} == 0 ]]; then
+  if (( ${#loops[@]} == 0 )); then
     for ((i = 2 * $(nproc); i > 0; i--)); do
       while :; do :; done &
       loops+=("$!")

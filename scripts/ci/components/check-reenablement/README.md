@@ -10,9 +10,9 @@ and starts one run for each:
 2. `probe` builds that commit with `%check` enabled on x86_64 and aarch64. It runs the
    tests up to 10 times, because some fail only sometimes.
 3. The agent fixes the failures. It works on aarch64 if only that build fails, otherwise on x86_64.
-4. `verify` rebuilds the agent's exact commit on fresh runners of both architectures. The
-   tests have to pass three times in a row there. It then installs the packages in a clean
-   mock root. The run's summary shows the end of the test output.
+4. `verify` rebuilds the agent's exact commit on fresh runners of both architectures. It
+   repeats the tests like `probe`, and all runs have to pass. It then installs the
+   packages in a clean mock root. The run's summary shows the end of the test output.
 5. `judge` lets another model review the commit, the PR text and all build logs. It
    sees nothing of the agent's session or of earlier rounds.
 6. A draft PR is opened only if the reviewer approves. If it objects, or if tests failed
@@ -61,8 +61,8 @@ and starts one run for each:
 tests is the same as in a normal build. The others follow, each from a copy of the build
 tree from before the first run, unless the first two both fail.
 
-- In `probe`, and when the agent asks for it, the other runs compete with busy loops for
-  the CPUs. Tests that depend on timing fail more often that way.
+- All runs after the first compete with busy loops for the CPUs. Tests that depend on
+  timing fail more often that way.
 - A run that uses almost no CPU time for 10 minutes counts as hung, and so does one that
   takes much longer than the others. The script prints its processes and their stacks.
   Python and Go print them when they get a signal. For C and C++, `eu-stack` needs a kernel
@@ -101,7 +101,7 @@ export COMPONENT=socat BASE_SHA="$(git rev-parse HEAD)"
 container=scripts/ci/components/check-reenablement/container.sh
 bash "$container" build .
 bash "$container" run . prepare
-bash "$container" run . build 10 busy
+bash "$container" run . build 10
 bash "$container" run . verify
 ```
 

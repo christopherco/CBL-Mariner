@@ -243,7 +243,7 @@ jobs:
           sudo sysctl --quiet kernel.yama.ptrace_scope=0 # For the stacks of tests that hang.
           # A failing check is the expected input for the agent, not a job failure. Repeating
           # the tests on a busy machine shows which ones are flaky.
-          bash "$container" run candidate build 10 busy || echo "::notice::Checks fail on $ARCH."
+          bash "$container" run candidate build 10 || echo "::notice::Checks fail on $ARCH."
       - name: Share the build result
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -515,7 +515,7 @@ mcp-scripts:
     env:
       BASE_SHA: ${{ needs.prepare.outputs.base_sha }}
       COMPONENT: ${{ inputs.component }}
-    run: DETACH=true bash "$RUNNER_TEMP/gh-aw/check-reenablement/container.sh" run "$GITHUB_WORKSPACE" build "${INPUT_RUNS:-1}" busy
+    run: DETACH=true bash "$RUNNER_TEMP/gh-aw/check-reenablement/container.sh" run "$GITHUB_WORKSPACE" build "${INPUT_RUNS:-1}"
   start-buildroot-command:
     description: Start a shell command as the build user, without network, in the mock root that a failed build leaves behind.
     inputs:
@@ -580,9 +580,9 @@ safe-outputs:
       **For review only, do not merge.** An independent review by GPT-6.3 Astra approved this
       change. This exact commit built with `%check` enabled, and its
       packages installed, on native x86_64 and aarch64 runners in Azure Linux 4. The tests
-      have to pass three times in a row if there is time for that. Passed runs:
-      ${{ needs.judge.outputs.runs }}. The summary of the workflow run shows the end of the
-      test output of both builds: {run_url}
+      ran up to 10 times, all but the first time while busy loops used the CPUs, and had to
+      pass every time. Passed runs: ${{ needs.judge.outputs.runs }}. The summary of the
+      workflow run shows the end of the test output of both builds: {run_url}
     draft: true
     max: 1
     fallback-as-issue: false
@@ -776,9 +776,10 @@ overlays once the builders are fixed.
 - Change only this component. Do not change its version, sources pin or other
   packages. Do not edit `locks/` or `specs/` by hand; `start-commit` does that.
 - Do not claim a result you did not see. After you finish, separate jobs rebuild
-  your commit on fresh x86_64 and aarch64 runners, where the tests have to pass three
-  times in a row. If they do, an independent reviewer checks the change and every claim
-  against the logs, and only an approval publishes the pull request.
+  your commit on fresh x86_64 and aarch64 runners. The tests run up to 10 times there, as
+  in the probes, and have to pass every time. If they do, an independent reviewer checks
+  the change and every claim against the logs, and only an approval publishes the pull
+  request.
 
 ## Pull request
 

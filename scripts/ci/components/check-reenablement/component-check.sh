@@ -56,16 +56,16 @@ sources() {
   azldev comp prep-sources -q -p "$component" --force -o "$work/sources" >/dev/null
 }
 
-# build [RUNS [idle|busy]]: build the component and run its tests up to RUNS times, with
-# "busy" while other processes use the CPUs. repeat-check.sh has the details.
+# build [RUNS]: build the component and run its tests up to RUNS times, all but the first
+# time while busy loops use the CPUs. repeat-check.sh has the details.
 build() {
-  local rc=0 runs=${1:-1} load=${2:-idle} minutes=150
-  [[ "$runs $load" =~ ^[1-9][0-9]?\ (idle|busy)$ ]] || { echo "Cannot run the tests '$runs' times ($load)" >&2; return 2; }
+  local rc=0 runs=${1:-1} minutes=150
+  [[ "$runs" =~ ^[1-9][0-9]?$ ]] || { echo "Cannot run the tests '$runs' times" >&2; return 2; }
   # repeat-check.sh ends the first run of the tests 10 minutes before the build ends, and
   # may take another 90 minutes to repeat them.
   cat >>~/.config/mock.cfg <<EOF
 config_opts["plugin_conf"]["bind_mount_opts"]["dirs"].append(("/scripts/repeat-check.sh", "/usr/libexec/repeat-check.sh"))
-config_opts["macros"]["%__spec_check_cmd"] = "/usr/bin/bash /usr/libexec/repeat-check.sh $runs $load 600 $((EPOCHSECONDS + 60 * (minutes - 10)))"
+config_opts["macros"]["%__spec_check_cmd"] = "/usr/bin/bash /usr/libexec/repeat-check.sh $runs 600 $((EPOCHSECONDS + 60 * (minutes - 10)))"
 EOF
   (( runs == 1 )) || minutes=$((minutes + 90))
   rm -rf "$work/build" "base/build/work/$component" base/out
@@ -89,8 +89,8 @@ buildroot() {
 verify() {
   local rpms names package_args=()
   validate
-  # Upstream took packages off the list after three passes in a row.
-  build 3
+  # As often as before the fix, because a test can be flaky on one architecture only.
+  build 10
   grep --quiet 'Executing(%check)' "$work/build/build.log" || { echo 'The build did not run %check' >&2; return 1; }
   mapfile -t rpms < <(find base/out/rpms -name '*.rpm' ! -name '*-debuginfo-*' ! -name '*-debugsource-*')
   mapfile -t names < <(rpm --query --package --nosignature --queryformat '%{name}\n' "${rpms[@]}")

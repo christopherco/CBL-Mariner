@@ -327,11 +327,12 @@ def _repeat(tmp_path: Path, script: str, runs: int = 3, hang: int = 600) -> tupl
     (tmp_path / "home").mkdir()
     (tmp_path / "home/built").touch()
     (tmp_path / "check").write_text(f"cd {tmp_path}\n{script}\n", encoding="utf-8")
-    command = ["bash", Path(judge.__file__).with_name("repeat-check.sh"), str(runs), "idle", str(hang)]
+    command = ["bash", Path(judge.__file__).with_name("repeat-check.sh"), str(runs), str(hang)]
     done = subprocess.run(
         [*command, str(int(time.time()) + 900), tmp_path / "check"],
         check=False,
-        env=os.environ | {"HOME": str(tmp_path / "home"), "RPM_BUILD_ROOT": "/x"},
+        # nproc obeys OMP_NUM_THREADS, so there are only two busy loops.
+        env=os.environ | {"HOME": str(tmp_path / "home"), "RPM_BUILD_ROOT": "/x", "OMP_NUM_THREADS": "1"},
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         encoding="utf-8",
