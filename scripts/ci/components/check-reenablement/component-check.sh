@@ -68,10 +68,12 @@ build() {
 }
 
 # Run a command as the build user in the mock root left by the last build.
-# runuser and su need PAM, which does not work in the chroot.
+# runuser and su need PAM, which does not work in the chroot. With koji-mock.cfg,
+# builds have neither SHELL nor PROMPT_COMMAND, but mock's shell adds both.
 buildroot() {
   timeout 60m azldev adv mock shell -- \
-    setpriv --reuid=mockbuild --regid=mock --init-groups env HOME=/builddir bash -lc "$1"
+    setpriv --reuid=mockbuild --regid=mock --init-groups \
+    env --unset=SHELL --unset=PROMPT_COMMAND HOME=/builddir bash -lc "$1"
 }
 
 verify() {
@@ -85,6 +87,8 @@ verify() {
   azldev adv mock shell "${package_args[@]}" -- rpm --query "${names[@]}"
 }
 
+# Mock reads this after azldev's configuration.
+install -D --mode=644 /scripts/koji-mock.cfg ~/.config/mock.cfg
 mkdir -p "$work"
 cd /workdir
 set +e

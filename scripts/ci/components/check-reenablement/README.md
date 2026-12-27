@@ -23,6 +23,7 @@ and starts one run for each:
 | `select_components.py` | Picks the next components: still disabled upstream, no PR yet, and least recently attempted. |
 | `container.sh` | Host side. Builds the Azure Linux 4 azldev image and runs a task in it. |
 | `component-check.sh` | The tasks: `prepare`, `sources`, `build`, `buildroot`, `commit` and `verify`. |
+| `koji-mock.cfg` | Gives all builds the environment of Azure Linux's Koji builders. |
 | `candidate_scope.py` | Rejects a commit that changes another component or its version, disables `%check`, or adds a patch that is not in `git format-patch` format with its origin. |
 | `judge.py`, `judge.md` | Collects what the reviewer may see, runs it with the instructions in `judge.md` and reads its verdict. |
 
@@ -48,6 +49,26 @@ and starts one run for each:
   come from `4.0`.
 - After editing the workflow, run `gh aw compile reenable-component-checks` and commit
   the lock file with it.
+
+## Building like Koji
+
+A component is on the list because its tests failed on Azure Linux's Koji builders, or
+passed only sometimes (microsoft/azurelinux#20453). If they pass here, the agent looks
+for the reason, and the PR says so if it finds none. To see the same failures as Koji,
+the builds here share two properties of its builders:
+
+- **A raised OOM score** that processes cannot lower, because the builders are pods. The
+  tests of `containerd` depend on it (microsoft/azurelinux#20516). `container.sh` sets it.
+- **No `TERM` and `SHELL`**, because the mock configuration on the builders replaces
+  mock's default environment. The tests of `bats` need `TERM`
+  (microsoft/azurelinux#21398). `koji-mock.cfg` does the same here, and the agent sets
+  the missing variable in `%check`.
+
+The second one is a mistake on the builders. Once they keep mock's defaults:
+
+1. Delete `koji-mock.cfg`, the two places in `component-check.sh` that mention it, and
+   the paragraphs about `TERM` and `SHELL` in the workflow's prompt, in `judge.md` and here.
+2. Remove the overlays that `git grep "Koji's builders do not set" base/comps` finds.
 
 ## Running a task locally
 

@@ -66,8 +66,8 @@ def collect(artifacts: Path, checkout: Path, component: str, review: Path) -> No
 
 def download_patch(url: str, target: Path) -> None:
     """Save an upstream commit as a patch, or nothing if there is no complete one."""
-    options = ("--fail", "--silent", "--location", "--proto", "=https", "--max-time", "60")
-    retry = ("--retry", "3", "--retry-all-errors")
+    options = ("--fail", "--silent", "--location", "--proto", "=https", "--max-time", "30")
+    retry = ("--retry", "3", "--retry-all-errors", "--retry-max-time", "60")
     for address in (url, f"{url}.patch"):
         command = ["curl", *options, *retry, "--output", target, "--", address]
         curl_exit = subprocess.run(command, check=False).returncode

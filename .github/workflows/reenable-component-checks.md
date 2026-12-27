@@ -577,6 +577,11 @@ spec. With only that change, native runners built it with `%check` enabled. The 
 - x86_64: ${{ needs.triage.outputs.x86_64 }}
 - aarch64: ${{ needs.triage.outputs.aarch64 }}
 
+The component was on that list because its tests failed on Azure Linux's Koji builders, or
+passed only sometimes (https://github.com/microsoft/azurelinux/pull/20453). Known to be
+flaky are `golang-github-nxadm-tail`, `python-pyftpdlib`, `python-zmq`,
+`rubygem-sprockets-rails` and `srt`.
+
 `base/build/work/scratch/check-reenablement/` (called `$work` below) contains:
 
 - `probe-x86_64/` and `probe-aarch64/`: `task.log` and `build/build.log` of these builds.
@@ -627,6 +632,13 @@ timeout 3h bash -c "sleep 5; until [ -e $work/status ]; do sleep 5; done"; cat $
 `root.log`. A build may take up to 150 minutes and you have five hours in total, so
 prefer `start-buildroot-command` for quick experiments.
 
+All builds have the environment of these Koji builders: `TERM` and `SHELL` are not set,
+and no process can lower its OOM score. If tests fail only because `TERM` or `SHELL` is
+missing, set it at the start of `%check` with an overlay in a file of its own. Its
+category is `azl-temp-workaround` and its upstream status `inapplicable`. Its description
+contains the exact words "Koji's builders do not set", because we find and remove these
+overlays once the builders are fixed.
+
 ## Work
 
 1. Find out what `%check` really does, because a build can pass without testing
@@ -638,9 +650,14 @@ prefer `start-buildroot-command` for quick experiments.
    - Turn on tests that are left out if they can run in an offline mock build and this
      machine can build them. Otherwise keep the condition.
 
-   If nothing needs to change, go to step 5.
 2. Find the root cause of every failure in both logs. The architectures can fail
    for different reasons, and this machine only builds one of them.
+
+   If both probes passed, find out why the tests failed on Koji. Run the suite several
+   times, also under load, to find flaky tests, and look for differences between these
+   builds and Koji. To run tests again after a build that passes, let `%check` end with a
+   failing command in one build. If you find no cause, go to step 5 and say so in the
+   pull request.
 3. Look for an existing fix before writing one: later commits in the upstream
    project and in Fedora dist-git (`https://src.fedoraproject.org/rpms/<package>`).
    Fedora's Koji build logs show whether the same tests ran and passed there.
@@ -656,7 +673,7 @@ prefer `start-buildroot-command` for quick experiments.
       `BuildRequires` or environment setting;
    3. a patch for the defect in the code or the test;
    4. skipping an individual test, only if you can show that it cannot work in an
-      offline mock build or is flaky for reasons unrelated to the package.
+      offline build on Koji or is flaky for reasons unrelated to the package.
 
    Write patches as `.github/instructions/patch-review.instructions.md` asks.
    `start-commit` rejects a raw diff.
@@ -705,7 +722,8 @@ that do not apply, except the first:
 - **Fix**: what changed and why it is the right place, with full URLs of upstream
   commits or issues.
 - **Tests still skipped**: each test that this change skips and the evidence for it.
-- **Needs maintainer attention**: open questions or risks.
+- **Needs maintainer attention**: open questions or risks. If you do not know why the
+  tests failed on Koji, say so here, with what you tried.
 
 ## When to stop without a pull request
 
@@ -714,4 +732,4 @@ Call `noop` with the failing tests, the cause and what you tried when:
 - a probe timed out;
 - the fix belongs in another component, or needs a version change;
 - the only way to pass is to break one of the limits above;
-- you cannot explain the failure.
+- a probe failed and you cannot explain why.
