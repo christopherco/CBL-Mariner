@@ -1,0 +1,17 @@
+# From https://github.com/gobwas/glob/pull/70, which upstream closed without
+# merging because its v1 rewrite removed match/debug/debug.go. Drop this when
+# the component moves to a release with that rewrite, or when Fedora fixes it.
+[metadata]
+category = "azl-temp-workaround"
+upstream-status = "upstreamable"
+
+[[overlays]]
+description = "Print generated graphviz text with Fprint, because go vet rejects it as an Fprintf format string and fails the package tests"
+type = "patch-add"
+source = "../0001-match-debug-fix-non-constant-format-strings.patch"
+
+[[overlays]]
+description = "Apply the format string patch, because %goprep does not apply patches"
+type = "spec-append-lines"
+section = "%prep"
+lines = ["%autopatch -p1"]
