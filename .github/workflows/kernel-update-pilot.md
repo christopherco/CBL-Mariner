@@ -745,7 +745,11 @@ safe-outputs:
     continue-on-error: false
     report-as-issue: false
     steps:
+      # gh-aw checks out a repository in this job only when the agent produced a
+      # patch, so a noop run has nothing to retarget. A custom condition replaces
+      # the one gh-aw adds; `always()` keeps patch runs the same as with that one.
       - name: Retarget patch context to the synchronized fork 4.0
+        if: always() && needs.agent.outputs.has_patch == 'true'
         env:
           FORK_TOKEN: ${{ github.token }}
         run: |
