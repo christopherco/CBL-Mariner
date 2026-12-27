@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -19,12 +20,14 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ARCHITECTURES = ("x86_64", "aarch64")
 RULES = (
+    ".github/instructions/patch-review.instructions.md",
     "AGENTS.md",
     "base/comps/AGENTS.md",
     ".agents/skills/azldev-comp-toml",
     ".agents/skills/azldev-overlay-metadata",
     ".agents/skills/azldev-overlays",
 )
+UPSTREAM_REFERENCE = re.compile(rb"^Upstream-reference: (https://\S+)$", re.MULTILINE)
 VERDICTS = {"VERDICT: APPROVE": "approve", "VERDICT: REQUEST CHANGES": "changes"}
 
 
@@ -51,6 +54,7 @@ def collect(artifacts: Path, checkout: Path, component: str, review: Path) -> No
         before = b"".join(log.read_bytes() for log in logs if log.exists())
         (review / f"before-{arch}.log").write_bytes(before)
         shutil.copy(artifacts / f"verify-{arch}/build/build.log", review / f"after-{arch}.log")
+
     for path in (*RULES, f"base/comps/{component}", spec_dir):
         source, target = checkout / path, review / "repo" / path
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -58,6 +62,26 @@ def collect(artifacts: Path, checkout: Path, component: str, review: Path) -> No
             shutil.copytree(source, target)
         elif source.exists():
             shutil.copy(source, target)
+
+
+def download_patch(url: str) -> bytes:
+    """Fetch an upstream commit as a patch, or nothing if its site does not offer one."""
+    curl = ("curl", "--fail", "--silent", "--location", "--proto", "=https", "--max-time", "60")
+    for address in (url, f"{url}.patch"):
+        answer = subprocess.run([*curl, "--", address], check=False, stdout=subprocess.PIPE).stdout
+        if re.match(rb"From [0-9a-f]{40}", answer):
+            return answer
+    return b""
+
+
+def collect_originals(checkout: Path, review: Path) -> None:
+    """Add the upstream commits behind new backports, to compare author, date and content."""
+    (review / "upstream").mkdir()
+    changed = _git(checkout, "diff", "-z", "--name-only", "--diff-filter=d", "HEAD^", "HEAD", "--", "base/comps")
+    for path in filter(None, changed.decode().split("\0")):
+        source = UPSTREAM_REFERENCE.search((checkout / path).read_bytes())
+        if source and (original := download_patch(source[1].decode())):
+            (review / "upstream" / Path(path).name).write_bytes(original)
 
 
 def ask(review: Path, model: str) -> str:
@@ -97,6 +121,7 @@ def main() -> int:
 
     review = Path("review")
     collect(Path(), args.checkout, args.component, review)
+    collect_originals(args.checkout, review)
     # Not printed: the runner would obey workflow commands that the answer quotes.
     answer = ask(review, args.model)
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:

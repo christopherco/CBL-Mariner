@@ -8,8 +8,10 @@ import argparse
 import re
 import subprocess
 import sys
+import tempfile
 import tomllib
 from collections import Counter
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 DISABLED_LIST = "base/comps/component-check-disablement.toml"
@@ -22,6 +24,9 @@ REGULAR_FILE_MODES = {DELETED_FILE_MODE, "100644", "100755"}
 # "exit 0" or a bare "exit", also in front of an operator or a redirection.
 SUCCESSFUL_EXIT = re.compile(r"\s*exit(\s+0+\b|\s*(\d*[<>]|[;&|#)}]|$))")
 VERSION = re.compile(r"^(?:Epoch|Version)\s*:.*", re.IGNORECASE | re.MULTILINE)
+# Every patch names its origin in one of these two ways.
+PATCH_SOURCE = re.compile(r"^(?:Upstream-reference: https://\S+|Downstream-only: \S.*)$", re.MULTILINE)
+TRAILER = re.compile(r"[\w-]+: ")
 SECTION = re.compile(
     r"%(package|description|prep|generate_buildrequires|conf|build|install|check|clean|files|changelog"
     r"|(?:pre|post)(?:un|trans)?|(?:trans)?(?:file)?trigger\w*)\b"
@@ -66,15 +71,39 @@ def adds_check_exit(before: str, after: str) -> bool:
     return bool(Counter(check_exits(after)) - known)
 
 
-def _git(*args: str) -> str:
+def _git(*args: str, stdin: str | None = None) -> str:
     """Read committed data without running hooks or diff drivers."""
     return subprocess.run(
         ["git", "-c", "core.fsmonitor=false", *args],
         check=True,
         capture_output=True,
-        text=True,
+        input=stdin,
         encoding="utf-8",
+        errors="surrogateescape",
     ).stdout
+
+
+def patch_gaps(patch: str) -> list[str]:
+    """List what a patch lacks compared to a well-documented commit from "git format-patch"."""
+    with tempfile.TemporaryDirectory() as temp:
+        paths = [Path(temp, name) for name in ("message", "diff")]
+        info = _git("mailinfo", *map(str, paths), stdin=patch)
+        message, diff = (path.read_text(encoding="utf-8", errors="replace") for path in paths)
+    header = dict(line.split(": ", 1) for line in info.splitlines() if ": " in line)
+    try:
+        zone = parsedate_to_datetime(header.get("Date", "")).tzinfo
+    except ValueError:
+        zone = None
+    parts = {
+        'the first line "From <commit>"': re.match(r"From [0-9a-f]{40,64} ", patch),
+        "an author with an address": header.get("Author") and "@" in header.get("Email", ""),
+        "a date with a time zone": zone,
+        "a subject": header.get("Subject"),
+        "an explanation": any(line.strip() and not TRAILER.match(line) for line in message.splitlines()),
+        'a line "Upstream-reference: <URL>" or "Downstream-only: ..."': PATCH_SOURCE.search(message),
+        "a git diff": re.search(r"^diff --git ", diff, re.MULTILINE),
+    }
+    return [part for part, found in parts.items() if not found]
 
 
 def _source_pin(lock: str) -> dict[str, object]:
@@ -87,6 +116,21 @@ def _other_components(text: str, component: str) -> dict[str, object]:
     config = tomllib.loads(text)
     config["components"].pop(component, None)
     return config
+
+
+def _content_error(component: str, path: str, text: str) -> str:
+    """Describe what is wrong inside one of the component's files, if anything is."""
+    if path.startswith("base/") and path.endswith((".patch", ".diff")) and (gaps := patch_gaps(text)):
+        return f"lacks {', '.join(gaps)}"
+    # azldev renders build.without = ["tests"] to this file.
+    if path.endswith(".azl.macros") and re.search(r"^%_without_\w*(test|check)", text, re.MULTILINE):
+        return "turns tests off"
+    if path.endswith(".comp.toml"):
+        # azldev includes every *.comp.toml, so this one could redefine any component.
+        config = tomllib.loads(text)
+        if list(config) != ["components"] or list(config["components"]) != [component]:
+            return f"must define only {component}"
+    return ""
 
 
 def _file_errors(component: str, base: str, head: str) -> list[str]:
@@ -104,17 +148,8 @@ def _file_errors(component: str, base: str, head: str) -> list[str]:
         elif path == f"{spec_dir}sources":
             # An overlay can move the package to another version without touching the lock.
             errors.append(f"{path} changes the source archives")
-        elif mode == DELETED_FILE_MODE:
-            continue
-        elif path == f"{spec_dir}{component}.azl.macros":
-            # azldev renders build.without = ["tests"] to this file.
-            if re.search(r"^%_without_\w*(test|check)", _git("show", f"{head}:{path}"), re.MULTILINE):
-                errors.append(f"{path} turns tests off")
-        elif path.endswith(".comp.toml"):
-            # azldev includes every *.comp.toml, so this one could redefine any component.
-            config = tomllib.loads(_git("show", f"{head}:{path}"))
-            if list(config) != ["components"] or list(config["components"]) != [component]:
-                errors.append(f"{path} must define only {component}")
+        elif mode != DELETED_FILE_MODE and (error := _content_error(component, path, _git("show", f"{head}:{path}"))):
+            errors.append(f"{path} {error}")
     return errors
 
 

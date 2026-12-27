@@ -23,7 +23,7 @@ and starts one run for each:
 | `select_components.py` | Picks the next components: still disabled upstream, no PR yet, and least recently attempted. |
 | `container.sh` | Host side. Builds the Azure Linux 4 azldev image and runs a task in it. |
 | `component-check.sh` | The tasks: `prepare`, `sources`, `build`, `buildroot`, `commit` and `verify`. |
-| `candidate_scope.py` | Rejects a commit that changes another component, pins a different source or disables `%check`. |
+| `candidate_scope.py` | Rejects a commit that changes another component or its version, disables `%check`, or adds a patch that is not in `git format-patch` format with its origin. |
 | `judge.py`, `judge.md` | Collects what the reviewer may see, runs it with the instructions in `judge.md` and reads its verdict. |
 
 ## Operating the workflow

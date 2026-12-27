@@ -26,6 +26,12 @@ permissions:
 runs-on: ${{ needs.triage.outputs.runner || 'ubuntu-24.04' }}
 timeout-minutes: 300
 model: claude-opus-5.6
+engine:
+  id: copilot
+  env:
+    # The author of the agent's own patches, as in the commits.
+    GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+    GIT_AUTHOR_NAME: Azure Linux Automation
 # Waiting for a long build outlives the prompt cache. The default of 5 uncached
 # requests in a row would end the run in the middle of the build.
 max-turn-cache-misses: 40
@@ -649,6 +655,19 @@ prefer `start-buildroot-command` for quick experiments.
    3. a patch for the defect in the code or the test;
    4. skipping an individual test, only if you can show that it cannot work in an
       offline mock build or is flaky for reasons unrelated to the package.
+
+   Write patches as `.github/instructions/patch-review.instructions.md` asks.
+   `start-commit` rejects a raw diff.
+   - For a backport, make one patch for each upstream commit. Start from the original,
+     which GitHub and GitLab offer as `<commit URL>.patch`, and keep its author, date and
+     message. Below that message, add `Backport notes:` with what you adapted or left out,
+     and why. Explain the change there too if the original does not. End with a line
+     `Upstream-reference: <commit URL>`.
+   - For a patch of your own, commit the change in a git repository made from the unpacked
+     source, and export it with `git format-patch -1`. The message explains what changes
+     and why, and ends with the line
+     `Downstream-only: written for Azure Linux, not submitted upstream.`
+
    Repeat `start-build` until it succeeds, and check in its log that the tests ran.
 5. Run `start-commit`. The body explains why the tests failed and how the change
    fixes them, or what ran if nothing had to change. If it reports a problem, fix that
