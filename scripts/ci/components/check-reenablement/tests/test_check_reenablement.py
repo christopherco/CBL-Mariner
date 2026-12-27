@@ -89,6 +89,25 @@ def test_only_locked_components_still_disabled_upstream_are_candidates(
 
 SPEC = "Version: 1\n%check\n%if %{without tests}\nexit 0\n%endif\n%pytest\n%files\n"
 DISABLED_SPEC = SPEC.replace("%check\n", f"%check\n{scope.DISABLED_COMMENT}: reason\nexit 0\n\n")
+PATCH = """\
+From 0123456789abcdef0123456789abcdef01234567 Mon Sep 17 00:00:00 2001
+From: Jane Doe <jane@example.com>
+Date: Sun, 27 Dec 2026 02:00:00 +0000
+Subject: [PATCH] tests: accept the new output
+
+The tool prints b instead of a since version 2.
+
+Downstream-only: written for Azure Linux, not submitted upstream.
+---
+ t | 2 +-
+
+diff --git a/t b/t
+--- a/t
++++ b/t
+@@ -1 +1 @@
+-a
++b
+"""
 GOOD = {
     scope.DISABLED_LIST: _disabled("bar", "baz"),
     scope.COMPONENT_LIST: "[components.bar]\n",
@@ -157,6 +176,34 @@ def test_guard_rejects_changes_outside_the_component(base: str, change: dict[str
     assert error in errors[0], errors
 
 
+@pytest.mark.parametrize(
+    ("patch", "gaps"),
+    [
+        (PATCH, []),
+        (PATCH.replace("Downstream-only: written", "Upstream-reference: https://example.com/c/1\nWritten"), []),
+        (PATCH.replace(" <jane@example.com>", ""), ["an author with an address"]),
+        (PATCH.replace(" +0000", ""), ["a date with a time zone"]),
+        (PATCH.replace("The tool prints", "Signed-off-by: The tool prints"), ["an explanation"]),
+        (
+            PATCH.replace("Downstream-only:", "Origin:"),
+            ['a line "Upstream-reference: <URL>" or "Downstream-only: ..."'],
+        ),
+        (PATCH.replace("diff --git a/t b/t\n", ""), ["a git diff"]),
+    ],
+)
+def test_patches_document_their_origin(patch: str, gaps: list[str]) -> None:
+    """Name exactly what a patch lacks, so that the agent can add it."""
+    assert scope.patch_gaps(patch) == gaps, patch
+
+
+@pytest.mark.parametrize("name", ["fix.patch", "fix.diff"])
+def test_guard_rejects_a_raw_diff(base: str, name: str) -> None:
+    """Keep diffs without an author, a date and an explanation out of the PR."""
+    errors = _errors(base, GOOD | {f"base/comps/foo/{name}": PATCH[PATCH.index("diff --git") :]})
+    assert len(errors) == 1, errors
+    assert errors[0].startswith(f'base/comps/foo/{name} lacks the first line "From <commit>", an author'), errors
+
+
 def test_guard_ignores_exit_outside_check() -> None:
     """Scriptlets may exit early; only %check has to run."""
     assert scope.check_exits("%check\n%pytest\n%postun\nexit 0\n") == [], "exit 0 is in %postun"
@@ -170,7 +217,7 @@ def test_enable_check_refuses_unknown_components() -> None:
 
 def test_reviewer_sees_the_change_and_the_logs_but_not_the_agent(base: str, tmp_path: Path) -> None:
     """Keep the agent's session out of the review, so that it stays independent."""
-    fix = {"base/comps/foo/fix.patch": "fix\n", "specs/f/foo/fix.patch": "copy\n"}
+    fix = {"base/comps/foo/fix.patch": PATCH, "specs/f/foo/fix.patch": PATCH}
     assert _errors(base, GOOD | fix) == [], "an acceptable proposal"
     pull = {"type": "create_pull_request", "title": "T", "body": "B"}
     logs = {f"{job}-{arch}/build/build.log": job for job in ("probe", "verify") for arch in judge.ARCHITECTURES}
@@ -218,3 +265,16 @@ def test_unclear_verdict_is_an_error(answer: str) -> None:
     """Never read a missing, unknown or contradictory verdict as an approval."""
     with pytest.raises(ValueError, match="Expected one verdict on the last line"):
         judge.read_verdict(answer)
+
+
+def test_reviewer_gets_the_original_of_each_backport(
+    base: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Show the upstream commit, because the reviewer has no network to look it up."""
+    backport = PATCH.replace("Downstream-only: written", "Upstream-reference: https://example.com/c/1\nWritten")
+    _errors(base, GOOD | {"base/comps/foo/own.patch": PATCH, "base/comps/foo/backport.patch": backport})
+    monkeypatch.setattr(judge, "download_patch", str.encode)
+    (tmp_path / "review").mkdir()
+    judge.collect_originals(tmp_path, tmp_path / "review")
+    originals = {path.name: path.read_text(encoding="utf-8") for path in (tmp_path / "review/upstream").iterdir()}
+    assert originals == {"backport.patch": "https://example.com/c/1"}, "only the backport has an original"
