@@ -64,14 +64,16 @@ def collect(artifacts: Path, checkout: Path, component: str, review: Path) -> No
             shutil.copy(source, target)
 
 
-def download_patch(url: str) -> bytes:
-    """Fetch an upstream commit as a patch, or nothing if its site does not offer one."""
-    curl = ("curl", "--fail", "--silent", "--location", "--proto", "=https", "--max-time", "60")
+def download_patch(url: str, target: Path) -> None:
+    """Save an upstream commit as a patch, or nothing if there is no complete one."""
+    options = ("--fail", "--silent", "--location", "--proto", "=https", "--max-time", "60")
+    retry = ("--retry", "3", "--retry-all-errors")
     for address in (url, f"{url}.patch"):
-        answer = subprocess.run([*curl, "--", address], check=False, stdout=subprocess.PIPE).stdout
-        if re.match(rb"From [0-9a-f]{40}", answer):
-            return answer
-    return b""
+        command = ["curl", *options, *retry, "--output", target, "--", address]
+        curl_exit = subprocess.run(command, check=False).returncode
+        if curl_exit == 0 and re.match(rb"From [0-9a-f]{40}", target.read_bytes()):
+            return
+    target.unlink(missing_ok=True)
 
 
 def collect_originals(checkout: Path, review: Path) -> None:
@@ -79,9 +81,8 @@ def collect_originals(checkout: Path, review: Path) -> None:
     (review / "upstream").mkdir()
     changed = _git(checkout, "diff", "-z", "--name-only", "--diff-filter=d", "HEAD^", "HEAD", "--", "base/comps")
     for path in filter(None, changed.decode().split("\0")):
-        source = UPSTREAM_REFERENCE.search((checkout / path).read_bytes())
-        if source and (original := download_patch(source[1].decode())):
-            (review / "upstream" / Path(path).name).write_bytes(original)
+        if source := UPSTREAM_REFERENCE.search((checkout / path).read_bytes()):
+            download_patch(source[1].decode(), review / "upstream" / Path(path).name)
 
 
 def ask(review: Path, model: str) -> str:

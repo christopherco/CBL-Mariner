@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -87,7 +88,17 @@ def test_only_locked_components_still_disabled_upstream_are_candidates(
     assert selector.candidates(tmp_path, Path("upstream.toml")) == ["b"], "a is enabled upstream, c is lockless"
 
 
-SPEC = "Version: 1\n%check\n%if %{without tests}\nexit 0\n%endif\n%pytest\n%files\n"
+SPEC = """\
+%global patch 0
+%global minor 2.%{patch}
+Version: 1.%{minor}
+%check
+%if %{without tests}
+exit 0
+%endif
+%pytest
+%files
+"""
 DISABLED_SPEC = SPEC.replace("%check\n", f"%check\n{scope.DISABLED_COMMENT}: reason\nexit 0\n\n")
 PATCH = """\
 From 0123456789abcdef0123456789abcdef01234567 Mon Sep 17 00:00:00 2001
@@ -169,6 +180,7 @@ def test_guard_accepts_a_fix_that_gives_the_component_its_own_file(base: str) ->
         ({"specs/f/foo/foo.spec": SPEC.replace("%pytest", "exit 0 2>&1\n%pytest")}, "exits before running the tests"),
         ({"specs/f/foo/foo.spec": SPEC.replace("%pytest", "exit || :\n%pytest")}, "exits before running the tests"),
         ({"specs/f/foo/foo.spec": SPEC.replace("Version: 1", "Version: 2")}, "has another version"),
+        ({"specs/f/foo/foo.spec": SPEC.replace("patch 0", "patch 1")}, "has another version"),
     ],
 )
 def test_guard_rejects_changes_outside_the_component(base: str, change: dict[str, str], error: str) -> None:
@@ -288,8 +300,20 @@ def test_reviewer_gets_the_original_of_each_backport(
     """Show the upstream commit, because the reviewer has no network to look it up."""
     backport = PATCH.replace("Downstream-only: written", "Upstream-reference: https://example.com/c/1\nWritten")
     _errors(base, GOOD | {"base/comps/foo/own.patch": PATCH, "base/comps/foo/backport.patch": backport})
-    monkeypatch.setattr(judge, "download_patch", str.encode)
+    monkeypatch.setattr(judge, "download_patch", lambda url, target: target.write_text(url, encoding="utf-8"))
     (tmp_path / "review").mkdir()
     judge.collect_originals(tmp_path, tmp_path / "review")
     originals = {path.name: path.read_text(encoding="utf-8") for path in (tmp_path / "review/upstream").iterdir()}
     assert originals == {"backport.patch": "https://example.com/c/1"}, "only the backport has an original"
+
+
+@pytest.mark.parametrize("curl_exit", [0, 18])
+def test_only_complete_originals_are_saved(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, curl_exit: int) -> None:
+    """Try the commit page first, then its patch, and drop what a failed transfer leaves."""
+    curl = tmp_path / "curl"
+    page = f'case "$*" in *.patch) echo "From {"0" * 40}"; exit {curl_exit} ;; *) echo "<html>" ;; esac >"$target"'
+    curl.write_text(f"#!/bin/sh\ntarget={tmp_path}/original\n{page}\n", encoding="utf-8")
+    curl.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+    judge.download_patch("https://example.com/c/1", tmp_path / "original")
+    assert (tmp_path / "original").exists() == (curl_exit == 0), "18 means that the transfer was cut off"
