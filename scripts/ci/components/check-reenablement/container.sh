@@ -24,9 +24,10 @@ case "$action" in
     [[ "${DETACH:-}" != true ]] || options+=(--detach)
     # Mock needs mount namespaces: see pr-check-workflows.instructions.md for
     # why these flags are the minimum. The fixed name rejects a second task
-    # while one is using the mock root.
+    # while one is using the mock root. Koji's builders are pods with a raised OOM
+    # score, which their processes cannot lower; some tests notice that.
     rm -f -- "$checkout/base/build/work/scratch/check-reenablement/status"
-    docker run "${options[@]}" \
+    docker run "${options[@]}" --oom-score-adj=999 \
       --cap-add=SYS_ADMIN --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
       --volume "$checkout:/workdir" --volume "$here:/scripts:ro" \
       --volume check-reenablement-roots:/var/lib/mock --volume check-reenablement-cache:/var/cache/mock \
