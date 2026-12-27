@@ -138,8 +138,11 @@ def test_guard_accepts_a_fix_that_gives_the_component_its_own_file(base: str) ->
         ({"base/comps/foo/x.comp.toml": "[component-groups.x]\ncomponents = []\n"}, "must define only foo"),
         ({"locks/bar.lock": "new\n"}, "does not belong to foo"),
         ({"locks/foo.lock": "upstream-commit = 'b'\ninput-fingerprint = 'new'\n"}, "pins a different source"),
+        ({"specs/f/foo/sources": "SHA512 (foo-2.tar.gz) = 1\n"}, "changes the source archives"),
+        ({"specs/f/foo/foo.azl.macros": "%_without_tests 1\n"}, "turns tests off"),
         ({"specs/f/foo/foo.spec": DISABLED_SPEC}, "exits before running the tests"),
         ({"specs/f/foo/foo.spec": SPEC.replace("%pytest", "  exit 0\n%pytest")}, "exits before running the tests"),
+        ({"specs/f/foo/foo.spec": SPEC.replace("%pytest", "exit\n%pytest")}, "exits before running the tests"),
     ],
 )
 def test_guard_rejects_changes_outside_the_component(base: str, change: dict[str, str], error: str) -> None:
