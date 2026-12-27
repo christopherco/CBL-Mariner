@@ -10,7 +10,6 @@ import os
 import re
 import time
 import tomllib
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from datetime import UTC, datetime
 from http import HTTPStatus
@@ -28,8 +27,27 @@ if TYPE_CHECKING:
 UPSTREAM = "microsoft/azurelinux"
 KERNEL = "microsoft/CBL-Mariner-Linux-Kernel"
 BASE = "4.0"
+CONFIG = "base/comps/{0}/{0}.comp.toml"
 WORKFLOW = "kernel-update-pilot.lock.yml"
 BOT = "github-actions[bot]"
+# One request returns 100 pull requests, each with one file as it is at the head, also if that is in a fork.
+PULL_REQUESTS = """
+query($owner: String!, $name: String!, $base: String!, $state: PullRequestState!, $file: String!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(
+      baseRefName: $base, states: [$state], first: 100, after: $after, orderBy: {field: UPDATED_AT, direction: DESC}
+    ) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        number
+        updatedAt
+        closedAt
+        commits(last: 1) { nodes { commit { file(path: $file) { object { ... on Blob { text } } } } } }
+      }
+    }
+  }
+}
+"""
 
 VERSION = re.compile(r"\d+(?:\.\d+){3}")
 # The first line of a notice. `retry` says who acts next: the daily run, or a person.
@@ -172,6 +190,7 @@ class GitHub:
         accept: str = "application/vnd.github+json",
     ) -> tuple[bytes, str]:
         """Return the response and the next page's URL. Only reads are retried, so nothing is posted twice."""
+        reads = method == "GET" or url == "graphql"
         request = Request(  # noqa: S310 - the host comes from the runner's GITHUB_API_URL
             url if "://" in url else f"{self.api_url}/{url}",
             data=json.dumps(body).encode() if body is not None else None,
@@ -188,7 +207,7 @@ class GitHub:
                     return response.read(), next_page[1] if next_page else ""
             except REQUEST_ERRORS as exc:
                 refused = isinstance(exc, HTTPError) and exc.code < HTTPStatus.INTERNAL_SERVER_ERROR
-                if refused or method != "GET" or attempt == ATTEMPTS:
+                if refused or not reads or attempt == ATTEMPTS:
                     exc.add_note(f"{method} {url}")
                     raise
             time.sleep(2**attempt)
@@ -204,6 +223,24 @@ class GitHub:
         while url:
             content, url = self.send("GET", url)
             yield from json.loads(content)
+
+    def pull_requests(self, repo: str, state: str, file: str) -> Iterator[tuple[dict[str, Any], str]]:
+        """Read the pull requests against 4.0, last updated first, each with the text of one file at its head."""
+        owner, _, name = repo.partition("/")
+        variables = {"owner": owner, "name": name, "base": BASE, "state": state, "file": file, "after": None}
+        while True:
+            content, _ = self.send("POST", "graphql", {"query": PULL_REQUESTS, "variables": variables})
+            answer = json.loads(content)
+            if answer.get("errors"):
+                raise RuntimeError(f"GitHub did not list the pull requests of {repo}: {answer['errors']}")
+            page = answer["data"]["repository"]["pullRequests"]
+            for pull in page["nodes"]:
+                # No commits are left if the branch was reset to 4.0, and no file if the head does not have it.
+                files = [node["commit"]["file"] for node in pull["commits"]["nodes"]]
+                yield pull, "".join((file["object"] or {}).get("text") or "" for file in files if file)
+            if not page["pageInfo"]["hasNextPage"]:
+                return
+            variables["after"] = page["pageInfo"]["endCursor"]
 
     def file(self, repo: str, path: str, ref: str) -> str:
         """Read a file at one commit, or nothing if it does not exist there."""
@@ -226,26 +263,21 @@ class Tracker:
         self.policy = policy
         self.home = f"{server_url}/{repo}"
 
-    def pin(self, repo: str, ref: str, component: str = "kernel") -> str:
-        """Return the kernel version that a component's source URL pins at one commit."""
-        text = self.github.file(repo, f"base/comps/{component}/{component}.comp.toml", ref)
+    def pin(self, config: str) -> str:
+        """Return the kernel version that the source URL in a component's config pins."""
         origin = rf"(?m)^origin = .*/archive/{re.escape(self.policy.tag_prefix)}/({VERSION.pattern})\.tar\.gz"
-        match = re.search(origin, text)
+        match = re.search(origin, config)
         return match[1] if match else ""
 
-    def pull_requests(self, repo: str, version: str, state: str = "open", since: str = "") -> list[str]:
+    def pull_requests(self, repo: str, version: str, state: str = "OPEN", since: str = "") -> list[str]:
         """Link the unmerged pull requests against 4.0 that pin exactly this version, whatever their title says."""
-        listed = self.github.many(f"repos/{repo}/pulls", state=state, base=BASE, sort="updated", direction="desc")
-        recent = takewhile(lambda pull: pull["updated_at"] >= since, listed)
-        pulls = [pull for pull in recent if not pull["merged_at"] and (pull["closed_at"] or "") >= since]
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            pins = list(pool.map(lambda pull: self.pin(repo, pull["head"]["sha"]), pulls))
         # GitHub posts a backlink on every pull request that an issue links. This spelling avoids that upstream.
         host = "github.com" if repo == self.repo else "redirect.github.com"
+        listed = self.github.pull_requests(repo, state, CONFIG.format("kernel"))
         return [
             f"[`{repo}#{pull['number']}`](https://{host}/{repo}/pull/{pull['number']})"
-            for pull, pin in zip(pulls, pins, strict=True)
-            if pin == version
+            for pull, config in takewhile(lambda row: row[0]["updatedAt"] >= since, listed)
+            if (pull["closedAt"] or "") >= since and self.pin(config) == version
         ]
 
     def notices(self, state: str) -> list[Notice]:
@@ -260,7 +292,8 @@ class Tracker:
 
     def settled(self, version: str) -> str:
         """Say why this version needs no further work, or return nothing."""
-        pins = [self.pin(UPSTREAM, f"refs/heads/{BASE}", component) for component in ("kernel", "kernel-headers")]
+        files = [CONFIG.format(component) for component in ("kernel", "kernel-headers")]
+        pins = [self.pin(self.github.file(UPSTREAM, file, f"refs/heads/{BASE}")) for file in files]
         if all(pin and version_key(pin) >= version_key(version) for pin in pins):
             return f"{UPSTREAM} `{BASE}` already has kernel {pins[0]}."
         pulls = [link for repo in (self.repo, UPSTREAM) for link in self.pull_requests(repo, version)]
@@ -288,8 +321,8 @@ class Tracker:
             current = next((notice for notice in notices if notice.version == version), None)
             # A try that stopped after a pull request was closed shows that a person wants this version again.
             since = max(tagged, current.stopped) if current else tagged
-            if closed := self.pull_requests(self.repo, version, "closed", since):
-                reason = f"{', '.join(closed)} for kernel {version} was closed without merging."
+            if closed := self.pull_requests(self.repo, version, "CLOSED", since):
+                reason = f"Kernel {version} was already proposed and closed without merging: {', '.join(closed)}."
                 return Decision("none", version, f"Nothing to build. {reason} Start a run by hand to retry it.{note}")
             if current and current.is_open and current.retry == "manual":
                 reason = f"[Issue #{current.number}]({current.url}) for kernel {version} is waiting for a person."

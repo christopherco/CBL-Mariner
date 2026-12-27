@@ -38,12 +38,13 @@ class FakeGitHub(GitHub):
         super().__init__("token", "https://api.example")
         self.tracker = Tracker(self, FORK, Policy("rolling-lts/azl4", "6.18", "christopherco"), "https://github.com")
         self.tags = [OLD, "6.18.9.1", NEW]
-        self.pins = {"refs/heads/4.0": OLD}
+        self.upstream_pin = OLD
         self.pulls: list[dict[str, Any]] = []
         self.issues: list[dict[str, Any]] = []
         self.jobs: list[dict[str, Any]] = []
         self.logs: dict[int, str] = {}
         self.annotations: dict[int, str] = {}
+        self.errors: list[dict[str, str]] = []
         self.paths: list[str] = []
 
     def check(self, *, daily: bool = True) -> tuple[str, str, str]:
@@ -61,13 +62,11 @@ class FakeGitHub(GitHub):
         ends = {"sync_fork_base": "failure", **dict.fromkeys(AFTER_SYNC, "skipped")}
         self.report(ends, **{"sync_refusal": "workflow-files", **facts})
 
-    def add_pull(self, repo: str, pin: str, state: str = "open", **changes: str) -> None:
+    def add_pull(self, repo: str, pin: str, state: str = "OPEN", **changes: object) -> None:
         """Add a pull request against 4.0 whose head pins one kernel version."""
-        number = 100 + len(self.pulls)
-        self.pins[f"head-{number}"] = pin
-        pull = {"repo": repo, "number": number, "state": state, "head": {"sha": f"head-{number}"}, "title": "Words"}
-        closed_at = CLOSED if state == "closed" else None
-        self.pulls.append({**pull, "merged_at": None, "closed_at": closed_at, "updated_at": LATER, **changes})
+        commit = {"commit": {"file": {"object": {"text": self.config(pin)}}}}
+        pull = {"repo": repo, "number": 100 + len(self.pulls), "state": state, "commits": {"nodes": [commit]}}
+        self.pulls.append({**pull, "closedAt": None if state == "OPEN" else CLOSED, "updatedAt": LATER, **changes})
 
     def add_job(self, name: str, *output: str, conclusion: str = "failure") -> None:
         """Add a job that ran, with a raw log in the runner's format."""
@@ -84,22 +83,20 @@ class FakeGitHub(GitHub):
         del accept
         path, query = urlsplit(url).path, dict(parse_qsl(urlsplit(url).query))
         self.paths.append(path)
+        if path == "graphql" and body:
+            data = {"repository": {"pullRequests": self.page(**body["variables"])}}
+            return json.dumps({"data": data, "errors": self.errors}).encode(), ""
         if method != "GET":
             return json.dumps(self.write(path, body or {})).encode(), ""
         if "/contents/" in path:
-            uri = f"https://github.com/x/archive/rolling-lts/azl4/{self.pins[query['ref']]}.tar.gz"
-            return f'origin = {{ type = "download", uri = "{uri}" }}\n'.encode(), ""
-        _, owner, name, *rest = path.split("/")
+            return self.config(self.upstream_pin).encode(), ""
+        _, _, _, *rest = path.split("/")
         match rest:
             case ["git", "matching-refs", *_]:
                 prefix = "refs/tags/rolling-lts/azl4/"
                 answer: Any = [{"ref": prefix + tag, "object": {"type": "tag", "sha": tag}} for tag in self.tags]
             case ["git", "tags", _]:
                 answer = {"tagger": {"date": TAGGED}}
-            case ["pulls"]:
-                key = (f"{owner}/{name}", query["state"])
-                found = [pull for pull in self.pulls if (pull["repo"], pull["state"]) == key]
-                answer = sorted(found, key=lambda pull: pull["updated_at"], reverse=True)
             case ["issues"]:
                 answer = [issue for issue in reversed(self.issues) if query["state"] in {"all", issue["state"]}]
             case ["check-runs", number, "annotations"]:
@@ -110,6 +107,18 @@ class FakeGitHub(GitHub):
             case _:
                 answer = {"jobs": self.jobs}
         return json.dumps(answer).encode(), ""
+
+    def config(self, pin: str) -> str:
+        """Write the line of kernel.comp.toml that pins a version."""
+        uri = f"https://github.com/x/archive/rolling-lts/azl4/{pin}.tar.gz"
+        return f'origin = {{ type = "download", uri = "{uri}" }}\n'
+
+    def page(self, owner: str, name: str, state: str, after: str | None, **_: str) -> dict[str, Any]:
+        """Return two pull requests at a time, last updated first."""
+        found = [pull for pull in self.pulls if (pull["repo"], pull["state"]) == (f"{owner}/{name}", state)]
+        found.sort(key=lambda pull: pull["updatedAt"], reverse=True)
+        end = int(after or 0) + 2
+        return {"nodes": found[end - 2 : end], "pageInfo": {"hasNextPage": end < len(found), "endCursor": str(end)}}
 
     def write(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
         """Apply one write the way GitHub would."""
@@ -142,22 +151,34 @@ def test_newest_version_of_the_allowed_series_is_due(github: FakeGitHub) -> None
 
 @pytest.mark.parametrize("repo", [FORK, UPSTREAM])
 def test_only_a_pull_request_for_the_same_version_blocks(github: FakeGitHub, repo: str) -> None:
-    """Read the version that a pull request pins, whatever its title says."""
-    github.add_pull(repo, OLD, title=f"update kernel and headers to {NEW}")
+    """Read what every head pins, page after page, also if it lost its file or all of its commits."""
+    github.add_pull(repo, NEW, commits={"nodes": []})
+    github.add_pull(repo, NEW, commits={"nodes": [{"commit": {"file": None}}]})
+    for _ in range(3):
+        github.add_pull(repo, OLD)
     assert github.check(daily=False)[0] == "build"
     github.add_pull(repo, NEW)
     action, _, reason = github.check(daily=False)
     assert action == "none"
-    assert f"`{repo}#101`" in reason
+    assert f"`{repo}#105`" in reason
+    # Two checks read two files of upstream itself, and none for a single pull request.
+    assert sum("/contents/" in path for path in github.paths) == 2 * 2
+
+
+def test_refused_list_of_pull_requests_fails_the_check(github: FakeGitHub) -> None:
+    """GitHub reports a refused query with status 200, which must not look like nobody working on the version."""
+    github.errors = [{"message": "not accessible"}]
+    with pytest.raises(RuntimeError, match="not accessible"):
+        github.check()
 
 
 @pytest.mark.parametrize(
     ("changes", "action"),
-    [({}, "none"), ({"merged_at": CLOSED}, "build"), ({"closed_at": BEFORE_TAG}, "build")],
+    [({}, "none"), ({"state": "MERGED"}, "build"), ({"closedAt": BEFORE_TAG}, "build")],
 )
 def test_daily_run_respects_a_closed_pull_request(github: FakeGitHub, changes: dict[str, str], action: str) -> None:
     """Only a person may retry a version after its pull request was closed without merging."""
-    github.add_pull(FORK, NEW, "closed", **changes)
+    github.add_pull(FORK, NEW, **{"state": "CLOSED", **changes})
     assert github.check()[0] == action
     assert github.check(daily=False)[0] == "build"
 
@@ -207,14 +228,14 @@ def test_later_failure_waits_for_a_person(github: FakeGitHub) -> None:
 
 def test_try_after_a_closed_pull_request_decides_again(github: FakeGitHub) -> None:
     """Keep the promise of a notice, although the pull request that a person closed earlier is still there."""
-    github.add_pull(FORK, NEW, "closed")
+    github.add_pull(FORK, NEW, "CLOSED")
     github.refuse_sync(daily=False)
     assert github.check()[0] == "build"
     github.report({"agent": "failure"})
     assert github.check()[0] == "none"
     github.issues[0]["state"] = "closed"
     assert github.check()[0] == "build"
-    github.add_pull(FORK, NEW, "closed", closed_at=LATER)
+    github.add_pull(FORK, NEW, "CLOSED", closedAt=LATER)
     assert github.check()[0] == "none"
 
 
@@ -233,7 +254,7 @@ def test_newer_version_replaces_a_stuck_one(github: FakeGitHub) -> None:
 def test_notices_close_once_upstream_has_the_version(github: FakeGitHub) -> None:
     """The first job sees what is left over, and the notice job cleans it up."""
     github.refuse_sync()
-    github.pins["refs/heads/4.0"] = NEW
+    github.upstream_pin = NEW
     assert github.check()[0] == "close"
     github.report({"activation": "skipped"})
     assert github.issues[0]["state"] == "closed"
@@ -318,7 +339,7 @@ def test_client_follows_pages_and_protects_the_token(monkeypatch: pytest.MonkeyP
         def answer(self) -> None:
             seen.append((self.command, self.path, self.headers["Authorization"]))
             page = 2 if "page=2" in self.path else 1
-            self.send_response({"/broken": 502, "/log": 302}.get(self.path, 200))
+            self.send_response({"/broken": 502, "/graphql": 502, "/log": 302}.get(self.path, 200))
             self.send_header("Location", f"http://localhost:{server.server_port}/storage")
             if page == 1:
                 self.send_header("Link", f'<{url}/list?page=2>; rel="next", <{url}/list?page=9>; rel="last"')
@@ -338,9 +359,9 @@ def test_client_follows_pages_and_protects_the_token(monkeypatch: pytest.MonkeyP
         assert [item["id"] for item in client.many("list")] == [1, 2]
         client.send("GET", "log")
         assert seen[-2:] == [("GET", "/log", "Bearer secret"), ("GET", "/storage", None)]
-        for method, attempts in (("GET", script["ATTEMPTS"]), ("POST", 1)):
+        for method, path, attempts in (("GET", "broken", 3), ("POST", "graphql", 3), ("POST", "broken", 1)):
             seen.clear()
             with pytest.raises(HTTPError):
-                client.send(method, "broken", {})
+                client.send(method, path, {})
             assert len(seen) == attempts
         server.shutdown()
