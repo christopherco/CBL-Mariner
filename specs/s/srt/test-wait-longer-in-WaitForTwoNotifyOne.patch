@@ -1,0 +1,46 @@
+From b85920a0fdbe975ce13efcc9321133abaa6e6828 Mon Sep 17 00:00:00 2001
+From: Azure Linux Automation
+ <41898282+github-actions[bot]@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 03:40:33 +0000
+Subject: [PATCH] test: wait longer for the notified thread in
+ WaitForTwoNotifyOne
+
+SyncEvent.WaitForTwoNotifyOne wakes one of two waiting threads and then
+gives each future only 500 us to become ready. On a busy machine the
+notified thread is often not scheduled in that time. The test then finds
+no notified client, or a future that is not ready yet, and fails.
+
+Wait up to 1 s for each future. A future that is ready ends its wait at
+once. The thread that is not notified still times out after 3 s, which
+is later than both waits together, so the test still checks that exactly
+one thread wakes up.
+
+Similar failures on busy hosts are reported in
+https://github.com/Haivision/srt/issues/2267
+
+Downstream-only: written for Azure Linux, not submitted upstream.
+---
+ test/test_sync.cpp | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/test/test_sync.cpp b/test/test_sync.cpp
+index ffbbc2b..2c81ea3 100644
+--- a/test/test_sync.cpp
++++ b/test/test_sync.cpp
+@@ -462,9 +462,11 @@ TEST(SyncEvent, WaitForTwoNotifyOne)
+ 
+     using wait_t = decltype(future_t().wait_for(chrono::microseconds(0)));
+ 
++    // Give the notified thread time to be scheduled, but finish both waits
++    // before the other thread reaches its own 3 s timeout.
+     std::array<wait_t, 2> wait_state = {
+-        future_result[0].wait_for(chrono::microseconds(500)),
+-        future_result[1].wait_for(chrono::microseconds(500))
++        future_result[0].wait_for(chrono::seconds(1)),
++        future_result[1].wait_for(chrono::seconds(1))
+     };
+ 
+     cerr << "SyncEvent::WaitForTwoNotifyOne: NOTIFICATION came from " << notified_clients.size()
+-- 
+2.56.1
+

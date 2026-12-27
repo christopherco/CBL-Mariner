@@ -1,0 +1,83 @@
+From 86616e3cde12798916dec7c57423b08b71b97b28 Mon Sep 17 00:00:00 2001
+From: Azure Linux Automation
+ <41898282+github-actions[bot]@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 03:40:33 +0000
+Subject: [PATCH] test: compare numeric addresses in TestIPv6
+
+The TestIPv6 tests compare sockaddr_any::str() with numeric addresses
+such as "::1:4200". When srt is configured with ENABLE_GETNAMEINFO=ON,
+as this package is, str() asks getnameinfo() for the host name instead.
+The tests then see "localhost:4200" and fail although the accepted
+socket has the right address.
+
+Format the address with NI_NUMERICHOST in the test, so that the result
+does not depend on the build option or on the resolver.
+
+This is the failure reported in
+https://github.com/Haivision/srt/issues/1972
+
+Downstream-only: written for Azure Linux, not submitted upstream.
+---
+ test/test_ipv6.cpp | 18 ++++++++++++++----
+ 1 file changed, 14 insertions(+), 4 deletions(-)
+
+diff --git a/test/test_ipv6.cpp b/test/test_ipv6.cpp
+index ee11292..98e22a7 100644
+--- a/test/test_ipv6.cpp
++++ b/test/test_ipv6.cpp
+@@ -71,6 +71,16 @@ public:
+         std::cout << src << ": " << w.str() << " (" << fam[w.family()] << ")" << std::endl;
+     }
+ 
++    // sockaddr_any::str() resolves the host name when srt is built with
++    // ENABLE_GETNAMEINFO, so format the numeric address here.
++    static std::string NumericAddress(const sockaddr_any& w)
++    {
++        char host[NI_MAXHOST];
++        if (getnameinfo(w.get(), w.size(), host, sizeof host, NULL, 0, NI_NUMERICHOST) != 0)
++            return "getnameinfo failed";
++        return std::string(host) + ":" + std::to_string(w.hport());
++    }
++
+     sockaddr_any DoAccept()
+     {
+         sockaddr_any sc1;
+@@ -132,7 +142,7 @@ TEST_F(TestIPv6, v4_calls_v6_mapped)
+     std::thread client(&TestIPv6::ClientThread, this, AF_INET, "127.0.0.1");
+ 
+     const sockaddr_any sa_accepted = DoAccept();
+-    EXPECT_EQ(sa_accepted.str(), "::ffff:127.0.0.1:4200");
++    EXPECT_EQ(NumericAddress(sa_accepted), "::ffff:127.0.0.1:4200");
+ 
+     client.join();
+ }
+@@ -151,7 +161,7 @@ TEST_F(TestIPv6, v6_calls_v6_mapped)
+     std::thread client(&TestIPv6::ClientThread, this, AF_INET6, "::1");
+ 
+     const sockaddr_any sa_accepted = DoAccept();
+-    EXPECT_EQ(sa_accepted.str(), "::1:4200");
++    EXPECT_EQ(NumericAddress(sa_accepted), "::1:4200");
+ 
+     client.join();
+ }
+@@ -173,7 +183,7 @@ TEST_F(TestIPv6, v6_calls_v6)
+     std::thread client(&TestIPv6::ClientThread, this, AF_INET6, "::1");
+ 
+     const sockaddr_any sa_accepted = DoAccept();
+-    EXPECT_EQ(sa_accepted.str(), "::1:4200");
++    EXPECT_EQ(NumericAddress(sa_accepted), "::1:4200");
+ 
+     client.join();
+ }
+@@ -192,7 +202,7 @@ TEST_F(TestIPv6, v6_calls_v4)
+     std::thread client(&TestIPv6::ClientThread, this, AF_INET6, "0::FFFF:127.0.0.1");
+ 
+     const sockaddr_any sa_accepted = DoAccept();
+-    EXPECT_EQ(sa_accepted.str(), "127.0.0.1:4200");
++    EXPECT_EQ(NumericAddress(sa_accepted), "127.0.0.1:4200");
+ 
+     client.join();
+ }
+-- 
+2.56.1
+

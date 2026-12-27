@@ -1,0 +1,19 @@
+# Fedora 43 excludes TestIPv6, TestEPoll and SyncEvent.WaitForTwoNotifyOne from
+# %check. Fedora 44 and rawhide exclude only TestIPv6.
+[metadata]
+category = "azl-temp-workaround"
+upstream-status = "upstreamable"
+
+[[overlays]]
+description = "Run the tests that the spec excludes from ctest; the patches fix TestIPv6 and WaitForTwoNotifyOne"
+type = "spec-search-replace"
+section = "%check"
+regex = '''^%ctest -j1 -E .*$'''
+replacement = "%ctest -j1"
+
+[[overlays]]
+description = "Drop the comments that explain the removed exclusion"
+type = "spec-search-replace"
+section = "%check"
+regex = '''^# (- TestIPv6 are known broken|  https://github\.com/Haivision/srt/issues/1972|- skip more randomly failing tests).*$'''
+replacement = ""

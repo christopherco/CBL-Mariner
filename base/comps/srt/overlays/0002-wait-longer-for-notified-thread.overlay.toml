@@ -1,0 +1,9 @@
+[metadata]
+category = "azl-temp-workaround"
+upstream-status = "upstreamable"
+bugs = [{ url = "https://github.com/Haivision/srt/issues/2267" }]
+
+[[overlays]]
+description = "Give the notified thread in SyncEvent.WaitForTwoNotifyOne more than 500 us to run, so that the test passes on a busy builder"
+type = "patch-add"
+source = "test-wait-longer-in-WaitForTwoNotifyOne.patch"

@@ -1,0 +1,9 @@
+[metadata]
+category = "azl-temp-workaround"
+upstream-status = "upstreamable"
+bugs = [{ url = "https://github.com/Haivision/srt/issues/1972" }]
+
+[[overlays]]
+description = "Compare numeric addresses in TestIPv6, because sockaddr_any::str() returns host names with ENABLE_GETNAMEINFO=ON"
+type = "patch-add"
+source = "test-compare-numeric-addresses-in-TestIPv6.patch"
