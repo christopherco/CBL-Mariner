@@ -45,20 +45,20 @@ def enable_check(text: str, component: str) -> str:
 
 
 def check_exits(spec: str) -> list[str]:
-    """List the line above each "exit 0" in %check, which tells the exits apart."""
+    """List the line above each successful exit in %check, which tells the exits apart."""
     found: list[str] = []
     section = above = ""
     for line in spec.splitlines():
         if match := SECTION.match(line):
             section = match[1]
-        elif section == "check" and re.match(r"\s*exit\s+0\b", line):
+        elif section == "check" and re.match(r"\s*exit(\s+0+)?\s*([;#]|$)", line):
             found.append(above)
         above = line
     return found
 
 
 def adds_check_exit(before: str, after: str) -> bool:
-    """Detect an "exit 0" in %check that is azldev's or was not in the spec before."""
+    """Detect a successful exit in %check that is azldev's or was not in the spec before."""
     known = Counter(line for line in check_exits(before) if not line.startswith(DISABLED_COMMENT))
     return bool(Counter(check_exits(after)) - known)
 
@@ -87,9 +87,10 @@ def _other_components(text: str, component: str) -> dict[str, object]:
 
 
 def _file_errors(component: str, base: str, head: str) -> list[str]:
-    """Describe changed files that are not regular files of the component alone."""
+    """Describe changed files that go beyond a fix to the component."""
     errors: list[str] = []
-    owned = (f"base/comps/{component}/", f"locks/{component}.lock", f"specs/{component[0].lower()}/{component}/")
+    spec_dir = f"specs/{component[0].lower()}/{component}/"
+    owned = (f"base/comps/{component}/", f"locks/{component}.lock", spec_dir)
     fields = _git("diff-tree", "-r", "-z", "--no-renames", base, head).split("\0")
     for change, path in zip(fields[::2], fields[1::2], strict=False):
         mode = change.split()[1]
@@ -97,7 +98,16 @@ def _file_errors(component: str, base: str, head: str) -> list[str]:
             errors.append(f"{path} is not a regular file")
         elif path not in {DISABLED_LIST, COMPONENT_LIST} and not path.startswith(owned):
             errors.append(f"{path} does not belong to {component}")
-        elif path.endswith(".comp.toml") and mode != DELETED_FILE_MODE:
+        elif path == f"{spec_dir}sources":
+            # An overlay can move the package to another version without touching the lock.
+            errors.append(f"{path} changes the source archives")
+        elif mode == DELETED_FILE_MODE:
+            continue
+        elif path == f"{spec_dir}{component}.azl.macros":
+            # azldev renders build.without = ["tests"] to this file.
+            if re.search(r"^%_without_\w*(test|check)", _git("show", f"{head}:{path}"), re.MULTILINE):
+                errors.append(f"{path} turns tests off")
+        elif path.endswith(".comp.toml"):
             # azldev includes every *.comp.toml, so this one could redefine any component.
             config = tomllib.loads(_git("show", f"{head}:{path}"))
             if list(config) != ["components"] or list(config["components"]) != [component]:
