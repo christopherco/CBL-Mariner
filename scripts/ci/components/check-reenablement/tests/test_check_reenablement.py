@@ -1,13 +1,15 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT License.
-"""Exercise the daily selection order and the guard on proposed commits."""
+"""Exercise the daily selection order, the guard on proposed commits and the review."""
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 
 import candidate_scope as scope
+import judge
 import pytest
 import select_components as selector
 
@@ -161,3 +163,45 @@ def test_enable_check_refuses_unknown_components() -> None:
     """Fail before building when the component is not disabled."""
     with pytest.raises(ValueError, match="foo is not on its own line"):
         scope.enable_check(_disabled("bar"), "foo")
+
+
+def test_reviewer_sees_the_change_and_the_logs_but_not_the_agent(base: str, tmp_path: Path) -> None:
+    """Keep the agent's session out of the review, so that it stays independent."""
+    fix = {"base/comps/foo/fix.patch": "fix\n", "specs/f/foo/fix.patch": "copy\n"}
+    assert _errors(base, GOOD | fix) == [], "an acceptable proposal"
+    pull = {"type": "create_pull_request", "title": "T", "body": "B"}
+    logs = {f"{job}-{arch}/build/build.log": job for job in ("probe", "verify") for arch in judge.ARCHITECTURES}
+    _write({"agent/agent_output.json": json.dumps({"items": [pull]}), "agent/agent-session.jsonl": "secret", **logs})
+    judge.collect(tmp_path, tmp_path, "foo", tmp_path / "review")
+    seen = {str(path.relative_to(tmp_path / "review")) for path in (tmp_path / "review").rglob("*") if path.is_file()}
+    assert seen == {
+        "pull-request.md",
+        "commit.patch",
+        *(f"{when}-{arch}.log" for when in ("before", "after") for arch in judge.ARCHITECTURES),
+        "repo/base/comps/foo/foo.comp.toml",
+        "repo/base/comps/foo/fix.patch",
+        "repo/specs/f/foo/foo.spec",
+        "repo/specs/f/foo/fix.patch",
+    }, "only the change, the logs and the package's own files"
+    patch = Path("review/commit.patch").read_text(encoding="utf-8")
+    assert "base/comps/foo/fix.patch" in patch, "the patch itself is reviewed"
+    assert "specs/f/foo/fix.patch" not in patch, "its rendered copy is not"
+
+
+@pytest.mark.parametrize(
+    ("answer", "verdict"),
+    [("Fine.\n\nVERDICT: APPROVE\n", "approve"), ("Broken.\n\nVERDICT: REQUEST CHANGES", "changes")],
+)
+def test_verdict_line_decides(answer: str, verdict: str) -> None:
+    """Accept only the two agreed lines."""
+    assert judge.read_verdict(answer) == verdict, answer
+
+
+@pytest.mark.parametrize(
+    "answer",
+    ["", "Looks good.", "**VERDICT: APPROVE**", "VERDICT: APPROVED", "VERDICT: APPROVE\nVERDICT: REQUEST CHANGES"],
+)
+def test_unclear_verdict_is_an_error(answer: str) -> None:
+    """Never read a missing, unknown or contradictory verdict as an approval."""
+    with pytest.raises(ValueError, match="Expected one verdict line"):
+        judge.read_verdict(answer)
