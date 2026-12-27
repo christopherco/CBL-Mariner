@@ -739,6 +739,15 @@ overlays once the builders are fixed.
    fix, so that we can report it upstream. The overlay is an `azl-temp-workaround`, because
    it can go once upstream has fixed the bug.
 
+   If `go vet` stops the tests with an error about a format string, change the code and
+   leave vet on (https://github.com/microsoft/azurelinux/pull/18592). Unless upstream has
+   a fix, let vet write it in the mock root, with the directory and environment of
+   `%check`. First list all errors with `go vet -printf ./...`, because the build stops at
+   the first package that has any. Then run `go vet -fix -printf ./...` and print the
+   difference. Take only the lines that vet reported, because it also reformats the files.
+   It cannot fix arguments of the wrong type, an extra newline in `Println`, or examples
+   named after something that does not exist.
+
    Write patches as `.github/instructions/patch-review.instructions.md` asks.
    `start-commit` rejects a raw diff.
    - For a backport, make one patch for each upstream commit. Start from the original,
@@ -762,7 +771,7 @@ overlays once the builders are fixed.
 
 ## Limits
 
-- Never hide a failure: no `check.skip`, `exit 0`, `|| true`, disabled test
+- Never hide a failure: no `check.skip`, `exit 0`, `|| true`, `-vet=off`, disabled test
   conditionals, or skipping of whole test files or suites.
 - Change only this component. Do not change its version, sources pin or other
   packages. Do not edit `locks/` or `specs/` by hand; `start-commit` does that.
