@@ -59,6 +59,7 @@ network:
     - launchpad.net
     - lore.kernel.org
     - opendev.org
+    - pad.lv # Short links to Launchpad bugs.
     - sourceforge.net
     - sourceware.org
 jobs:
