@@ -19,8 +19,8 @@ COMPONENT_LIST = "base/comps/components.toml"
 GROUP = "check-skip-initial-failures"
 # azldev disables %check with an "exit 0" below a comment that starts like this.
 DISABLED_COMMENT = "# Check section disabled"
-DELETED_FILE_MODE = "000000"
-REGULAR_FILE_MODES = {DELETED_FILE_MODE, "100644", "100755"}
+MISSING_FILE_MODE = "000000"
+REGULAR_FILE_MODES = {MISSING_FILE_MODE, "100644", "100755"}
 # "exit 0" or a bare "exit", also in front of an operator or a redirection.
 SUCCESSFUL_EXIT = re.compile(r"\s*exit(\s+0+\b|\s*(\d*[<>]|[;&|#)}]|$))")
 VERSION = re.compile(r"^(?:Epoch|Version)\s*:.*", re.IGNORECASE | re.MULTILINE)
@@ -83,8 +83,11 @@ def _git(*args: str, stdin: str | None = None) -> str:
     ).stdout
 
 
-def patch_gaps(patch: str) -> list[str]:
-    """List what a patch lacks compared to a well-documented commit from "git format-patch"."""
+def patch_gaps(patch: str, our_name: str = "") -> list[str]:
+    """List what a patch lacks compared to a well-documented commit from "git format-patch".
+
+    A patch without an upstream source must have the author our_name, if one is given.
+    """
     with tempfile.TemporaryDirectory() as temp:
         paths = [Path(temp, name) for name in ("message", "diff")]
         info = _git("mailinfo", *map(str, paths), stdin=patch)
@@ -94,13 +97,17 @@ def patch_gaps(patch: str) -> list[str]:
         zone = parsedate_to_datetime(header.get("Date", "")).tzinfo
     except ValueError:
         zone = None
+    source = PATCH_SOURCE.search(message)
+    foreign = source and source[0].startswith("Upstream-reference")
+    author = f"{header.get('Author', '')} <{header.get('Email', '')}>"
     parts = {
         'the first line "From <commit>"': re.match(r"From [0-9a-f]{40,64} ", patch),
         "an author with an address": header.get("Author") and "@" in header.get("Email", ""),
+        f"the author {our_name}": foreign or our_name in {"", author},
         "a date with a time zone": zone,
         "a subject": header.get("Subject"),
         "an explanation": any(line.strip() and not TRAILER.match(line) for line in message.splitlines()),
-        'a line "Upstream-reference: <URL>" or "Downstream-only: ..."': PATCH_SOURCE.search(message),
+        'a line "Upstream-reference: <URL>" or "Downstream-only: ..."': source,
         "a git diff": re.search(r"^diff --git ", diff, re.MULTILINE),
     }
     return [part for part, found in parts.items() if not found]
@@ -118,10 +125,13 @@ def _other_components(text: str, component: str) -> dict[str, object]:
     return config
 
 
-def _content_error(component: str, path: str, text: str) -> str:
+def _content_error(component: str, path: str, text: str, *, new: bool) -> str:
     """Describe what is wrong inside one of the component's files, if anything is."""
-    if path.startswith("base/") and path.endswith((".patch", ".diff")) and (gaps := patch_gaps(text)):
-        return f"lacks {', '.join(gaps)}"
+    if path.startswith("base/") and path.endswith((".patch", ".diff")):
+        # The configured author, without the date. An older patch keeps the author it has.
+        our_name = _git("var", "GIT_AUTHOR_IDENT").rsplit(" ", 2)[0] if new else ""
+        gaps = patch_gaps(text, our_name)
+        return f"lacks {', '.join(gaps)}" if gaps else ""
     # azldev renders build.without = ["tests"] to this file.
     if path.endswith(".azl.macros") and re.search(r"^%_without_\w*(test|check)", text, re.MULTILINE):
         return "turns tests off"
@@ -140,7 +150,7 @@ def _file_errors(component: str, base: str, head: str) -> list[str]:
     owned = (f"base/comps/{component}/", f"locks/{component}.lock", spec_dir)
     fields = _git("diff-tree", "-r", "-z", "--no-renames", base, head).split("\0")
     for change, path in zip(fields[::2], fields[1::2], strict=False):
-        mode = change.split()[1]
+        old_mode, mode = change[1:].split()[:2]
         if mode not in REGULAR_FILE_MODES:
             errors.append(f"{path} is not a regular file")
         elif path not in {DISABLED_LIST, COMPONENT_LIST} and not path.startswith(owned):
@@ -148,8 +158,10 @@ def _file_errors(component: str, base: str, head: str) -> list[str]:
         elif path == f"{spec_dir}sources":
             # An overlay can move the package to another version without touching the lock.
             errors.append(f"{path} changes the source archives")
-        elif mode != DELETED_FILE_MODE and (error := _content_error(component, path, _git("show", f"{head}:{path}"))):
-            errors.append(f"{path} {error}")
+        elif mode != MISSING_FILE_MODE:
+            text = _git("show", f"{head}:{path}")
+            if error := _content_error(component, path, text, new=old_mode == MISSING_FILE_MODE):
+                errors.append(f"{path} {error}")
     return errors
 
 

@@ -121,6 +121,8 @@ GOOD = {
 def base(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
     """Commit a baseline in which foo, bar and baz skip their checks."""
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GIT_AUTHOR_NAME", "Jane Doe")
+    monkeypatch.setenv("GIT_AUTHOR_EMAIL", "jane@example.com")
     _git("init")
     _write(
         {
@@ -202,6 +204,19 @@ def test_guard_rejects_a_raw_diff(base: str, name: str) -> None:
     errors = _errors(base, GOOD | {f"base/comps/foo/{name}": PATCH[PATCH.index("diff --git") :]})
     assert len(errors) == 1, errors
     assert errors[0].startswith(f'base/comps/foo/{name} lacks the first line "From <commit>", an author'), errors
+
+
+def test_new_patches_of_our_own_name_the_configured_author(base: str) -> None:
+    """Keep the agent from signing as a person or a team, but leave other authors alone."""
+    signed = PATCH.replace("Jane Doe <jane@example.com>", "A Team <team@example.com>")
+    _errors(base, {"base/comps/foo/old.patch": signed})
+    fixes = {
+        "old.patch": f"{signed}\n",
+        "new.patch": signed,
+        "backport.patch": signed.replace("Downstream-only: written", "Upstream-reference: https://example.com/c/1\nW"),
+    }
+    errors = _errors(_git("rev-parse", "HEAD"), GOOD | {f"base/comps/foo/{name}": fixes[name] for name in fixes})
+    assert errors == ["base/comps/foo/new.patch lacks the author Jane Doe <jane@example.com>"], errors
 
 
 def test_guard_ignores_exit_outside_check() -> None:
