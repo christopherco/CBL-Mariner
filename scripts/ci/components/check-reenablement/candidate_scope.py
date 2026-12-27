@@ -24,6 +24,7 @@ REGULAR_FILE_MODES = {MISSING_FILE_MODE, "100644", "100755"}
 # "exit 0" or a bare "exit", also in front of an operator or a redirection.
 SUCCESSFUL_EXIT = re.compile(r"\s*exit(\s+0+\b|\s*(\d*[<>]|[;&|#)}]|$))")
 VERSION = re.compile(r"^(?:Epoch|Version)\s*:.*", re.IGNORECASE | re.MULTILINE)
+MACRO = re.compile(r"\s*%(?:global|define)\s+(\w+)")
 # Every patch names its origin in one of these two ways.
 PATCH_SOURCE = re.compile(r"^(?:Upstream-reference: https://\S+|Downstream-only: \S.*)$", re.MULTILINE)
 TRAILER = re.compile(r"[\w-]+: ")
@@ -63,6 +64,18 @@ def check_exits(spec: str) -> list[str]:
             found.append(above)
         above = line
     return found
+
+
+def version_lines(spec: str) -> list[str]:
+    """List the Epoch and Version tags and the definitions of all macros behind them."""
+    lines = VERSION.findall(spec)
+    definitions = [(macro[1], line) for line in spec.splitlines() if (macro := MACRO.match(line))]
+    while True:
+        words = set(re.findall(r"\w+", " ".join(lines)))
+        added = [line for name, line in definitions if name in words and line not in lines]
+        if not added:
+            return lines
+        lines += added
 
 
 def adds_check_exit(before: str, after: str) -> bool:
@@ -182,7 +195,7 @@ def scope_errors(component: str, base: str, head: str) -> list[str]:
     if _source_pin(before) != _source_pin(after):
         errors.append(f"locks/{component}.lock pins a different source")
     before, after = versions(f"specs/{component[0].lower()}/{component}/{component}.spec")
-    if VERSION.findall(before) != VERSION.findall(after):
+    if version_lines(before) != version_lines(after):
         errors.append(f"{component}.spec has another version")
     if adds_check_exit(before, after):
         errors.append(f"%check in {component}.spec exits before running the tests")
