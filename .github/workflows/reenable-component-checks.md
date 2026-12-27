@@ -32,8 +32,9 @@ engine:
     # The author of the agent's own patches, as in the commits.
     GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
     GIT_AUTHOR_NAME: Azure Linux Automation
-# Waiting for a long build outlives the prompt cache. The default of 5 uncached
-# requests in a row would end the run in the middle of the build.
+# A wait of more than 5 minutes outlives the prompt cache, so the prompt asks for shorter
+# ones. If the agent waits longer anyway, the default of 5 uncached requests in a row
+# would end the run in the middle of a build.
 max-turn-cache-misses: 40
 checkout:
   ref: '4.0'
@@ -121,6 +122,7 @@ jobs:
       pull-requests: read
     outputs:
       base_sha: ${{ steps.candidate.outputs.base_sha }}
+      failed: ${{ steps.candidate.outputs.failed }}
       round: ${{ steps.candidate.outputs.round }}
     steps:
       - name: Checkout the helpers
@@ -165,7 +167,7 @@ jobs:
             # A later round starts from the rejected commit instead of from 4.0.
             gh run download "$PREVIOUS_RUN" --name review --dir proposal
             jq --exit-status --arg component "$COMPONENT" '.component == $component' proposal/round.json
-            jq --raw-output '"base_sha=\(.base_sha)", "round=\(.round + 1)"' proposal/round.json >> "$GITHUB_OUTPUT"
+            jq --raw-output '"base_sha=\(.base_sha)", "failed=\(.failed // "")", "round=\(.round + 1)"' proposal/round.json >> "$GITHUB_OUTPUT"
             exit 0
           fi
           BASE_SHA="$(git -C candidate rev-parse HEAD)"
@@ -186,7 +188,7 @@ jobs:
     needs: [prepare]
     name: probe (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 200
+    timeout-minutes: 270
     permissions:
       actions: read
       contents: read
@@ -238,8 +240,10 @@ jobs:
           git -C candidate switch --quiet --detach FETCH_HEAD
           container=scripts/ci/components/check-reenablement/container.sh
           bash "$container" build candidate
-          # A failing check is the expected input for the agent, not a job failure.
-          bash "$container" run candidate build || echo "::notice::Checks fail on $ARCH."
+          sudo sysctl --quiet kernel.yama.ptrace_scope=0 # For the stacks of tests that hang.
+          # A failing check is the expected input for the agent, not a job failure. Repeating
+          # the tests on a busy machine shows which ones are flaky.
+          bash "$container" run candidate build 10 busy || echo "::notice::Checks fail on $ARCH."
       - name: Share the build result
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -251,7 +255,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
   triage:
-    needs: [probe]
+    needs: [prepare, probe]
     runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions: {}
@@ -266,20 +270,32 @@ jobs:
           pattern: probe-*
       - name: Choose the architecture to work on
         id: result
+        env:
+          FAILED: ${{ needs.prepare.outputs.failed }} # In the final builds of the last round.
         run: |
           set -euo pipefail
+          problems=()
           for arch in x86_64 aarch64; do
-            case "$(cat "probe-$arch/status")" in
-              0) declare "$arch=passed" ;;
-              124) declare "$arch=timed out" ;;
-              *) declare "$arch=failed" ;;
-            esac
+            count() { grep --count "^check-run: [0-9]* \($1\)" "probe-$arch/build/build.log" 2>/dev/null || true; }
+            passed="$(count passed)"
+            failed="$(count 'failed\|did not finish')"
+            status="$(cat "probe-$arch/status")"
+            [[ "$status" == 0 ]] || problems+=("$arch")
+            if [[ "$status" == 124 ]]; then
+              result='timed out'
+            elif (( passed + failed > 0 )); then
+              result="the tests passed in $passed runs and failed in $failed"
+            elif [[ "$status" == 0 ]]; then
+              result='passed'
+            else
+              result='failed'
+            fi
+            echo "$arch=$result" | tee -a "$GITHUB_OUTPUT"
           done
+          # Work on aarch64 only if x86_64 has no problem.
           runner=ubuntu-24.04
-          if [[ "$x86_64" == passed && "$aarch64" != passed ]]; then
-            runner=ubuntu-24.04-arm
-          fi
-          printf '%s\n' "x86_64=$x86_64" "aarch64=$aarch64" "runner=$runner" | tee -a "$GITHUB_OUTPUT"
+          [[ "${FAILED:-${problems[*]}}" != aarch64 ]] || runner=ubuntu-24.04-arm
+          echo "runner=$runner" | tee -a "$GITHUB_OUTPUT"
   agent:
     needs: [prepare, triage]
     # gh-aw makes the agent wait for every earlier job, including the skipped
@@ -294,7 +310,7 @@ jobs:
     if: ${{ !cancelled() && contains(needs.agent.outputs.output_types, 'create_pull_request') }}
     name: verify (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 240
+    timeout-minutes: 300
     permissions:
       contents: read
     strategy:
@@ -339,6 +355,7 @@ jobs:
           git -C candidate switch --quiet --detach FETCH_HEAD
           container=scripts/ci/components/check-reenablement/container.sh
           bash "$container" build candidate
+          sudo sysctl --quiet kernel.yama.ptrace_scope=0 # For the stacks of tests that hang.
           bash "$container" run candidate verify
       - name: Show the end of the test output
         if: ${{ !cancelled() }}
@@ -352,6 +369,8 @@ jobs:
           # a carriage return starts, it cannot end the code block and add Markdown.
           {
             printf '### Test output on %s\n\n' "$ARCH"
+            grep --extended-regexp '^check-run: ([0-9]|stopped)' "$LOG" | tr '\r' '\n' | sed 's/^/    /' || true
+            printf '\nEnd of the last run:\n\n'
             awk '/^Executing\(%check\)/ { on = 1 } /^(Processing files: |error: Bad exit status)/ { on = 0 } on' "$LOG" |
               tr '\r' '\n' | tail --lines=40 | cut --bytes=-300 | sed 's/^/    /'
           } >> "$GITHUB_STEP_SUMMARY"
@@ -361,6 +380,7 @@ jobs:
         with:
           name: verify-${{ matrix.arch }}
           path: |
+            candidate/base/build/work/scratch/check-reenablement/status
             candidate/base/build/work/scratch/check-reenablement/task.log
             candidate/base/build/work/scratch/check-reenablement/build/
           # When this job is run again, later jobs could otherwise get the old logs.
@@ -368,13 +388,16 @@ jobs:
           retention-days: 7
   judge:
     needs: [prepare, agent, verify]
-    if: ${{ !cancelled() && needs.verify.result == 'success' }}
+    # If tests failed in a final build, this job turns that into findings for another
+    # round. If it failed for another reason, this job fails too.
+    if: ${{ !cancelled() && needs.verify.result != 'skipped' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
       copilot-requests: write
     outputs:
+      runs: ${{ steps.review.outputs.runs }}
       verdict: ${{ steps.review.outputs.verdict }}
     steps:
       - name: Checkout the helpers
@@ -484,10 +507,15 @@ pre-agent-steps:
 mcp-scripts:
   start-build:
     description: Start building the component from the working tree with its checks enabled, in the Azure Linux 4 container.
+    inputs:
+      runs:
+        type: number
+        default: 1
+        description: How often to run the tests, at most 99. All runs after the first compete with other processes for the CPUs, and a run that hangs is stopped.
     env:
       BASE_SHA: ${{ needs.prepare.outputs.base_sha }}
       COMPONENT: ${{ inputs.component }}
-    run: DETACH=true bash "$RUNNER_TEMP/gh-aw/check-reenablement/container.sh" run "$GITHUB_WORKSPACE" build
+    run: DETACH=true bash "$RUNNER_TEMP/gh-aw/check-reenablement/container.sh" run "$GITHUB_WORKSPACE" build "${INPUT_RUNS:-1}" busy
   start-buildroot-command:
     description: Start a shell command as the build user, without network, in the mock root that a failed build leaves behind.
     inputs:
@@ -546,11 +574,15 @@ safe-outputs:
       - base/comps/${{ inputs.component }}/**
       - locks/${{ inputs.component }}.lock
       - specs/*/${{ inputs.component }}/**
+    # gh-aw warns about needs.judge, because the agent's job gets this text too. It is
+    # empty there, which does not matter.
     body-footer: >-
       **For review only, do not merge.** An independent review by GPT-6.3 Astra approved this
       change. This exact commit built with `%check` enabled, and its
-      packages installed, on native x86_64 and aarch64 runners in Azure Linux 4. The summary of
-      the run shows the end of the test output of both builds: {run_url}
+      packages installed, on native x86_64 and aarch64 runners in Azure Linux 4. The tests
+      have to pass three times in a row if there is time for that. Passed runs:
+      ${{ needs.judge.outputs.runs }}. The summary of the workflow run shows the end of the
+      test output of both builds: {run_url}
     draft: true
     max: 1
     fallback-as-issue: false
@@ -577,6 +609,10 @@ spec. With only that change, native runners built it with `%check` enabled. The 
 - x86_64: ${{ needs.triage.outputs.x86_64 }}
 - aarch64: ${{ needs.triage.outputs.aarch64 }}
 
+A build runs the tests up to 10 times, but only twice if they fail both times. The runs
+after the first compete with other processes for the CPUs and have `PYTHONFAULTHANDLER=1`,
+which Koji does not set. A run that hangs is stopped.
+
 The component was on that list because its tests failed on Azure Linux's Koji builders, or
 passed only sometimes (https://github.com/microsoft/azurelinux/pull/20453). Known to be
 flaky are `golang-github-nxadm-tail`, `python-pyftpdlib`, `python-zmq`,
@@ -585,6 +621,8 @@ flaky are `golang-github-nxadm-tail`, `python-pyftpdlib`, `python-zmq`,
 `base/build/work/scratch/check-reenablement/` (called `$work` below) contains:
 
 - `probe-x86_64/` and `probe-aarch64/`: `task.log` and `build/build.log` of these builds.
+  Lines that start with `check-run:` separate the runs of the tests. After a run that hung,
+  they list its processes, and the stacks of each one follow.
 - `sources/`: the spec, archives and patches after overlays. Unpack archives there.
 
 Read `AGENTS.md`, `base/comps/AGENTS.md` and the `azldev-overlays`,
@@ -595,12 +633,13 @@ instructions.
 {{#if inputs.previous_run }}
 ## This is a later round
 
-An independent reviewer rejected an earlier version of this change. The current branch
-already contains that version, and `$work/candidate/` has:
+An earlier version of this change was rejected, by an independent reviewer or because its
+tests failed in the final builds. The current branch already contains that version, and
+`$work/candidate/` has:
 
-- `findings.md`: what the reviewer objects to.
+- `findings.md`: what the reviewer objects to, or which runs of the tests failed.
 - `pull-request.md`: the text of the rejected pull request.
-- `after-x86_64.log` and `after-aarch64.log`: the final builds of that version. Both passed.
+- `after-x86_64.log` and `after-aarch64.log`: the final builds of that version.
 
 Resolve every finding, in the change itself or in the new pull request text. If a finding
 is wrong, keep the change and make the evidence clear in the text. Skip the work below
@@ -614,23 +653,34 @@ mention the review: the next reviewer knows nothing about it.
 azldev and mock cannot run in your sandbox. Use these `mcpscripts` tools, which run
 azldev in an Azure Linux 4 container on this machine:
 
-- `start-build`: build the working tree with its tests, as the probes did.
+- `start-build`: build the working tree with its tests, as the probes did. With `runs`, it
+  also repeats the tests as they did. If a run hangs, only Python and Go print stacks here.
 - `start-buildroot-command`: run a command where a failed `start-build` stopped, for
   example to rerun one test. A successful build leaves nothing behind to run it in.
 - `start-commit`: refresh the generated files and squash your work into one commit.
 
 Each tool returns immediately and only one can run at a time. Wait for its exit code
-in the shell. Use the longest wait your shell tool allows and keep waiting on the
-same command, because every extra check spends credits:
+in the shell:
 
 ```bash
 work=base/build/work/scratch/check-reenablement
-timeout 3h bash -c "sleep 5; until [ -e $work/status ]; do sleep 5; done"; cat $work/status; tail -n 40 $work/task.log
+timeout 4h bash -c "sleep 5; until [ -e $work/status ]; do sleep 5; done"; cat $work/status; tail -n 40 $work/task.log
 ```
 
 `0` means success. After a build, `$work/build/` has the complete `build.log` and
-`root.log`. A build may take up to 150 minutes and you have five hours in total, so
-prefer `start-buildroot-command` for quick experiments.
+`root.log`. A build may take up to 150 minutes, and repeated tests another 90. Prefer
+`start-buildroot-command` for quick experiments.
+
+You have five hours and a limited number of AI credits:
+
+- Never wait longer than 4 minutes at a time, for these or any other commands. Set
+  `initial_wait` and `delay` to at most 240 and keep waiting on the same command. After a
+  longer pause, this conversation is no longer cached, and the next request costs 20 times
+  as much.
+- When a message says that you have used 80% of the credits, stop investigating. If you
+  have a fix, run `start-commit`, request the pull request, and name what is not finished
+  under "Needs maintainer attention". The final builds test the fix anyway. If you have
+  none, call `noop` with what you know. If the credits run out first, all your work is lost.
 
 All builds have the environment of these Koji builders: `TERM` and `SHELL` are not set,
 and no process can lower its OOM score. If tests fail only because `TERM` or `SHELL` is
@@ -647,17 +697,23 @@ overlays once the builders are fixed.
    the build, and look for conditions that leave tests out, such as `%ifarch` or
    `%bcond_with tests`.
    - Remove whatever hides failures, such as `|| :`, and fix what then fails.
-   - Turn on tests that are left out if they can run in an offline mock build and this
-     machine can build them. Otherwise keep the condition.
+   - Tests that the spec leaves out stay out while the reason still applies: slow or
+     random results, network, root or special hardware. Fedora's history often names it.
+     Turn them on only if the reason is clearly gone or never applied, this machine can
+     build them, and it takes no patch.
 
-2. Find the root cause of every failure in both logs. The architectures can fail
-   for different reasons, and this machine only builds one of them.
+2. Find the root cause of every failure in both logs, also of those that happen only in
+   some runs. The architectures can fail for different reasons, and this machine only
+   builds one of them. Warnings about races, deadlocks or timeouts can be leads: do not
+   hide them in your own runs, but confirm them before you change anything.
 
-   If both probes passed, find out why the tests failed on Koji. Run the suite several
-   times, also under load, to find flaky tests, and look for differences between these
-   builds and Koji. To run tests again after a build that passes, let `%check` end with a
-   failing command in one build. If you find no cause, go to step 5 and say so in the
-   pull request.
+   If all runs passed, find out why the tests failed on Koji. Look for differences
+   between these builds and Koji, and for tests that depend on timing. Repeat the whole
+   suite with `runs`, not only single tests, because a test can depend on the ones before
+   it. To run single tests after a build that passes, let `%check` end with a failing
+   command in one build. Give them a time limit with
+   `timeout --signal=ABRT 10m env PYTHONFAULTHANDLER=1`, so that Python and Go print where
+   they hang. If you find no cause, go to step 5 and say so in the pull request.
 3. Look for an existing fix before writing one: later commits in the upstream
    project and in Fedora dist-git (`https://src.fedoraproject.org/rpms/<package>`).
    Fedora's Koji build logs show whether the same tests ran and passed there.
@@ -671,9 +727,17 @@ overlays once the builders are fixed.
    1. a backport of the upstream fix;
    2. a correction to how the package runs its tests, such as a missing
       `BuildRequires` or environment setting;
-   3. a patch for the defect in the code or the test;
-   4. skipping an individual test, only if you can show that it cannot work in an
-      offline build on Koji or is flaky for reasons unrelated to the package.
+   3. a patch for a clear defect in the code or the test, if the fix is small and certain;
+   4. leaving out an individual test, if you can show that it cannot work in an offline
+      build on Koji, that it is flaky for reasons outside the package, or that a rare race
+      in the program itself makes it fail.
+
+   If upstream has fixed a rare race in the program, backport that fix, unless it is part
+   of a large change. Do not write a patch of your own for such a race, because that is
+   hard to verify and to maintain. Once you know the cause, leave out only the tests that
+   the race affects. In the pull request, describe the bug, your evidence and a possible
+   fix, so that we can report it upstream. The overlay is an `azl-temp-workaround`, because
+   it can go once upstream has fixed the bug.
 
    Write patches as `.github/instructions/patch-review.instructions.md` asks.
    `start-commit` rejects a raw diff.
@@ -687,7 +751,10 @@ overlays once the builders are fixed.
      has the right one. The message explains what changes and why, and ends with the line
      `Downstream-only: written for Azure Linux, not submitted upstream.`
 
-   Repeat `start-build` until it succeeds, and check in its log that the tests ran.
+   Repeat `start-build` until it succeeds, and check in its log that the tests ran. If
+   tests were flaky, use 10 `runs`: those that you fixed have to pass every time. If other
+   tests fail in some runs, fix them too, or name them under "Needs maintainer attention"
+   if there is no time left for that.
 5. Run `start-commit`. The body explains why the tests failed and how the change
    fixes them, or what ran if nothing had to change. If it reports a problem, fix that
    and run it again.
@@ -700,9 +767,9 @@ overlays once the builders are fixed.
 - Change only this component. Do not change its version, sources pin or other
   packages. Do not edit `locks/` or `specs/` by hand; `start-commit` does that.
 - Do not claim a result you did not see. After you finish, separate jobs rebuild
-  your commit on fresh x86_64 and aarch64 runners. If both succeed, an independent
-  reviewer checks the change and every claim against the logs, and only an approval
-  publishes the pull request.
+  your commit on fresh x86_64 and aarch64 runners, where the tests have to pass three
+  times in a row. If they do, an independent reviewer checks the change and every claim
+  against the logs, and only an approval publishes the pull request.
 
 ## Pull request
 
@@ -722,8 +789,9 @@ that do not apply, except the first:
 - **Fix**: what changed and why it is the right place, with full URLs of upstream
   commits or issues.
 - **Tests still skipped**: each test that this change skips and the evidence for it.
-- **Needs maintainer attention**: open questions or risks. If you do not know why the
-  tests failed on Koji, say so here, with what you tried.
+- **Needs maintainer attention**: open questions, risks, and bugs in the program that you
+  did not fix. If you do not know why the tests failed on Koji, say so here, with what you
+  tried.
 
 ## When to stop without a pull request
 

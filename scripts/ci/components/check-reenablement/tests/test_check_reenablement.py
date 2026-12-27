@@ -1,12 +1,15 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT License.
-"""Exercise the daily selection order, the guard on proposed commits and the review."""
+"""Exercise the daily selection order, the repeated tests, the guard on commits and the review."""
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
+import sys
+import time
 from pathlib import Path
 
 import candidate_scope as scope
@@ -317,3 +320,141 @@ def test_only_complete_originals_are_saved(tmp_path: Path, monkeypatch: pytest.M
     monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
     judge.download_patch("https://example.com/c/1", tmp_path / "original")
     assert (tmp_path / "original").exists() == (curl_exit == 0), "18 means that the transfer was cut off"
+
+
+def _repeat(tmp_path: Path, script: str, runs: int = 3, hang: int = 600) -> tuple[int, list[str], str]:
+    """Run a %check script the way rpmbuild does, in a home directory of its own."""
+    (tmp_path / "home").mkdir()
+    (tmp_path / "home/built").touch()
+    (tmp_path / "check").write_text(f"cd {tmp_path}\n{script}\n", encoding="utf-8")
+    command = ["bash", Path(judge.__file__).with_name("repeat-check.sh"), str(runs), "idle", str(hang)]
+    done = subprocess.run(
+        [*command, str(int(time.time()) + 900), tmp_path / "check"],
+        check=False,
+        env=os.environ | {"HOME": str(tmp_path / "home"), "RPM_BUILD_ROOT": "/x"},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        encoding="utf-8",
+    )
+    results = re.findall(r"(?m)^check-run: (\d+ (?:passed|failed with exit status \d+|did not finish))", done.stdout)
+    return done.returncode, results, done.stdout
+
+
+def test_every_run_starts_from_the_same_state(tmp_path: Path) -> None:
+    """Undo what a run leaves in the build tree, such as files and caches."""
+    code, results, output = _repeat(tmp_path, "test ! -e ~/left; mkdir -p ~/left; touch ~/left/a; chmod a-w ~/left")
+    assert (code, results) == (0, ["1 passed", "2 passed", "3 passed"]), output
+
+
+@pytest.mark.parametrize("bad_run", [1, 2])
+def test_one_failed_run_fails_the_build(tmp_path: Path, bad_run: int) -> None:
+    """Finish the other runs, because each one can show another flaky test."""
+    code, results, output = _repeat(tmp_path, f"echo >>count; test $(wc -l <count) != {bad_run}")
+    expected = [f"{run} failed with exit status 1" if run == bad_run else f"{run} passed" for run in (1, 2, 3)]
+    assert (code, results) == (1, expected), output
+
+
+@pytest.mark.parametrize("status", [7, 124])
+def test_a_test_that_always_fails_runs_only_twice(tmp_path: Path, status: int) -> None:
+    """Do not spend an hour on a failure that is not random. A test can return 124 itself."""
+    code, results, output = _repeat(tmp_path, f"exit {status}", runs=9)
+    assert (code, results) == (status, [f"{run} failed with exit status {status}" for run in (1, 2)]), output
+
+
+def test_a_run_that_hangs_shows_where(tmp_path: Path) -> None:
+    """Print the stacks of all processes, also of children that wait for each other."""
+    hang = "import os, time\ndef parent(): os.wait()\ndef child(): time.sleep(99)\n"
+    hang += "print(end='tests/a.py ..', flush=True)\nparent() if os.fork() else child()\n"
+    (tmp_path / "hang.py").write_text(hang, encoding="utf-8")
+    code, results, output = _repeat(tmp_path, f"{sys.executable} -X faulthandler hang.py", hang=2)
+    assert (code, results) == (124, ["1 did not finish", "2 did not finish"]), output
+    assert "in parent" in output, output
+    assert "in child" in output, output
+
+
+def test_children_with_a_clean_environment_belong_to_the_tests(tmp_path: Path) -> None:
+    """Notice that they work while their parent only waits, and stop those that are left over."""
+    busy = "env -i bash -c 'end=$((SECONDS + 4)); while ((SECONDS < end)); do :; done'"
+    code, results, output = _repeat(tmp_path, f"env -i sleep 99 &\necho $! >>pids\n{busy}", runs=2, hang=2)
+    assert (code, results) == (0, ["1 passed", "2 passed"]), output
+    left = [pid for pid in (tmp_path / "pids").read_text(encoding="utf-8").split() if Path(f"/proc/{pid}").exists()]
+    assert not left, left
+
+
+@pytest.mark.parametrize(("bad_copy", "status"), [(1, 0), (2, 1)])
+def test_packages_never_come_from_a_damaged_build_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad_copy: int, status: int
+) -> None:
+    """Do not repeat the tests without a complete copy, and fail if it cannot be restored."""
+    stub = tmp_path / "bin/cp"
+    stub.parent.mkdir()
+    count = f"echo >>{tmp_path}/copies; test $(wc -l <{tmp_path}/copies) != {bad_copy}"
+    incomplete = 'for target; do :; done; mkdir -p "$target"; exit 1'
+    stub.write_text(f'#!/bin/sh\n{count} && exec /usr/bin/cp "$@"\n{incomplete}\n', encoding="utf-8")
+    stub.chmod(0o755)
+    monkeypatch.setenv("PATH", str(stub.parent), prepend=os.pathsep)
+    code, results, output = _repeat(tmp_path, "test -e ~/built")
+    assert (code, results) == (status, ["1 passed"]), output
+    assert status or (tmp_path / "home/built").exists(), output
+
+
+RUNS = "".join(f"check-run: {run} passed in 5 s\n" for run in (1, 2, 3))
+
+
+def _final_builds(aarch64: str, status: int) -> None:
+    """Write the artifacts of a run whose final build on aarch64 ended like this."""
+    pull = {"type": "create_pull_request", "title": "T", "body": "B"}
+    logs = {f"probe-{arch}/build/build.log": "" for arch in judge.ARCHITECTURES}
+    finals = {"verify-x86_64/status": "0\n", "verify-x86_64/build/build.log": RUNS}
+    finals |= {"verify-aarch64/status": f"{status}\n", "verify-aarch64/build/build.log": aarch64}
+    _write({"agent/agent_output.json": json.dumps({"items": [pull]}), **logs, **finals})
+
+
+def _judge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: str | None) -> str:
+    """Judge the proposal at HEAD and return the outputs. Without an answer, asking the model is an error."""
+
+    def ask(_review: Path, _model: str) -> str:
+        assert answer is not None, "the model was asked"
+        return answer
+
+    monkeypatch.setattr(judge, "ask", ask)
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output"))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary"))
+    arguments = ["--component", "foo", "--model", "m", "--round", "1"]
+    monkeypatch.setattr(sys, "argv", ["judge.py", str(tmp_path), *arguments])
+    judge.main()
+    return (tmp_path / "output").read_text(encoding="utf-8")
+
+
+def test_failed_final_tests_start_another_round(base: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Turn the failed run into findings without asking the model."""
+    _errors(base, GOOD)
+    _final_builds("check-run: 1 passed in 5 s\ncheck-run: 2 did not finish in 9 s. Its processes:\n", status=1)
+    assert "verdict=changes\n" in _judge(tmp_path, monkeypatch, None), "another round"
+    assert "\n- aarch64: run 2 did not finish in 9 s\n" in Path("review/findings.md").read_text(encoding="utf-8")
+    assert json.loads(Path("review/round.json").read_text(encoding="utf-8"))["failed"] == "aarch64"
+
+
+def test_other_failed_builds_are_errors(base: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An outage is not a reason to change the package."""
+    _errors(base, GOOD)
+    _final_builds("No space left on device\n", status=1)
+    with pytest.raises(RuntimeError, match="aarch64 failed, but not in its tests"):
+        _judge(tmp_path, monkeypatch, None)
+
+
+@pytest.mark.parametrize(
+    ("reason", "runs"),
+    [
+        ("another one could take too long", "1 on aarch64 (another one could take too long)"),
+        ("[click](https://example.com)", "1 on aarch64"),
+    ],
+)
+def test_pull_request_says_how_often_the_tests_passed(
+    base: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reason: str, runs: str
+) -> None:
+    """Publish only known reasons, because the tests control the rest of the log."""
+    _errors(base, GOOD)
+    _final_builds(f"check-run: 1 passed in 5 s\ncheck-run: stopped after 1 of 3 runs: {reason}\n", status=0)
+    outputs = _judge(tmp_path, monkeypatch, "Fine.\nVERDICT: APPROVE\n")
+    assert outputs == f"verdict=approve\nruns=3 on x86_64 and {runs}\n", outputs
