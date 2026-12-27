@@ -1,0 +1,11 @@
+# TermTest.test_mode_tty mocks curses.tigetstr() but not curses.setupterm(),
+# which fails when TERM is unset.
+[metadata]
+category = "azl-temp-workaround"
+upstream-status = "inapplicable"
+
+[[overlays]]
+description = "Set TERM for the tests: Koji's builders do not set it, and test_mode_tty needs curses.setupterm() to find a terminal type"
+type = "spec-prepend-lines"
+section = "%check"
+lines = ["export TERM=vt100"]

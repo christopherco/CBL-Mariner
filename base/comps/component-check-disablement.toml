@@ -6,7 +6,6 @@ components = [
     "bats",
     "breezy",
     "containerd",
-    "dnf",
     "elfutils",
     "fontconfig",
     "gdal",
