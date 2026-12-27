@@ -1,0 +1,11 @@
+# The programs in the test lists of test/meson.build, which include these two,
+# link the internal static library, so they also work in the shared build that
+# is packaged.
+[metadata]
+category = "azl-temp-workaround"
+upstream-status = "upstreamable"
+
+[[overlays]]
+description = "Build and run test-issue110 and test-d1f48f11, which upstream only registers with default_library=static"
+type = "patch-add"
+source = "patches/fontconfig-run-static-only-tests.patch"

@@ -8,7 +8,6 @@ components = [
     "containerd",
     "dnf",
     "elfutils",
-    "fontconfig",
     "gdal",
     "git",
     "gnutls",
