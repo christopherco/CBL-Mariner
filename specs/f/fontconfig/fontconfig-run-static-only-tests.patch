@@ -1,0 +1,45 @@
+From 53874e4bf81871cc80eb919b15529a2584ec685d Mon Sep 17 00:00:00 2001
+From: Azure Linux Automation
+ <41898282+github-actions[bot]@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 09:36:04 +0000
+Subject: [PATCH] test: run issue110 and d1f48f11 with a shared library too
+
+Both tests call FcConfigRealFilename(), which the shared library does
+not export, so meson.build only built them with default_library=static.
+The loop over the "tests" and "tests_not_parallel" lists links every
+program in them with libfontconfig_internal, though, which is a static
+library for every value of default_library. The condition is not needed
+and left both tests out of the shared build that is packaged.
+
+test-conf is not in these lists. It is built separately and links the
+shared library, and this patch does not change it.
+
+Downstream-only: written for Azure Linux, not submitted upstream.
+---
+ test/meson.build | 10 ++++------
+ 1 file changed, 4 insertions(+), 6 deletions(-)
+
+diff --git a/test/meson.build b/test/meson.build
+index eb5df0f..63a2d4b 100644
+--- a/test/meson.build
++++ b/test/meson.build
+@@ -37,12 +37,10 @@ if host_machine.system() != 'windows'
+     ['test-mt-fccfg.c', {'include_directories': include_directories('../src'), 'dependencies': dependency('threads')}],
+   ]
+ 
+-  if get_option('default_library') == 'static'
+-    tests += [
+-      ['test-issue110.c'],
+-      ['test-d1f48f11.c'],
+-    ]
+-  endif
++  tests += [
++    ['test-issue110.c'],
++    ['test-d1f48f11.c'],
++  ]
+ endif
+ 
+ link_with_libs = [libfontconfig_internal]
+-- 
+2.56.1
+

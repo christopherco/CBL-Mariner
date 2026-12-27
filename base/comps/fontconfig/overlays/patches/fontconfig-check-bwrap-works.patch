@@ -1,0 +1,63 @@
+From 442ba6b8bee09e8cb048e838bdeaf0cc60275d60 Mon Sep 17 00:00:00 2001
+From: Akira TAGOH <akira@tagoh.org>
+Date: Mon, 9 Feb 2026 14:18:07 +0900
+Subject: [PATCH] test: add more conditional for bwrap sandbox test cases
+
+Fixes https://gitlab.freedesktop.org/fontconfig/fontconfig/-/issues/320
+
+Backport notes:
+The sandbox cases ran whenever bwrap was installed. bwrap can be
+installed and still be unable to create a namespace, for example in a
+mock chroot without unprivileged user namespaces. Run them only if bwrap
+can start a trivial command.
+
+Upstream guards five tests in test/test_sandbox.py. That file does not
+exist in 2.17.0, so its changes are left out. The bwrap cases of 2.17.0
+are in one block of test/run-test.sh, and the check is made where that
+block is enabled, with the same bwrap arguments. The upstream tests
+correspond to the cases in run-test.sh as follows:
+
+- test_bz106618: "Basic functionality with the bind-mounted cache dir"
+- test_different_content: "Different directory content between host and
+  sandbox"
+- test_md5_consistency: "Check consistency of MD5 in cache name"
+- test_gen_testcache and test_gen_testcache_no_check: no equivalent.
+  They need the test-gen-testcache program, which 2.17.0 does not have.
+
+The block has a fourth case, "Fallback to uuid", which has no equivalent
+among the five upstream tests. It also runs bwrap, so it needs the same
+check.
+
+All four cases keep running wherever bwrap works. The error output of
+bwrap is not captured, so that the test log shows why they were skipped.
+
+Upstream-reference: https://gitlab.freedesktop.org/fontconfig/fontconfig/-/commit/442ba6b8bee09e8cb048e838bdeaf0cc60275d60
+---
+ test/run-test.sh | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/test/run-test.sh b/test/run-test.sh
+index 583af10..c3b28cc 100644
+--- a/test/run-test.sh
++++ b/test/run-test.sh
+@@ -44,7 +44,7 @@ EXPECTED=${EXPECTED-"out.expected"}
+ FCLIST="$LOG_COMPILER $BUILDTESTDIR/../fc-list/fc-list$EXEEXT"
+ FCCACHE="$LOG_COMPILER $BUILDTESTDIR/../fc-cache/fc-cache$EXEEXT"
+ 
+-if [ -x "$(command -v bwrap)" ]; then
++if [ -x "$(command -v bwrap)" ] && "$(command -v bwrap)" --dev-bind / / true; then
+     BWRAP="$(command -v bwrap)"
+ fi
+ 
+@@ -419,7 +419,7 @@ fi
+ rm -rf "$TESTTMPDIR" "$BUILDTESTDIR"/out1 "$BUILDTESTDIR"/out2 "$BUILDTESTDIR"/bind-fonts.conf
+ 
+ else
+-    echo "No bubblewrap installed. skipping..."
++    echo "No bwrap installed or not executable. skipping..."
+ fi # if [ x"$BWRAP" != "x" -a "x$EXEEXT" = "x" ]
+ 
+ if [ "x$EXEEXT" = "x" ]; then
+-- 
+2.56.1
+
