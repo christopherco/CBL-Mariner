@@ -1,0 +1,9 @@
+[metadata]
+category = "upstream-backport"
+upstream-status = "upstreamable"
+commits = [{ url = "https://github.com/breezy-team/breezy/commit/7bfa5f5bc1242af2a87f93bd554f40ef02b19908" }]
+
+[[overlays]]
+description = "Fix a regression of the dulwich 0.25 port: opening a repository with an annotated tag over dumb HTTP failed"
+type = "patch-add"
+source = "0002-git-do-not-take-peeled-info-refs-lines-for-refs.patch"

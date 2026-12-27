@@ -1,0 +1,8 @@
+[metadata]
+category = "azl-temp-workaround"
+upstream-status = "upstreamable"
+
+[[overlays]]
+description = "The git tests import helpers from dulwich.tests, which python3-dulwich does not ship, so none of them load; carry the helpers in breezy's tests"
+type = "patch-add"
+source = "0004-git-carry-the-dulwich-test-helpers.patch"

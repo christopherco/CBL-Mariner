@@ -1,0 +1,8 @@
+[metadata]
+category = "azl-temp-workaround"
+upstream-status = "upstreamable"
+
+[[overlays]]
+description = "Nine tests rely on how well classic zlib compresses their data and fail with zlib-ng, which Azure Linux uses; check the behaviour instead"
+type = "patch-add"
+source = "0003-tests-do-not-depend-on-the-output-size-of-classic-zl.patch"

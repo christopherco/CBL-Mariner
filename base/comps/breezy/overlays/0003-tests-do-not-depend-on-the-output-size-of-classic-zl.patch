@@ -1,0 +1,270 @@
+From e07245df4a6b9d5f767f756831ce52c452dc3276 Mon Sep 17 00:00:00 2001
+From: Azure Linux Automation
+ <41898282+github-actions[bot]@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 04:18:19 +0000
+Subject: [PATCH] tests: do not depend on the output size of classic zlib
+
+Nine tests rely on how well classic zlib compresses their data. Some
+expect an exact size or an exact number of lines or keys in a page. The
+others accept a range, which is still too narrow for other
+implementations of the zlib API. These make different, equally valid
+streams. With zlib-ng the tests fail, although breezy handles its output
+correctly.
+
+Check the behaviour instead of the sizes:
+
+- test_chunk_writer: the chunk holds exactly the lines that were accepted,
+  has the requested size and hands back the line that did not fit. To
+  check the reserved space, compare writers on the same lines and with the
+  same zlib: one with a reserve accepts as many lines as one for a chunk
+  that is smaller by the reserve, and fewer than one without a reserve.
+  Generate more lines, because zlib-ng fits all of the 48 lines into a
+  chunk.
+- test_btree_index: take the number of keys in the first leaf from that
+  leaf, and check that the root points to the first key of the second leaf,
+  that both leaves together hold all keys, and that the last page is not
+  padded.
+- test_groupcompress: only require that the content got smaller. The rest
+  of the tests does not use the size.
+- test_estimate_compressed_size: require that the estimator filled up. The
+  existing check that the real compressed size is close to the target
+  stays. Generate more data for the smaller target, so that a better
+  compression cannot use it up.
+
+Downstream-only: written for Azure Linux, not submitted upstream.
+---
+ breezy/bzr/tests/test_btree_index.py          | 37 ++++++++++------
+ breezy/bzr/tests/test_groupcompress.py        |  4 +-
+ breezy/tests/test_chunk_writer.py             | 42 ++++++++++++++-----
+ breezy/tests/test_estimate_compressed_size.py | 19 ++++-----
+ 4 files changed, 65 insertions(+), 37 deletions(-)
+
+diff --git a/breezy/bzr/tests/test_btree_index.py b/breezy/bzr/tests/test_btree_index.py
+index 966d492..b4d776e 100644
+--- a/breezy/bzr/tests/test_btree_index.py
++++ b/breezy/bzr/tests/test_btree_index.py
+@@ -207,7 +207,8 @@ class TestBTreeBuilder(BTreeTestCase):
+         temp_file = builder.finish()
+         content = temp_file.read()
+         del temp_file
+-        self.assertEqualApproxCompressed(9283, len(content))
++        # A root page, a full leaf and a partial leaf
++        self.assertTrue(8192 < len(content) < 12288, len(content))
+         self.assertEqual(
+             b"B+Tree Graph Index 2\nnode_ref_lists=0\nkey_elements=1\nlen=400\n"
+             b"row_lengths=1,2\n",
+@@ -217,18 +218,23 @@ class TestBTreeBuilder(BTreeTestCase):
+         leaf1 = content[4096:8192]
+         leaf2 = content[8192:]
+         root_bytes = zlib.decompress(root)
+-        expected_root = (b"type=internal\noffset=0\n") + (b"307" * 40) + b"\n"
+-        self.assertEqual(expected_root, root_bytes)
+         # We already know serialisation works for leaves, check key selection:
+         leaf1_bytes = zlib.decompress(leaf1)
+         sorted_node_keys = sorted(node[0] for node in nodes)
+         node = btree_index._LeafNode(leaf1_bytes, 1, 0)
+-        self.assertEqual(231, len(node))
+-        self.assertEqual(sorted_node_keys[:231], node.all_keys())
++        # How many keys fit in the first leaf depends on the zlib
++        # implementation. The root has to point to the first key of the second.
++        split = len(node)
++        self.assertTrue(200 < split < 400, split)
++        self.assertEqual(sorted_node_keys[:split], node.all_keys())
++        expected_root = (
++            b"type=internal\noffset=0\n" + sorted_node_keys[split][0] + b"\n"
++        )
++        self.assertEqual(expected_root, root_bytes)
+         leaf2_bytes = zlib.decompress(leaf2)
+         node = btree_index._LeafNode(leaf2_bytes, 1, 0)
+-        self.assertEqual(400 - 231, len(node))
+-        self.assertEqual(sorted_node_keys[231:], node.all_keys())
++        self.assertEqual(400 - split, len(node))
++        self.assertEqual(sorted_node_keys[split:], node.all_keys())
+ 
+     def test_last_page_rounded_1_layer(self):
+         builder = btree_index.BTreeBuilder(key_elements=1, reference_lists=0)
+@@ -262,19 +268,24 @@ class TestBTreeBuilder(BTreeTestCase):
+         temp_file = builder.finish()
+         content = temp_file.read()
+         del temp_file
+-        self.assertEqualApproxCompressed(9283, len(content))
++        # A root page, a full leaf and a partial leaf
++        self.assertTrue(8192 < len(content) < 12288, len(content))
+         self.assertEqual(
+             b"B+Tree Graph Index 2\nnode_ref_lists=0\nkey_elements=1\nlen=400\n"
+             b"row_lengths=1,2\n",
+             content[:77],
+         )
+-        # Check the last page is well formed
+-        leaf2 = content[8192:]
+-        leaf2_bytes = zlib.decompress(leaf2)
++        leaf1_bytes = zlib.decompress(content[4096:8192])
++        split = len(btree_index._LeafNode(leaf1_bytes, 1, 0))
++        # Check the last page is well formed and has no padding
++        decompressor = zlib.decompressobj()
++        leaf2_bytes = decompressor.decompress(content[8192:])
++        self.assertTrue(decompressor.eof)
++        self.assertEqual(b"", decompressor.unused_data)
+         node = btree_index._LeafNode(leaf2_bytes, 1, 0)
+-        self.assertEqual(400 - 231, len(node))
++        self.assertEqual(400 - split, len(node))
+         sorted_node_keys = sorted(node[0] for node in nodes)
+-        self.assertEqual(sorted_node_keys[231:], node.all_keys())
++        self.assertEqual(sorted_node_keys[split:], node.all_keys())
+ 
+     def test_three_level_tree_details(self):
+         # The left most pointer in the second internal node in a row should
+diff --git a/breezy/bzr/tests/test_groupcompress.py b/breezy/bzr/tests/test_groupcompress.py
+index 8caffd9..4df7b1b 100644
+--- a/breezy/bzr/tests/test_groupcompress.py
++++ b/breezy/bzr/tests/test_groupcompress.py
+@@ -430,7 +430,7 @@ class TestGroupCompressBlock(tests.TestCase):
+         content = b"".join(content_chunks)
+         self.assertEqual(158634, len(content))
+         z_content = zlib.compress(content)
+-        self.assertEqual(57182, len(z_content))
++        self.assertLess(len(z_content), len(content))
+         block = groupcompress.GroupCompressBlock()
+         block._z_content_chunks = (z_content,)
+         block._z_content_length = len(z_content)
+@@ -475,7 +475,7 @@ class TestGroupCompressBlock(tests.TestCase):
+         content = b"".join(content_chunks)
+         self.assertEqual(158634, len(content))
+         z_content = zlib.compress(content)
+-        self.assertEqual(57182, len(z_content))
++        self.assertLess(len(z_content), len(content))
+         block = groupcompress.GroupCompressBlock()
+         block._z_content_chunks = (z_content,)
+         block._z_content_length = len(z_content)
+diff --git a/breezy/tests/test_chunk_writer.py b/breezy/tests/test_chunk_writer.py
+index 403d239..eb6c804 100644
+--- a/breezy/tests/test_chunk_writer.py
++++ b/breezy/tests/test_chunk_writer.py
+@@ -71,34 +71,52 @@ class TestWriter(TestCaseWithTransport):
+         node_bytes = self.check_chunk(bytes_list, 4096)
+         self.assertEqual(b"foo bar baz quux\n", node_bytes)
+         self.assertEqual(None, unused)
++        # Everything after the compressed stream is padding.
++        decompressor = zlib.decompressobj()
++        decompressor.decompress(b"".join(bytes_list))
++        self.assertEqual(b"\x00" * padding, decompressor.unused_data)
+         # More than just the header..
+-        self.assertEqual(4073, padding)
++        self.assertLess(padding, 4088)
+ 
+     @staticmethod
+     def _make_lines():
+         lines = []
+-        for group in range(48):
++        for group in range(96):
+             offset = group * 50
+             numbers = list(range(offset, offset + 50))
+             # Create a line with this group
+             lines.append(b"".join(b"%d" % n for n in numbers) + b"\n")
+         return lines
+ 
++    @staticmethod
++    def _count_accepted(lines, chunk_size, reserved=0):
++        """Return how many of the lines a new writer accepts."""
++        writer = chunk_writer.ChunkWriter(chunk_size, reserved)
++        for idx, line in enumerate(lines):
++            if writer.write(line):
++                return idx
++        raise AssertionError("We were able to write all lines")
++
+     def test_too_much_data_does_not_exceed_size(self):
+         # Generate enough data to exceed 4K
+         lines = self._make_lines()
+         writer = chunk_writer.ChunkWriter(4096)
+         for idx, line in enumerate(lines):
+             if writer.write(line):
+-                self.assertEqual(46, idx)
+                 break
++        else:
++            self.fail("We were able to write all lines")
++        # How many lines fit depends on the zlib implementation, but without a
++        # reserve it has to be more than with one.
++        self.assertGreater(idx, self._count_accepted(lines, 4096, 256))
+         bytes_list, unused, _ = writer.finish()
+         node_bytes = self.check_chunk(bytes_list, 4096)
+-        # the first 46 lines should have been added
+-        expected_bytes = b"".join(lines[:46])
++        # All lines before the one that failed should have been added
++        expected_bytes = b"".join(lines[:idx])
++        self.assertGreater(len(expected_bytes), 4096)
+         self.assertEqualDiff(expected_bytes, node_bytes)
+         # And the line that failed should have been saved for us
+-        self.assertEqual(lines[46], unused)
++        self.assertEqual(lines[idx], unused)
+ 
+     def test_too_much_data_preserves_reserve_space(self):
+         # Generate enough data to exceed 4K
+@@ -106,15 +124,19 @@ class TestWriter(TestCaseWithTransport):
+         writer = chunk_writer.ChunkWriter(4096, 256)
+         for idx, line in enumerate(lines):
+             if writer.write(line):
+-                self.assertEqual(44, idx)
+                 break
+         else:
+             self.fail("We were able to write all lines")
++        # The reserve has to leave the same room as a chunk that is smaller by
++        # its size, and less room than a chunk without a reserve.
++        self.assertEqual(self._count_accepted(lines, 4096 - 256), idx)
++        self.assertLess(idx, self._count_accepted(lines, 4096))
+         self.assertFalse(writer.write(b"A" * 256, reserved=True))
+         bytes_list, unused, _ = writer.finish()
+         node_bytes = self.check_chunk(bytes_list, 4096)
+-        # the first 44 lines should have been added
+-        expected_bytes = b"".join(lines[:44]) + b"A" * 256
++        # All lines before the one that failed should have been added
++        expected_bytes = b"".join(lines[:idx]) + b"A" * 256
++        self.assertGreater(len(expected_bytes), 4096)
+         self.assertEqualDiff(expected_bytes, node_bytes)
+         # And the line that failed should have been saved for us
+-        self.assertEqual(lines[44], unused)
++        self.assertEqual(lines[idx], unused)
+diff --git a/breezy/tests/test_estimate_compressed_size.py b/breezy/tests/test_estimate_compressed_size.py
+index 0f7c475..a79e200 100644
+--- a/breezy/tests/test_estimate_compressed_size.py
++++ b/breezy/tests/test_estimate_compressed_size.py
+@@ -41,18 +41,15 @@ class TestZLibEstimator(tests.TestCase):
+ 
+     def test_adding_content(self):
+         ze = estimate_compressed_size.ZLibEstimator(32000)
+-        raw_data = self.get_slightly_random_content(60000)
++        raw_data = self.get_slightly_random_content(100000)
+         block_size = 1000
+         for start in range(0, len(raw_data), block_size):
+             ze.add_content(raw_data[start : start + block_size])
+             if ze.full():
+                 break
+-        # Practise showed that 'start' was 56000. However, zlib is a bit
+-        # platform dependent, so give it +/- 5%.
+-        self.assertTrue(
+-            54000 <= start <= 58000,
+-            "Unexpected amount of raw data added: %d bytes" % (start,),
+-        )
++        # How much raw data fits depends on the zlib implementation, so only
++        # check that the estimator filled up.
++        self.assertTrue(ze.full())
+         # The real compression should be 'close' to 32000, real measurement was
+         # 32401
+         raw_comp = zlib.compress(raw_data[:start])
+@@ -69,11 +66,9 @@ class TestZLibEstimator(tests.TestCase):
+             ze.add_content(raw_data[start : start + block_size])
+             if ze.full():
+                 break
+-        # Practise showed that 'start' was 112000
+-        self.assertTrue(
+-            110000 <= start <= 114000,
+-            "Unexpected amount of raw data added: %d bytes" % (start,),
+-        )
++        # How much raw data fits depends on the zlib implementation, so only
++        # check that the estimator filled up.
++        self.assertTrue(ze.full())
+         # The real compression should be 'close' to 32000, real measurement was
+         # 32401
+         raw_comp = zlib.compress(raw_data[:start])
+-- 
+2.56.1
+

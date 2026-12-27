@@ -1,0 +1,59 @@
+From 3d5d4c57404442f84bf6297b5ed016dc74eea728 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Jelmer=20Vernoo=C4=B3?= <jelmer@jelmer.uk>
+Date: Wed, 12 Nov 2025 14:42:53 +0000
+Subject: [PATCH] Attempt to fix SFTP test server hang during shutdown
+
+The FakeChannel class in TestingSFTPWithoutSSHConnectionHandler had an
+empty close() method, which prevented the underlying socket from being
+properly closed when the SFTP server shut down. This caused a race
+condition where the server thread's blocking recv() call would not be
+interrupted, leading to indefinite hangs during test teardown.
+
+Debian #1106107
+
+Backport notes: applied without changes. The SFTP tests run only where
+paramiko is installed.
+
+Upstream-reference: https://github.com/breezy-team/breezy/commit/19d8db1466cd6b39e4e8dadab8afca3468f7c03e
+---
+ breezy/tests/stub_sftp.py | 14 ++++++++++++--
+ 1 file changed, 12 insertions(+), 2 deletions(-)
+
+diff --git a/breezy/tests/stub_sftp.py b/breezy/tests/stub_sftp.py
+index 8f0638d..a5d3f87 100644
+--- a/breezy/tests/stub_sftp.py
++++ b/breezy/tests/stub_sftp.py
+@@ -398,6 +398,9 @@ class TestingSFTPWithoutSSHConnectionHandler(TestingSFTPConnectionHandler):
+         # to confusing errors like "'NoneType' object has no attribute 'error'".
+ 
+         class FakeChannel:
++            def __init__(self, sock):
++                self._socket = sock
++
+             def get_transport(self):
+                 return self
+ 
+@@ -411,11 +414,18 @@ class TestingSFTPWithoutSSHConnectionHandler(TestingSFTPConnectionHandler):
+                 return False
+ 
+             def close(self):
+-                pass
++                # Close the underlying socket to ensure that any blocking recv()
++                # calls will be interrupted and return, preventing hangs during
++                # server shutdown.
++                try:
++                    self._socket.close()
++                except OSError:
++                    pass
+ 
+         tcs = self.server.test_case_server
++        fake_channel = FakeChannel(self.request)
+         sftp_server = paramiko.SFTPServer(
+-            FakeChannel(),
++            fake_channel,
+             "sftp",
+             StubServer(tcs),
+             StubSFTPServer,
+-- 
+2.56.1
+

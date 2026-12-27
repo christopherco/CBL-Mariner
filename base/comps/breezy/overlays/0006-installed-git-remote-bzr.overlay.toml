@@ -1,0 +1,8 @@
+[metadata]
+category = "azl-temp-workaround"
+upstream-status = "upstreamable"
+
+[[overlays]]
+description = "The test of git-remote-bzr looks for the script only in the source tree and skips itself for an installed breezy; make it use the installed command"
+type = "patch-add"
+source = "0006-git-test-the-installed-git-remote-bzr.patch"

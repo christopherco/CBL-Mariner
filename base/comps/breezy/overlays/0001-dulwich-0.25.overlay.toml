@@ -1,0 +1,9 @@
+[metadata]
+category = "upstream-backport"
+upstream-status = "upstreamed"
+commits = [{ url = "https://github.com/breezy-team/breezy/commit/5efb0708fc51c9e855c81378f65706262c009974" }]
+
+[[overlays]]
+description = "Port breezy to the dulwich 0.25 API; without it every brz command that loads the git plugin fails with an ImportError"
+type = "patch-add"
+source = "0001-bump-dulwich-to-0.25.patch"
