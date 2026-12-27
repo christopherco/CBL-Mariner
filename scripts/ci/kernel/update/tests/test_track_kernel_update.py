@@ -10,11 +10,14 @@ import runpy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.error import HTTPError
 from urllib.parse import parse_qsl, urlsplit
 
 import pytest
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 UPDATE_DIR = Path(__file__).resolve().parents[1]
 WORKFLOW = UPDATE_DIR.parents[3] / ".github" / "workflows" / "kernel-update-pilot"
@@ -47,14 +50,14 @@ class FakeGitHub(GitHub):
         self.errors: list[dict[str, str]] = []
         self.paths: list[str] = []
 
-    def check(self, *, daily: bool = True) -> tuple[str, str, str]:
+    def check(self, *, daily: bool = True, ignore_open_prs: bool = False) -> tuple[str, str, str]:
         """Run the first job: return its action, version and reason."""
-        return self.tracker.check(daily=daily)
+        return self.tracker.check(daily=daily, ignore_open_prs=ignore_open_prs)
 
     def report(self, ends: dict[str, str], **facts: object) -> None:
         """Run the notice job after a daily run in which every job passed, except for `ends`."""
         results = {job: "skipped" if "kconfig" in job else "success" for job in JOBS} | ends
-        run = Run(NEW, "https://run", "repos/run", STOPPED, True, results, {}, "", "a" * 40, "")  # noqa: FBT003 - a field
+        run = Run(NEW, "https://run", "repos/run", STOPPED, True, False, results, {}, "", "a" * 40, "")  # noqa: FBT003 - fields
         self.tracker.report(run._replace(**facts), may_be_stuck=True)
 
     def refuse_sync(self, **facts: object) -> None:
@@ -74,7 +77,8 @@ class FakeGitHub(GitHub):
         steps = [{"name": "Do the work", "conclusion": conclusion}]
         url = f"https://github.com/{FORK}/job/{number}"
         self.jobs.append({"id": number, "name": name, "conclusion": conclusion, "html_url": url, "steps": steps})
-        lines = ["##[group]Run the script", "script text", "##[endgroup]", *output]
+        lines = ["##[group]Run a boot test", "##[endgroup]", "may fail", "##[error]Process completed with exit code 1."]
+        lines += ["##[group]Run the script", "script text", "##[endgroup]", *output]
         lines += ["##[error]Process completed with exit code 1.", "##[group]Run a later step", "##[endgroup]", "later"]
         self.logs[number] = "\ufeff" + "".join(f"2026-12-27T06:02:42.1234567Z {line}\n" for line in lines)
 
@@ -141,6 +145,30 @@ def github() -> FakeGitHub:
     return FakeGitHub()
 
 
+@pytest.fixture
+def start(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, github: FakeGitHub) -> Callable[..., str]:
+    """Start the script the way the workflow does, by default after a planner refusal. Return what later jobs get."""
+    names = {"GITHUB_REPOSITORY": FORK, "GITHUB_EVENT_NAME": "workflow_dispatch"}
+    numbers = dict.fromkeys(("GITHUB_RUN_ATTEMPT", "GITHUB_RUN_ID"), "1")
+    urls = dict.fromkeys(("GITHUB_API_URL", "GITHUB_SERVER_URL", "GH_TOKEN"), "https://github.com")
+    files = {name: str(tmp_path / name) for name in ("GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY")}
+    source = WORKFLOW.with_suffix(".md").read_text()
+    passed_on = dict.fromkeys(re.findall(r"(?m)^          ([A-Z_0-9]+): \$\{\{ (?:needs|inputs)\.", source), "")
+    results = {job: "skipped" if "kconfig" in job else "success" for job in JOBS} | {"plan_kconfig_aarch64": "failure"}
+    ended = {"ACTION": "build", "VERSION": NEW, "RESULTS": json.dumps(results)}
+    defaults = {**names, **numbers, **urls, **files, **passed_on, **ended}
+    monkeypatch.setitem(script["main"].__globals__, "GitHub", lambda *_: github)
+
+    def run(command: str, **inputs: str) -> str:
+        for name, value in {**defaults, **inputs}.items():
+            monkeypatch.setenv(name, value)
+        monkeypatch.setattr("sys.argv", ["track-kernel-update.py", command])
+        (tmp_path / "GITHUB_OUTPUT").touch()
+        script["main"]()
+        return (tmp_path / "GITHUB_OUTPUT").read_text()
+
+    return run
+
 def test_newest_version_of_the_allowed_series_is_due(github: FakeGitHub) -> None:
     """Compare numbers, not text, and leave a new series to a maintainer."""
     github.tags.append("7.1.1.1")
@@ -164,6 +192,45 @@ def test_only_a_pull_request_for_the_same_version_blocks(github: FakeGitHub, rep
     # Two checks read two files of upstream itself, and none for a single pull request.
     assert sum("/contents/" in path for path in github.paths) == 2 * 2
 
+
+def test_only_a_person_can_ignore_open_pull_requests(github: FakeGitHub) -> None:
+    """The option builds a version that somebody works on, but never one that upstream already has."""
+    github.add_pull(UPSTREAM, NEW)
+    assert github.check(daily=False, ignore_open_prs=True)[:2] == ("build", NEW)
+    assert github.check(daily=True, ignore_open_prs=True)[0] == "none"
+    github.upstream_pin = NEW
+    assert github.check(daily=False, ignore_open_prs=True)[0] == "none"
+
+
+def test_run_that_ignores_open_pull_requests_can_get_stuck(github: FakeGitHub, start: Callable[..., str]) -> None:
+    """Report it like any other run. The next daily run sees the pull request and closes the notice."""
+    github.add_pull(UPSTREAM, NEW)
+    start("notice")
+    assert not github.issues
+    start("notice", IGNORE_OPEN_PRS="true")
+    assert [issue["state"] for issue in github.issues] == ["open"]
+    assert "the daily run closes this issue instead of trying again" in github.issues[0]["body"]
+    assert github.check()[0] == "close"
+    github.report({"activation": "skipped"})
+    assert [issue["state"] for issue in github.issues] == ["closed"]
+
+
+@pytest.mark.parametrize(
+    ("inputs", "action"),
+    [
+        ({}, "none"),
+        ({"IGNORE_OPEN_PRS": "true"}, "build"),
+        ({"IGNORE_OPEN_PRS": "true", "GITHUB_EVENT_NAME": "schedule"}, "none"),
+        ({"TEST_BOOT": "true"}, "test-boot"),
+        ({"TEST_BOOT": "true", "TEST_NOTICE": "true"}, "test-notice"),
+    ],
+)
+def test_inputs_decide_what_a_run_does(
+    github: FakeGitHub, start: Callable[..., str], inputs: dict[str, str], action: str
+) -> None:
+    """Read them the way the workflow passes them, while a pull request for the version is open."""
+    github.add_pull(UPSTREAM, NEW)
+    assert start("check", **inputs).startswith(f"action={action}\n")
 
 def test_refused_list_of_pull_requests_fails_the_check(github: FakeGitHub) -> None:
     """GitHub reports a refused query with status 200, which must not look like nobody working on the version."""
@@ -209,14 +276,14 @@ def test_refused_sync_notifies_once_per_needed_sync(github: FakeGitHub) -> None:
 def test_later_failure_waits_for_a_person(github: FakeGitHub) -> None:
     """Show the evidence and what was fine, and do not repeat hours of builds without being asked."""
     github.add_job("Kconfig plan (aarch64)", "Kconfig permutation planning refused: reason", "CONFIG_NEW_OPTION=y")
-    builds = {"probe_kernel_x86_64": "passed", "probe_kernel_aarch64": "failed"}
+    builds = {"probe_kernel_x86_64": "booted", "probe_kernel_aarch64": "failed"}
     refused = {"plan_kconfig_aarch64": "failure", "finalize_candidate": "skipped", "agent": "skipped"}
     github.report(refused, first_builds=builds)
     (issue,) = github.issues
     assert "**What stopped:** the aarch64 Kconfig plan failed.\n" in issue["body"]
     assert "```text\nKconfig permutation planning refused: reason\nCONFIG_NEW_OPTION=y\n```" in issue["body"]
-    assert "kernel-headers build, x86_64 kernel build" in issue["body"]
-    assert "aarch64 kernel build" not in issue["body"]
+    assert "fine:** fork sync, update preparation, kernel-headers build, x86_64 kernel build," in issue["body"]
+    assert "boot" not in issue["body"]
     assert github.check()[0] == "none"
     assert github.check(daily=False)[0] == "build"
 
@@ -224,6 +291,23 @@ def test_later_failure_waits_for_a_person(github: FakeGitHub) -> None:
     assert github.check()[0] == "build"
     github.report(refused, first_builds=builds)
     assert (len(github.issues), issue["state"], len(issue["comments"])) == (1, "open", 1)
+
+
+@pytest.mark.parametrize(
+    ("booted", "text"),
+    [
+        ("true", "kernel-headers build, x86_64 kernel build, final check"),
+        ("false", "kernel-headers build, final check"),
+        ("false", "**Not shown to boot:** x86_64 kernel build. The run says why."),
+    ],
+)
+def test_only_a_kernel_that_booted_is_fine(
+    github: FakeGitHub, start: Callable[..., str], booted: str, text: str
+) -> None:
+    """Without a pull request, the notice is the only message that can say so."""
+    start("notice", FIRST_BUILD_X86_64="passed", FIRST_BOOT_X86_64=booted, FIRST_BUILD_AARCH64="failed")
+    assert text in github.issues[0]["body"]
+    assert ("Not shown to boot" in github.issues[0]["body"]) == (booted == "false")
 
 
 def test_try_after_a_closed_pull_request_decides_again(github: FakeGitHub) -> None:
@@ -322,7 +406,8 @@ def test_every_job_of_the_workflow_can_be_reported() -> None:
     """A job that is added or renamed later must not end a run without a notice."""
     lock = WORKFLOW.with_suffix(".lock.yml").read_text()
     names = dict(re.findall(r"(?m)^  (\w+):\n    name: (.+)$", lock[lock.index("\njobs:\n") :]))
-    reported = set(names) - {"check_update", "stuck_notice", "conclusion"}
+    # The first job decides, these report, and test_boot never runs together with a build.
+    reported = set(names) - {"check_update", "stuck_notice", "conclusion", "test_boot"}
     assert reported == set(JOBS)
     source = WORKFLOW.with_suffix(".md").read_text()
     assert set(re.findall(r'"(\w+)": "\$\{\{ needs\.\1\.result \}\}"', source)) == reported

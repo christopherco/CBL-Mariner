@@ -23,7 +23,7 @@ for arch in x86_64 aarch64; do
 done
 
 # Each architecture plans alone, and only when its initial build failed. Combine
-# whatever was planned here; the probe results below decide who needed a plan.
+# whatever was planned here; the selection checks it against the initial builds.
 plans=()
 for arch in x86_64 aarch64; do
   if [[ -e "$plan_root-$arch" ]]; then
@@ -35,85 +35,14 @@ python3 "$update_dir/repair-kernel-config.py" select \
   --results-root "$scratch" \
   --attempt "$GITHUB_RUN_ATTEMPT" \
   --output "$selection"
-
-python3 - "$selection" "$scratch" "$selected_configs" "$GITHUB_RUN_ATTEMPT" <<'PY'
+python3 - "$selection" > "$selected_configs" <<'PY'
 import json
 import sys
 from pathlib import Path
 
-selection_path, scratch_path, selected_path, attempt = sys.argv[1:]
-selection = json.loads(Path(selection_path).read_text())
-scratch = Path(scratch_path)
-selections = {entry["arch"]: entry for entry in selection["architectures"]}
-selected = []
-for arch in ("x86_64", "aarch64"):
-    probe = scratch / f"kernel-probe-{attempt}-kernel-{arch}"
-    status_file = probe / "status"
-    notes_file = probe / "notes.md"
-    if not status_file.is_file() or not notes_file.is_file() or not notes_file.read_text().strip():
-        raise SystemExit(f"Missing initial kernel RPM evidence for {arch}")
-    status = status_file.read_text().strip()
-    if status == "passed":
-        if arch in selections:
-            raise SystemExit(f"Initial kernel build passed but {arch} has repair permutations")
-        continue
-    if status != "failed":
-        raise SystemExit(f"Invalid initial kernel RPM result for {arch}: {status}")
-    build_log = probe / "build.log"
-    if not build_log.is_file() or not build_log.read_bytes():
-        raise SystemExit(f"Missing initial kernel failure log for {arch}")
-    if arch not in selections:
-        raise SystemExit(f"Failed initial kernel build for {arch} has no Kconfig permutation plan")
-    choice = selections[arch]
-    selected.append(f"{arch}\t{choice['selected_config_path']}\t{choice['selected_id']}")
-Path(selected_path).write_text("\n".join(selected) + ("\n" if selected else ""))
-PY
-
-python3 - "$selection" "$scratch" "$scratch/kernel-status" "$GITHUB_RUN_ATTEMPT" <<'PY'
-import json
-import sys
-from pathlib import Path
-
-selection_path, scratch_path, status_path, attempt = sys.argv[1:]
-selection = json.loads(Path(selection_path).read_text())
-scratch = Path(scratch_path)
-status = Path(status_path)
-lines = []
-if selection["blocked"]:
-    lines.append("**Blocked: at least one architecture failed every Kconfig permutation. Do not merge.**")
-if selection["multiple_passed"]:
-    lines.append(
-        "**Needs maintainer review:** multiple Kconfig permutations passed; "
-        "the deterministic generated-value configuration was selected."
-    )
-lines.append("- kernel-headers RPM verified on x86_64 and arm64 (aarch64).")
-for arch in ("x86_64", "aarch64"):
-    probe_status = (scratch / f"kernel-probe-{attempt}-kernel-{arch}" / "status").read_text().strip()
-    if probe_status == "passed":
-        lines.append(f"- kernel RPM verified on {arch} without Kconfig repair.")
-        continue
-    (choice,) = [entry for entry in selection["architectures"] if entry["arch"] == arch]
-    selected_id = choice["selected_id"]
-    for result in choice["results"]:
-        marker = "SELECTED" if result["selected"] else "not selected"
-        changes = " | ".join(
-            f"{item['before'] or '<absent>'} -> {item['after'] or '<removed>'}"
-            for item in result["changes"]
-        )
-        causal = " | ".join(result["causal_urls"])
-        lines.append(
-            f"- {arch} / `{result['id']}`: **{result['status']}** ({marker}); "
-            f"`{changes}`; {causal}."
-        )
-    if choice["blocked"]:
-        lines.append(f"- {arch}: no permutation passed; preserving attempted `{selected_id}` for review.")
-    elif choice["multiple_passed"]:
-        lines.append(f"- {arch}: multiple permutations passed; selected deterministic `{selected_id}`.")
-    else:
-        lines.append(f"- {arch}: exactly one permutation passed; selected `{selected_id}`.")
-lines.append("- Boot tests were not run.")
-with status.open("a") as stream:
-    stream.write("\n".join(lines) + "\n")
+for entry in json.loads(Path(sys.argv[1]).read_text())["architectures"]:
+    if entry["planned"]:
+        print(entry["arch"], entry["selected_config_path"], entry["selected_id"], sep="\t")
 PY
 
 git apply --index "$scratch/kernel.patch"
@@ -151,29 +80,4 @@ fi
 git diff --check "$BASELINE_SHA" HEAD
 git diff --binary "$BASELINE_SHA" HEAD > "$scratch/kernel.patch"
 
-if (( ${#proposed[@]} > 0 )); then
-  {
-    printf '\n**Kconfig changes**\n\n'
-    python3 - "$selection" <<'PY'
-import json
-import sys
-from pathlib import Path
-
-selection = json.loads(Path(sys.argv[1]).read_text())
-for arch_result in selection["architectures"]:
-    print(f"### {arch_result['arch']}\n")
-    for result in arch_result["results"]:
-        print(
-            f"- `{result['id']}`: **{result['status']}**"
-            f"{' (selected)' if result['selected'] else ''}; {result['label']}."
-        )
-        for change in result["changes"]:
-            print(
-                f"  - `{change['before'] or '<absent>'}`"
-                f" -> `{change['after'] or '<removed>'}`"
-            )
-            print(f"  - {change['causal_url']}")
-        print(f"  - {result['description']}")
-PY
-  } >> "$scratch/kernel-status"
-fi
+python3 "$update_dir/kernel-status.py" update "$selection" >> "$scratch/kernel-status"

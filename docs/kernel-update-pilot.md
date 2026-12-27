@@ -26,6 +26,11 @@ without merging, or whose [notice](#when-it-gets-stuck) waits for a person. A ru
 started by hand builds it again. If that run gets stuck, the daily run follows
 its notice and no longer looks at the pull request that was closed before.
 
+To build the newest version although an open pull request already has it, add
+`-f ignore_open_prs=true` to the command above. The daily run never does this. If
+a run with this option gets stuck, the next daily run closes its notice again,
+unless the other pull request was closed meanwhile.
+
 The schedule is 06:23 UTC, which is 22:23 PST or 23:23 PDT. GitHub usually starts
 this fork's scheduled runs four to seven hours late. It runs schedules only from
 the default branch, so the pilot branch has to stay the fork's default branch.
@@ -60,17 +65,53 @@ introduced that direct default; duplicate or unknown lines fail planning.
 
 The finalizer waits for both architectures, combines their plans, and requires a
 complete result for every planned permutation. It selects one passing
-generated-value configuration when possible; if every permutation for an
-architecture fails, it preserves a concrete deterministic candidate in a
-**Blocked** draft. If planning is refused or a job breaks on one architecture,
-the other still finishes and uploads its results, but no draft is published.
+generated-value configuration when possible. If every kernel of an architecture
+failed to build or to [boot](#boot-tests), it preserves a concrete deterministic
+candidate in a **Blocked** draft. If planning is refused or a job breaks on one
+architecture, the other still finishes and uploads its results, but no draft is
+published.
 
 The workflow opens a draft in `christopherco/CBL-Mariner` against its
-synchronized `4.0`; it never publishes RPMs or boot-tests them.
+synchronized `4.0`; it never publishes RPMs.
 
 Review the source pin and checksum, the two header outcomes, the two initial
 kernel outcomes, every permutation's exact Kconfig changes and causal commits,
-and the selected result for each architecture.
+every boot result, and the selected result for each architecture.
+
+## Boot tests
+
+Each job that builds a kernel then boots that kernel in QEMU, on the same runner.
+It installs the built RPMs into a small Azure Linux 4.0 root filesystem, makes an
+initramfs, and starts the kernel through UEFI. QEMU uses KVM where the runner has
+it, and emulates the CPU otherwise.
+
+The kernel booted if systemd reached its default target, `uname -r` matches the
+built package, a module from the built packages loads, and the machine powers off
+cleanly. A driver that a Kconfig repair turned into a module has to load too, but
+it does not have to find hardware. The result says so if no module was found for
+such a driver.
+
+| Outcome | Meaning | Effect |
+| --- | --- | --- |
+| Booted | All of the above. | The build counts as passed. |
+| Failed to boot | A panic, a hang, emergency mode or a failed check, although a released Azure Linux kernel boots in the same virtual machine. | The build does not count as passed. It never leads to a Kconfig plan. |
+| Not tested | The test itself did not run, or a released kernel does not boot in it either. | The selection stays the same, but the draft gets a **Needs maintainer review** flag. |
+
+A boot that takes longer than 10 minutes with KVM, or 20 minutes with an emulated
+CPU, counts as a hang. The console log is kept for seven days as `boot-console.log`
+in the artifact of the build, `kernel-probe-*` or `kernel-permutation-result-*`, or
+in `kernel-boot-test-*` if only the boot test ran.
+
+These tests use QEMU only. They do not cover Azure hardware, Hyper-V or secure
+boot.
+
+To check the boot test itself on both runner types, start a run that boots the
+published Azure Linux 4.0 kernel. It builds nothing and opens no pull request:
+
+```bash
+gh workflow run kernel-update-pilot.lock.yml -R christopherco/CBL-Mariner \
+  --ref christopherco/4.0/kernel-update-pilot -f test_boot=true
+```
 
 ## When it gets stuck
 

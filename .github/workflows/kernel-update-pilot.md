@@ -9,6 +9,14 @@ on:
     - cron: '23 6 * * *'
   workflow_dispatch:
     inputs:
+      ignore_open_prs:
+        description: Build the newest version even if an open pull request already has it.
+        type: boolean
+        default: false
+      test_boot:
+        description: Only boot the published Azure Linux 4.0 kernel on both runner types. Nothing is built.
+        type: boolean
+        default: false
       test_notice:
         description: Only send a test notice. Nothing is checked or built.
         type: boolean
@@ -19,8 +27,8 @@ on:
   status-comment: false
 if: needs.check_update.outputs.action == 'build'
 concurrency:
-  # A test notice builds nothing, so it does not wait for a running build.
-  group: azl4-kernel-update-pilot${{ inputs.test_notice && '-test-notice' || '' }}
+  # The tests build nothing, so they do not wait for a running build.
+  group: azl4-kernel-update-pilot${{ (inputs.test_boot || inputs.test_notice) && '-test' || '' }}
   cancel-in-progress: false
   # Keep every waiting run, so that the daily run never replaces one that a person started.
   queue: max
@@ -73,8 +81,45 @@ jobs:
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
+          IGNORE_OPEN_PRS: ${{ inputs.ignore_open_prs }}
+          TEST_BOOT: ${{ inputs.test_boot }}
           TEST_NOTICE: ${{ inputs.test_notice }}
         run: python3 scripts/ci/kernel/update/track-kernel-update.py check
+  # Checks the boot test itself, for a run started with `test_boot`.
+  test_boot:
+    needs: [check_update]
+    if: needs.check_update.outputs.action == 'test-boot'
+    name: boot test (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - *checkout_tooling
+      - name: Boot the published Azure Linux 4.0 kernel
+        run: |
+          set -euo pipefail
+          mkdir rpms boot-result
+          docker run --rm --volume "$PWD/rpms:/rpms" mcr.microsoft.com/azurelinux/core:4 \
+            dnf --assumeyes download --destdir /rpms kernel-core kernel-modules-core kernel-modules \
+            kernel-modules-extra kernel-modules-internal
+          bash scripts/ci/kernel/update/boot-built-kernel.sh rpms boot-result
+      - name: Keep the console log
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kernel-boot-test-${{ github.run_attempt }}-${{ matrix.arch }}
+          path: boot-result/
+          if-no-files-found: error
+          retention-days: 7
   sync_fork_base:
     needs: [activation]
     runs-on: ubuntu-24.04
@@ -333,11 +378,13 @@ jobs:
     if: needs.prepare_candidate.outputs.candidate_tree != ''
     name: kernel initial probe (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 300
+    # As long as GitHub allows, so that even the slowest build has time left for its boot test.
+    timeout-minutes: 360
     permissions:
       contents: read
     outputs:
       outcome: ${{ steps.probe.outputs.outcome }}
+      booted: ${{ steps.boot.outcome == 'success' }}
     strategy:
       matrix:
         include: ${{ fromJSON(needs.prepare_candidate.outputs.kernel_matrix_x86_64 || '[]') }}
@@ -347,6 +394,17 @@ jobs:
           repository: microsoft/azurelinux
           ref: ${{ needs.sync_fork_base.outputs.baseline_sha }}
           fetch-depth: 0
+          persist-credentials: false
+      - name: Checkout kernel update tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: christopherco/CBL-Mariner
+          ref: ${{ github.sha }}
+          path: base/build/work/kernel-update-tools
+          sparse-checkout: |
+            scripts/ci/kernel/update
+          sparse-checkout-cone-mode: true
+          fetch-depth: 1
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -392,7 +450,7 @@ jobs:
               exit 1
             fi
             echo passed > "$result/status"
-            echo "Initial $EXPECTED_ARCH kernel candidate RPM passed; no permutation is needed." > "$result/notes.md"
+            echo "Initial $EXPECTED_ARCH kernel candidate was built; no permutation is needed." > "$result/notes.md"
           else
             rc=$?
             shopt -s nullglob
@@ -411,6 +469,19 @@ jobs:
           fi
           git diff --exit-code HEAD
           printf 'outcome=%s\nshare=true\n' "$(cat -- "$result/status")" >> "$GITHUB_OUTPUT"
+      # The build is finished and keeps its result, whatever happens here. In
+      # particular, a failed boot is never a reason to plan Kconfig repairs.
+      - name: Boot the kernel that was built
+        id: boot
+        if: steps.probe.outputs.outcome == 'passed'
+        continue-on-error: true
+        timeout-minutes: 50
+        env:
+          RESULT: base/build/work/scratch/kernel-probe-${{ github.run_attempt }}-kernel-${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          tools=base/build/work/kernel-update-tools/scripts/ci/kernel/update
+          bash "$tools/boot-built-kernel.sh" base/out/rpms "$RESULT"
       - name: Share the initial kernel probe evidence
         if: ${{ !cancelled() && steps.probe.outputs.share == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -533,7 +604,7 @@ jobs:
       Kconfig ${{ matrix.arch }} / ${{ matrix.permutation_id }} /
       ${{ matrix.change_summary }} / ${{ matrix.causal_summary }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 300
+    timeout-minutes: 360
     permissions:
       contents: read
     strategy:
@@ -646,9 +717,20 @@ jobs:
             outcome=failed
           fi
           git diff --exit-code HEAD
-          printf 'Result: %s\n' "$outcome" | tee -a "$result/notes.md"
-          printf '\n- Result: **%s**\n' "$outcome" >> "$GITHUB_STEP_SUMMARY"
-          echo 'share=true' >> "$GITHUB_OUTPUT"
+          printf 'Build: %s\n' "$outcome" | tee -a "$result/notes.md"
+          printf '\n- Build: **%s**\n' "$outcome" >> "$GITHUB_STEP_SUMMARY"
+          printf 'outcome=%s\nshare=true\n' "$outcome" >> "$GITHUB_OUTPUT"
+      - name: Boot the kernel that was built
+        if: steps.rpm.outputs.outcome == 'passed'
+        continue-on-error: true
+        timeout-minutes: 50
+        env:
+          ARTIFACT: base/build/work/scratch/kernel-permutation-artifact-${{ github.run_attempt }}-${{ matrix.permutation_id }}
+          RESULT_NAME: kernel-permutation-result-${{ github.run_attempt }}-${{ matrix.permutation_id }}
+        run: |
+          set -euo pipefail
+          tools=base/build/work/kernel-update-tools/scripts/ci/kernel/update
+          bash "$tools/boot-built-kernel.sh" base/out/rpms "$ARTIFACT/$RESULT_NAME"
       - name: Share the labeled permutation outcome
         if: ${{ !cancelled() && steps.rpm.outputs.share == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -803,16 +885,19 @@ jobs:
       ACTION: ${{ needs.check_update.outputs.action }}
     steps:
       - <<: *checkout_tooling
-        if: env.ACTION != 'none'
+        if: contains(fromJSON('["build", "close", "test-notice"]'), env.ACTION)
       - name: Open, update or close the notice
-        if: env.ACTION != 'none'
+        if: contains(fromJSON('["build", "close", "test-notice"]'), env.ACTION)
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.check_update.outputs.version }}
+          IGNORE_OPEN_PRS: ${{ inputs.ignore_open_prs }}
           FORK_SHA: ${{ needs.sync_fork_base.outputs.fork_sha }}
           SYNC_REFUSAL: ${{ needs.sync_fork_base.outputs.refusal }}
           FIRST_BUILD_X86_64: ${{ needs.probe_kernel_x86_64.outputs.outcome }}
           FIRST_BUILD_AARCH64: ${{ needs.probe_kernel_aarch64.outputs.outcome }}
+          FIRST_BOOT_X86_64: ${{ needs.probe_kernel_x86_64.outputs.booted }}
+          FIRST_BOOT_AARCH64: ${{ needs.probe_kernel_aarch64.outputs.booted }}
           PULL_REQUEST: ${{ needs.safe_outputs.outputs.created_pr_url }}
           RESULTS: >-
             {
@@ -915,14 +1000,13 @@ skill. Follow the packaging pattern in microsoft/azurelinux#20253 and newer
 
 The workflow runs daily or by hand on `christopherco/4.0/kernel-update-pilot`
 in `christopherco/CBL-Mariner`. That branch selects the workflow definition only.
-A read-only first job chose the version: the newest eligible tag, which upstream
-`4.0` does not have and no open PR pins. The sync job then resolves
-`microsoft/azurelinux:4.0` once, and creates or fast-forwards the fork's `4.0`
-branch to that exact commit. All candidate
-preparation and validation uses the captured upstream SHA; PR publication uses
-the synchronized fork `4.0` base. The workflow's own commit is used only to supply
-a read-only `scripts/ci/kernel/update` helper checkout; those helpers stay outside
-the candidate tree. Do not substitute the workflow's ref, its `GITHUB_SHA` event
+A read-only first job chose the version: the newest eligible tag that upstream
+`4.0` does not have. The sync job then resolves `microsoft/azurelinux:4.0` once,
+and creates or fast-forwards the fork's `4.0` branch to that exact commit. All
+candidate preparation and validation uses the captured upstream SHA; PR publication
+uses the synchronized fork `4.0` base. The workflow's own commit is used only to
+supply a read-only `scripts/ci/kernel/update` helper checkout; those helpers stay
+outside the candidate tree. Do not substitute the workflow's ref, its `GITHUB_SHA` event
 value, or an existing PR branch for the baseline.
 
 The workflow builds `kernel-headers` and an initial `kernel` candidate on native
@@ -948,8 +1032,12 @@ exact generated assignment lines. Each line is retained as a fixed addition in
 every permutation only after verifying that its symbol is absent from the old
 endpoint and its direct target default introduced the same value. Duplicate,
 conflicting, malformed, or unrecognized lines require maintainer review.
-The only exception to requiring a selected kernel build to pass is when every
-permutation for an architecture fails; then retain one deterministic concrete
+Each build job then boots the kernel it built: in QEMU, through UEFI, from a small
+Azure Linux 4.0 root filesystem. A kernel that fails to boot does not count as
+passed, but it never leads to a Kconfig plan. A boot that could not be tested does
+not change the selection; it adds a **Needs maintainer review** flag.
+The only exception to requiring a selected kernel to pass is when every kernel of an
+architecture failed to build or to boot; then retain one deterministic concrete
 candidate and publish a **Blocked** draft.
 RPMs and SRPMs stay in each build runner's `base/out/` and are not uploaded.
 Kernel headers are never repaired. Verify upstream renames and disabled-symbol
@@ -966,7 +1054,9 @@ branch `automation/4.0/kernel-update-<version>` and use `<version>` as the title
 (the safe output adds the prefix). Do not open a second PR for the same version:
 if an open PR against fork `4.0` already pins `<version>` in
 `base/comps/kernel/kernel.comp.toml`, `noop` and name it. PRs for other versions
-do not matter, whatever their titles say.
+do not matter, whatever their titles say. A person can start a run that ignores
+open PRs; this run does so: "${{ inputs.ignore_open_prs }}". Only if that says
+"true", open the draft even if another PR pins the same version.
 
 ## Prepare and validate the bump
 
@@ -980,8 +1070,8 @@ do not matter, whatever their titles say.
 3. Before applying the patch, verify the synchronized fork `HEAD` matches its
    recorded starting SHA.
    Apply it with `git apply --index`, confirm `git diff --cached --check`, and
-   commit it once with a Conventional Commit and body. Report the RPM build
-   status from `kernel-status`. Boot smoke tests are not performed.
+   commit it once with a Conventional Commit and body. Report the RPM build and
+   boot results from `kernel-status`.
 4. Review the final diff and check it for secrets. Request exactly one configured
    safe output: `create_pull_request` to open a draft, or `noop` with a
    concrete reason. Include the captured `microsoft/azurelinux:4.0` baseline SHA,
@@ -990,8 +1080,10 @@ do not matter, whatever their titles say.
    actually run. Report the
    outcome separately for each architecture from `kernel-status`; never claim
    a failed permutation passed. If the status says **Blocked**, put that notice at
-   the top of the draft. Keep every **Needs maintainer review** flag. Note that
-   boot tests were not run. If `kernel-status` contains **Kconfig changes**,
+   the top of the draft. Keep every **Needs maintainer review** flag. Copy each
+   boot result as it is written there, and the sentence about the limits of the
+   boot tests; never describe a boot that was not tested as a pass. If
+   `kernel-status` contains **Kconfig changes**,
    copy its bullets and full commit URLs into the PR description, one per
    symbol and architecture, preserving each architecture's rebuild result.
    Do not add a general upstream review section

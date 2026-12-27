@@ -1,0 +1,8 @@
+[Unit]
+Description=Check the booted kernel and power off
+
+[Service]
+ExecStart=/bin/bash /usr/libexec/kernel-boot-test
+
+[Install]
+WantedBy=multi-user.target

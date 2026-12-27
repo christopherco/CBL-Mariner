@@ -73,8 +73,8 @@ PLAN_BY_HAND = (
     "and start a new run. The full build log is in the run's `kernel-probe` artifact for 7 days."
 )
 PATCH_IS_READY = (
-    "The kernel is built and the finished patch is in the run's `final-kernel-candidate` artifact for 7 days. "
-    "Start a new run, or open the pull request by hand from that patch."
+    "The finished patch and the text for its pull request, `kernel-status`, are in the run's `final-kernel-candidate` "
+    "artifact for 7 days. Start a new run, or open the pull request by hand from both."
 )
 
 
@@ -131,7 +131,7 @@ class Policy(NamedTuple):
 
 
 class Decision(NamedTuple):
-    """What this run does: build, close, test or none, with a one-line reason."""
+    """What this run does: build, close, test-boot, test-notice or none, with a one-line reason."""
 
     action: str
     version: str
@@ -158,8 +158,9 @@ class Run(NamedTuple):
     api_path: str
     ended: str
     daily: bool
+    ignore_open_prs: bool
     results: Mapping[str, str]
-    first_builds: Mapping[str, str]
+    first_builds: Mapping[str, str]  # Failed, passed if the kernel was only built, or booted.
     sync_refusal: str
     fork_sha: str
     pull_request: str
@@ -290,17 +291,19 @@ class Tracker:
                 found.append(Notice(issue["number"], issue["html_url"], issue["state"] == "open", *match.groups()))
         return found
 
-    def settled(self, version: str) -> str:
+    def settled(self, version: str, *, ignore_open_prs: bool = False) -> str:
         """Say why this version needs no further work, or return nothing."""
         files = [CONFIG.format(component) for component in ("kernel", "kernel-headers")]
         pins = [self.pin(self.github.file(UPSTREAM, file, f"refs/heads/{BASE}")) for file in files]
         if all(pin and version_key(pin) >= version_key(version) for pin in pins):
             return f"{UPSTREAM} `{BASE}` already has kernel {pins[0]}."
+        if ignore_open_prs:
+            return ""
         pulls = [link for repo in (self.repo, UPSTREAM) for link in self.pull_requests(repo, version)]
         return f"Kernel {version} already has an open pull request: {', '.join(pulls)}." if pulls else ""
 
-    def check(self, *, daily: bool) -> Decision:
-        """Decide whether the newest eligible version still has to be built."""
+    def check(self, *, daily: bool, ignore_open_prs: bool = False) -> Decision:
+        """Decide whether the newest eligible version still has to be built. Only a person may ignore open PRs."""
         prefix = f"refs/tags/{self.policy.tag_prefix}/"
         refs = self.github.many(f"repos/{KERNEL}/git/matching-refs/tags/{self.policy.tag_prefix}/")
         tags = {name: ref["object"] for ref in refs if VERSION.fullmatch(name := ref["ref"].removeprefix(prefix))}
@@ -312,7 +315,8 @@ class Tracker:
         note = "" if newest == version else f" Kernel {newest} starts a new series, which needs a maintainer."
 
         notices = self.notices("all")
-        if reason := self.settled(version):
+        ignore_open_prs = ignore_open_prs and not daily
+        if reason := self.settled(version, ignore_open_prs=ignore_open_prs):
             leftover = any(n.is_open and version_key(n.version) <= version_key(version) for n in notices)
             return Decision("close" if leftover else "none", version, f"Nothing to build. {reason}{note}")
         if daily:
@@ -327,14 +331,16 @@ class Tracker:
             if current and current.is_open and current.retry == "manual":
                 reason = f"[Issue #{current.number}]({current.url}) for kernel {version} is waiting for a person."
                 return Decision("none", version, f"Nothing to build. {reason}{note}")
-        reason = f"{UPSTREAM} `{BASE}` does not have it, and no open pull request does."
+        others = "Open pull requests are ignored, as requested" if ignore_open_prs else "No open pull request has it"
+        reason = f"{UPSTREAM} `{BASE}` does not have it. {others}."
         return Decision("build", version, f"Building kernel {version}. {reason}{note}")
 
     def report(self, run: Run, *, may_be_stuck: bool) -> str:
         """Close, open or refresh notices after a run, and say what was done."""
         notices = self.notices("all")
         opened = f"The draft pull request for kernel {run.version} is open: {run.pull_request}"
-        if reason := opened if run.pull_request else self.settled(run.version):
+        settled = opened if run.pull_request else self.settled(run.version, ignore_open_prs=run.ignore_open_prs)
+        if reason := settled:
             finished = [n for n in notices if n.is_open and version_key(n.version) <= version_key(run.version)]
             for notice in finished:
                 self.close(notice, reason, "completed")
@@ -408,14 +414,14 @@ class Tracker:
         verbs = {"failure": "failed", "cancelled": "was cancelled", "skipped": "did not start"}
         parts = [f"the {JOBS[job].name} {verbs[run.results[job]]}" for job in stopped]
         summary = f"{' and '.join(parts) or 'the agent finished without opening a pull request'}."
+        done = [key for key in JOBS if run.results[key] == "success" and key not in {"pre_activation", "activation"}]
         fine = [
-            # These jobs also succeed when they report that a repair did not build.
-            f"{job.name}s (each result is in the run)" if key.startswith("build_kconfig") else job.name
-            for key, job in JOBS.items()
-            if key not in {"pre_activation", "activation"}
-            and run.results[key] == "success"
-            and run.first_builds.get(key, "passed") == "passed"
+            # These jobs also succeed when they report that a repair did not build or did not boot.
+            f"{JOBS[key].name}s (each result is in the run)" if key.startswith("build_kconfig") else JOBS[key].name
+            for key in done
+            if run.first_builds.get(key, "booted") == "booted"
         ]
+        unproven = " and ".join(JOBS[key].name for key in done if run.first_builds.get(key) == "passed")
         next_step = JOBS[stopped[0]].next_step if stopped else PATCH_IS_READY
         after = (
             "The daily run tries again by itself, and only posts here when something changes."
@@ -430,9 +436,10 @@ class Tracker:
                 f"**What stopped:** {summary}",
                 *evidence,
                 f"**What was fine:** {', '.join(fine) or 'nothing had run yet'}.",
+                *([f"**Not shown to boot:** {unproven}. The run says why."] if unproven else []),
                 f"**Next step:** {next_step}",
                 after,
-                last_try(run),
+                footer(run),
             ]
         )
         title = f"Kernel update {run.version} is stuck"
@@ -478,7 +485,7 @@ class Tracker:
                 f"{why} Nothing was built yet.",
                 *evidence,
                 "</details>",
-                last_try(run),
+                footer(run),
             ]
         )
         # If the fork moved since the last notice, a new refusal needs a new sync, so it is not the same cause.
@@ -524,9 +531,12 @@ def job_key(display_name: str) -> str:
 
 
 def failed_step(log: str) -> list[str]:
-    """Return the output of the step that failed first, without the script and environment that precede it."""
+    """Return the output of the step that failed last, without the script and environment that precede it.
+
+    An earlier step may have failed without ending the job, like a boot test.
+    """
     lines = [LOG_TIME.sub("", line) for line in log.splitlines()]
-    end = next((index for index, line in enumerate(lines) if line.startswith("##[error]")), len(lines))
+    end = max((index for index, line in enumerate(lines) if line.startswith("##[error]")), default=len(lines))
     start = max((index + 1 for index in range(end) if lines[index].startswith("##[endgroup]")), default=0)
     return lines[start:end]
 
@@ -539,9 +549,16 @@ def inert(lines: Sequence[str]) -> str:
     return f"{fence}text\n{text}\n{fence}"
 
 
-def last_try(run: Run) -> str:
+def footer(run: Run) -> str:
     """Show that the text is current, because daily retries refresh it without notifying anyone."""
-    return f"Last try: [{run.ended.replace('T', ' ').rstrip('Z')} UTC]({run.url})"
+    lines = [f"Last try: [{run.ended.replace('T', ' ').rstrip('Z')} UTC]({run.url})"]
+    if run.ignore_open_prs:
+        lines.insert(
+            0,
+            "This run ignored open pull requests, which the daily run never does. If one of them has this version, "
+            "the daily run closes this issue instead of trying again.",
+        )
+    return "\n\n".join(lines)
 
 
 def marked(run: Run, cause: str, retry: str, body: str) -> str:
@@ -559,14 +576,19 @@ def read_policy(path: Path) -> Policy:
 def read_run(env: Mapping[str, str], *, daily: bool) -> Run:
     """Collect the facts that the workflow passes to the notice job."""
     attempt = f"actions/runs/{env['GITHUB_RUN_ID']}/attempts/{env['GITHUB_RUN_ATTEMPT']}"
+    first_builds = {}
+    for arch in ("x86_64", "aarch64"):
+        booted = env[f"FIRST_BOOT_{arch.upper()}"] == "true"
+        first_builds[f"probe_kernel_{arch}"] = "booted" if booted else env[f"FIRST_BUILD_{arch.upper()}"]
     return Run(
         version=env["VERSION"],
         url=f"{env['GITHUB_SERVER_URL']}/{env['GITHUB_REPOSITORY']}/{attempt}",
         api_path=f"repos/{env['GITHUB_REPOSITORY']}/{attempt}",
         ended=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         daily=daily,
+        ignore_open_prs=env["IGNORE_OPEN_PRS"] == "true",
         results=json.loads(env["RESULTS"]),
-        first_builds={f"probe_kernel_{arch}": env[f"FIRST_BUILD_{arch.upper()}"] for arch in ("x86_64", "aarch64")},
+        first_builds=first_builds,
         sync_refusal=env["SYNC_REFUSAL"],
         fork_sha=env["FORK_SHA"],
         pull_request=env["PULL_REQUEST"],
@@ -587,15 +609,17 @@ def main() -> None:
 
     if command == "check":
         if env.get("TEST_NOTICE") == "true":
-            decision = Decision("test", "", "Only a test notice is sent. Nothing is checked or built.")
+            decision = Decision("test-notice", "", "Only a test notice is sent. Nothing is checked or built.")
+        elif env.get("TEST_BOOT") == "true":
+            decision = Decision("test-boot", "", "Only the boot test runs, on the published kernel. Nothing is built.")
         else:
-            decision = tracker.check(daily=daily)
+            decision = tracker.check(daily=daily, ignore_open_prs=env.get("IGNORE_OPEN_PRS") == "true")
         with Path(env["GITHUB_OUTPUT"]).open("a") as stream:
             stream.write(f"action={decision.action}\nversion={decision.version}\n")
         message = decision.reason
     else:
         run = read_run(env, daily=daily)
-        if env["ACTION"] == "test":
+        if env["ACTION"] == "test-notice":
             message = tracker.send_test_notice(run.url)
         else:
             message = tracker.report(run, may_be_stuck=env["ACTION"] == "build")

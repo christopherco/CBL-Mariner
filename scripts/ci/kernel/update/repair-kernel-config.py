@@ -930,11 +930,23 @@ def selection_key(permutation: dict[str, object]) -> tuple[int, int, str]:
     )
 
 
+def boot_result(result_dir: Path) -> dict[str, object]:
+    """Read how a built kernel booted. Without a usable record nobody knows, and that is not a pass."""
+    try:
+        boot = json.loads((result_dir / "boot.json").read_text())
+    except (OSError, ValueError):
+        boot = None
+    if not isinstance(boot, dict) or boot.get("outcome") not in {"booted", "failed", "not-tested"}:
+        return {"outcome": "not-tested", "reason": "its build left no boot result"}
+    return boot
+
+
 def select_permutations(
     permutations: Sequence[dict[str, object]],
     statuses: dict[str, str],
+    boots: Mapping[str, dict[str, object]],
 ) -> dict[str, object]:
-    """Choose one concrete config from complete pass/fail permutation outcomes."""
+    """Choose one concrete config from complete outcomes. A kernel that failed to boot does not count as passed."""
     if set(statuses) != {str(row["id"]) for row in permutations}:
         missing = {str(row["id"]) for row in permutations} - set(statuses)
         extra = set(statuses) - {str(row["id"]) for row in permutations}
@@ -944,13 +956,14 @@ def select_permutations(
     invalid = set(statuses.values()) - {"passed", "failed"}
     if invalid:
         raise ValueError(f"Invalid Kconfig permutation statuses: {sorted(invalid)}")
-    passed = [dict(row) for row in permutations if statuses[str(row["id"])] == "passed"]
-    pool = passed or [dict(row) for row in permutations]
-    selected = min(pool, key=selection_key)
+    built = [dict(row) for row in permutations if statuses[str(row["id"])] == "passed"]
+    usable = [row for row in built if boots[str(row["id"])]["outcome"] != "failed"]
+    selected = min(usable or built or permutations, key=selection_key)
     results = [
         {
             **dict(row),
             "status": statuses[str(row["id"])],
+            "boot": boots.get(str(row["id"])),
             "selected": str(row["id"]) == str(selected["id"]),
         }
         for row in permutations
@@ -958,10 +971,7 @@ def select_permutations(
     return {
         "selected_id": selected["id"],
         "selected_config_path": selected["config_path"],
-        "selected": selected,
-        "passed": bool(passed),
-        "blocked": not passed,
-        "multiple_passed": len(passed) > 1,
+        "blocked": not usable,
         "results": results,
     }
 
@@ -1020,24 +1030,43 @@ def permutation_result_status(
     return status
 
 
+def initial_status(probe: Path, arch: str) -> str:
+    """Validate the evidence of one architecture's initial build and return its status."""
+    if not all((probe / name).is_file() and (probe / name).read_text().strip() for name in ("status", "notes.md")):
+        raise ValueError(f"Missing initial kernel RPM evidence for {arch}")
+    status = (probe / "status").read_text().strip()
+    if status not in {"passed", "failed"}:
+        raise ValueError(f"Invalid initial kernel RPM result for {arch}: {status}")
+    build_log = probe / "build.log"
+    if status == "failed" and (not build_log.is_file() or not build_log.read_bytes()):
+        raise ValueError(f"Missing initial kernel failure log for {arch}")
+    return status
+
+
 def select_results(plans: Mapping[str, Path], results_root: Path, attempt: str) -> dict[str, object]:
-    """Combine per-architecture plans, requiring every result, and select each independently."""
-    selections = []
-    for arch, manifest_path in sorted(plans.items()):
-        arch_rows = load_plan_manifest(arch, manifest_path)
-        statuses = {
-            string_field(row["id"], "manifest.permutation.id"): permutation_result_status(
-                row, manifest_path, results_root, attempt
-            )
-            for row in arch_rows
-        }
-        selections.append({"arch": arch, **select_permutations(arch_rows, statuses)})
-    return {
-        "version": 1,
-        "blocked": any(bool(selection["blocked"]) for selection in selections),
-        "multiple_passed": any(bool(selection["multiple_passed"]) for selection in selections),
-        "architectures": selections,
-    }
+    """Judge each architecture alone: by its initial build if that passed, or else by every planned repair."""
+    architectures: list[dict[str, object]] = []
+    for arch in sorted(RUNNERS):
+        probe = results_root / f"kernel-probe-{attempt}-kernel-{arch}"
+        if initial_status(probe, arch) == "passed":
+            if arch in plans:
+                raise ValueError(f"Initial kernel build passed but {arch} has repair permutations")
+            build = {"status": "passed", "boot": boot_result(probe), "selected": True}
+            entry = {"planned": False, "blocked": build["boot"]["outcome"] == "failed", "results": [build]}
+        elif arch not in plans:
+            raise ValueError(f"Failed initial kernel build for {arch} has no Kconfig permutation plan")
+        else:
+            rows = load_plan_manifest(arch, plans[arch])
+            statuses, boots = {}, {}
+            for row in rows:
+                permutation_id = string_field(row["id"], "manifest.permutation.id")
+                statuses[permutation_id] = permutation_result_status(row, plans[arch], results_root, attempt)
+                if statuses[permutation_id] == "passed":
+                    result_dir = results_root / f"kernel-permutation-result-{attempt}-{permutation_id}"
+                    boots[permutation_id] = boot_result(result_dir)
+            entry = {"planned": True, **select_permutations(rows, statuses, boots)}
+        architectures.append({"arch": arch, **entry})
+    return {"architectures": architectures}
 
 
 def plan_command(args: argparse.Namespace) -> None:

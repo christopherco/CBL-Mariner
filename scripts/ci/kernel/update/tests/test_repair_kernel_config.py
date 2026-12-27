@@ -555,38 +555,36 @@ def selection_rows() -> list[dict[str, object]]:
     ]
 
 
-def test_final_selection_prefers_single_pass() -> None:
-    """Use the only passing permutation even when it is policy-preserving."""
-    selected = select_permutations(
-        selection_rows(),
-        {"aarch64-p01-generated": "failed", "aarch64-p02-preserve": "passed"},
-    )
-    assert selected["selected_id"] == "aarch64-p02-preserve"
-    assert selected["passed"]
-    assert not selected["blocked"]
-    assert not selected["multiple_passed"]
+BOOTED: dict[str, object] = {"outcome": "booted", "accelerator": "KVM", "seconds": 20, "modules": ["loaded dummy"]}
+NOT_BOOTED: dict[str, object] = {"outcome": "failed", "reason": "the kernel panicked"}
+NOT_TESTED: dict[str, object] = {"outcome": "not-tested", "reason": "the test did not finish"}
 
 
-def test_final_selection_prefers_generated_when_multiple_pass() -> None:
-    """Select deterministic generated-value policy when several builds pass."""
-    selected = select_permutations(
-        selection_rows(),
-        {"aarch64-p01-generated": "passed", "aarch64-p02-preserve": "passed"},
-    )
-    assert selected["selected_id"] == "aarch64-p01-generated"
-    assert selected["multiple_passed"]
-    assert not selected["blocked"]
-
-
-def test_final_selection_preserves_concrete_blocked_candidate() -> None:
-    """When every attempt fails, retain the least-invasive generated patch."""
-    selected = select_permutations(
-        selection_rows(),
-        {"aarch64-p01-generated": "failed", "aarch64-p02-preserve": "failed"},
-    )
-    assert selected["selected_id"] == "aarch64-p01-generated"
-    assert selected["blocked"]
-    assert not selected["passed"]
+@pytest.mark.parametrize(
+    ("generated", "preserve", "selected", "blocked"),
+    [
+        ("failed", BOOTED, "aarch64-p02-preserve", False),
+        (BOOTED, BOOTED, "aarch64-p01-generated", False),
+        ("failed", "failed", "aarch64-p01-generated", True),
+        (NOT_BOOTED, BOOTED, "aarch64-p02-preserve", False),
+        (NOT_TESTED, BOOTED, "aarch64-p01-generated", False),
+        (NOT_BOOTED, NOT_BOOTED, "aarch64-p01-generated", True),
+        ("failed", NOT_BOOTED, "aarch64-p02-preserve", True),
+    ],
+    ids=["one", "both", "none", "panics", "untested", "all-panic", "builds-only"],
+)
+def test_selection_needs_a_build_that_does_not_fail_to_boot(
+    generated: dict[str, object] | str,
+    preserve: dict[str, object] | str,
+    selected: str,
+    blocked: bool,  # noqa: FBT001 - expectation of one case
+) -> None:
+    """Prefer the least invasive repair that passed, or else keep the best attempt for review."""
+    ends = {"aarch64-p01-generated": generated, "aarch64-p02-preserve": preserve}
+    statuses = {name: "failed" if end == "failed" else "passed" for name, end in ends.items()}
+    boots = {name: end for name, end in ends.items() if isinstance(end, dict)}
+    selection = select_permutations(selection_rows(), statuses, boots)
+    assert (selection["selected_id"], selection["blocked"]) == (selected, blocked)
 
 
 def test_final_selection_rejects_missing_permutation_result() -> None:
@@ -595,11 +593,25 @@ def test_final_selection_rejects_missing_permutation_result() -> None:
         select_permutations(
             selection_rows(),
             {"aarch64-p01-generated": "passed"},
+            {"aarch64-p01-generated": BOOTED},
         )
 
 
+def initial_build(root: Path, arch: str, status: str, boot: dict[str, object] | None = None) -> None:
+    """Write the evidence of one architecture's initial build."""
+    probe = root / f"kernel-probe-1-kernel-{arch}"
+    probe.mkdir()
+    (probe / "status").write_text(f"{status}\n")
+    (probe / "notes.md").write_text(f"Initial build {status}.\n")
+    if status == "failed":
+        (probe / "build.log").write_text("error: Bad exit status\n")
+    if boot:
+        (probe / "boot.json").write_text(json.dumps(boot))
+
+
 def complete_plan(root: Path, arch: str, statuses: list[str]) -> Path:
-    """Write one architecture's plan with a complete result for each status."""
+    """Write one architecture's failed initial build, and its plan with a complete result for each status."""
+    initial_build(root, arch, "failed")
     plan_dir = root / f"kernel-permutation-plan-1-{arch}"
     rows = []
     for number, status in enumerate(statuses, start=1):
@@ -617,6 +629,7 @@ def complete_plan(root: Path, arch: str, statuses: list[str]) -> Path:
             "changes": [],
             "causal_urls": [],
             "label": "EXAMPLE=generated-m",
+            "description": "why",
         }
         rows.append(row)
         result_dir = root / f"kernel-permutation-result-1-{permutation_id}"
@@ -627,6 +640,8 @@ def complete_plan(root: Path, arch: str, statuses: list[str]) -> Path:
         (result_dir / "notes.md").write_text(f"{permutation_id} {status}.\n")
         if status == "failed":
             (result_dir / "build.log").write_text("error: Bad exit status\n")
+        else:
+            (result_dir / "boot.json").write_text(json.dumps(BOOTED))
     manifest = plan_dir / "manifest.json"
     manifest.write_text(
         json.dumps({"version": 1, "cap": 8, "permutation_count": len(rows), "permutations": rows})
@@ -636,11 +651,12 @@ def complete_plan(root: Path, arch: str, statuses: list[str]) -> Path:
 
 def test_result_selection_requires_complete_artifact(tmp_path: Path) -> None:
     """Accept complete evidence and reject a missing result file."""
+    initial_build(tmp_path, "x86_64", "passed", BOOTED)
     plans = {"aarch64": complete_plan(tmp_path, "aarch64", ["passed"])}
 
-    selection = select_results(plans, tmp_path, "1")
-    assert selection["blocked"] is False
-    assert selection["architectures"][0]["selected_id"] == "aarch64-p01-generated"
+    arm64, x86 = select_results(plans, tmp_path, "1")["architectures"]
+    assert (arm64["planned"], arm64["blocked"], arm64["selected_id"]) == (True, False, "aarch64-p01-generated")
+    assert (x86["planned"], x86["blocked"], x86["results"][0]["boot"]) == (False, False, BOOTED)
 
     (tmp_path / "kernel-permutation-result-1-aarch64-p01-generated" / "notes.md").unlink()
     with pytest.raises(ValueError, match="Missing complete result artifact"):
@@ -659,8 +675,11 @@ def test_combined_plans_select_each_architecture_alone(tmp_path: Path) -> None:
         "aarch64": ("aarch64-p02-generated", False),
         "x86_64": ("x86_64-p01-generated", True),
     }
-    assert selection["blocked"] is True
-    assert selection["multiple_passed"] is False
+    status = runpy.run_path(str(Path(__file__).resolve().parents[1] / "kernel-status.py"))
+    text = "\n".join([*status["status_lines"](selection), *status["kconfig_lines"](selection)])
+    assert text.startswith("**Blocked: no kernel both builds and boots on x86_64. Do not merge.**\n")
+    assert "- aarch64: 1 of 2 permutations built and booted; selected `aarch64-p02-generated`." in text
+    assert "- `x86_64-p01-generated`: **failed to build** (selected); EXAMPLE=generated-m." in text
 
 
 def test_combined_plans_require_every_result_from_both(tmp_path: Path) -> None:
@@ -671,11 +690,49 @@ def test_combined_plans_require_every_result_from_both(tmp_path: Path) -> None:
         select_results(plans, tmp_path, "1")
 
 
+def test_plans_must_match_the_initial_builds(tmp_path: Path) -> None:
+    """Only a failed initial build has repairs, and it always has them."""
+    initial_build(tmp_path, "x86_64", "passed", BOOTED)
+    manifest = complete_plan(tmp_path, "aarch64", ["passed"])
+    with pytest.raises(ValueError, match="Failed initial kernel build for aarch64 has no Kconfig permutation plan"):
+        select_results({}, tmp_path, "1")
+    with pytest.raises(ValueError, match="Initial kernel build passed but x86_64 has repair permutations"):
+        select_results({"aarch64": manifest, "x86_64": manifest}, tmp_path, "1")
+    (tmp_path / "kernel-probe-1-kernel-aarch64" / "build.log").unlink()
+    with pytest.raises(ValueError, match="Missing initial kernel failure log for aarch64"):
+        select_results({"aarch64": manifest}, tmp_path, "1")
+
+
+def test_initial_build_is_judged_by_its_boot(tmp_path: Path) -> None:
+    """A failed boot blocks without any repair, and a missing record is not a pass."""
+    initial_build(tmp_path, "x86_64", "passed", NOT_BOOTED)
+    initial_build(tmp_path, "aarch64", "passed")
+    arm64, x86 = select_results({}, tmp_path, "1")["architectures"]
+    assert (x86["planned"], x86["blocked"]) == (False, True)
+    assert (arm64["blocked"], arm64["results"][0]["boot"]["outcome"]) == (False, "not-tested")
+    for damaged in ('{"outcome": "passed"}', "[]", "{"):
+        (tmp_path / "kernel-probe-1-kernel-aarch64" / "boot.json").write_text(damaged)
+        arm64, _ = select_results({}, tmp_path, "1")["architectures"]
+        assert arm64["results"][0]["boot"]["outcome"] == "not-tested"
+
+
+def test_repair_is_judged_by_its_own_boot(tmp_path: Path) -> None:
+    """Read the boot record that belongs to each repair."""
+    initial_build(tmp_path, "x86_64", "passed", BOOTED)
+    plans = {"aarch64": complete_plan(tmp_path, "aarch64", ["passed", "passed"])}
+    first = tmp_path / "kernel-permutation-result-1-aarch64-p01-generated"
+    (first / "boot.json").write_text(json.dumps(NOT_BOOTED))
+    arm64, _ = select_results(plans, tmp_path, "1")["architectures"]
+    assert arm64["selected_id"] == "aarch64-p02-generated"
+    assert [result["boot"] for result in arm64["results"]] == [NOT_BOOTED, BOOTED]
+
+
 def test_combined_plan_must_belong_to_its_architecture(tmp_path: Path) -> None:
     """Never apply one architecture's permutations to the other."""
     manifest = complete_plan(tmp_path, "aarch64", ["passed"])
+    initial_build(tmp_path, "x86_64", "failed")
     with pytest.raises(ValueError, match="manifest for x86_64 contains another architecture"):
-        select_results({"x86_64": manifest}, tmp_path, "1")
+        select_results({"aarch64": manifest, "x86_64": manifest}, tmp_path, "1")
     with pytest.raises(ValueError, match="Duplicate Kconfig permutation plan for aarch64"):
         parse_arch_plans([f"aarch64={manifest}", f"aarch64={manifest}"])
 
