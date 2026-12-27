@@ -1,0 +1,28 @@
+[metadata]
+category = "azl-temp-workaround"
+upstream-status = "upstreamable"
+
+[[overlays]]
+description = "Install what the upstream test suite needs, and the optional modules without which it skips its SFTP, signature and inotify tests"
+type = "spec-search-replace"
+section = "%generate_buildrequires"
+regex = '^%pyproject_buildrequires -x doc$'
+replacement = '%pyproject_buildrequires -x doc,testing,paramiko,pgp,workspace'
+
+[[overlays]]
+description = "Install the tdb module, without which the suite skips its tests of the tdb cache for Git repositories"
+type = "spec-add-tag"
+tag = "BuildRequires"
+value = "python3-tdb"
+
+[[overlays]]
+description = "Install Python's own test_textwrap, which the suite reruns against breezy's text wrapper"
+type = "spec-insert-tag"
+tag = "BuildRequires"
+value = "python3-test"
+
+[[overlays]]
+description = "Run the upstream test suite, because the smoke test covers only one command. Two plugin tests need Python to write bytecode, which py3_test_envvars turns off. Do not use --parallel=fork: it ignores a worker that crashes"
+type = "spec-append-lines"
+section = "%check"
+lines = ["env -u PYTHONDONTWRITEBYTECODE brz selftest -v -Oselftest.timeout=120"]

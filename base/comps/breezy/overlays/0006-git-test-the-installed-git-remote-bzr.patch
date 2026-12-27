@@ -1,0 +1,46 @@
+From d1a790948573888218fd4f9eda30649c695292e0 Mon Sep 17 00:00:00 2001
+From: Azure Linux Automation
+ <41898282+github-actions[bot]@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 03:55:02 +0000
+Subject: [PATCH] git: test the installed git-remote-bzr
+
+ExecuteRemoteHelperTests looks for git-remote-bzr next to the breezy.git
+package. The script is only there in the source tree. setup.py installs it
+as a command, so the test skipped itself when it ran from an installed
+breezy.
+
+If the script is not next to the package, use the one on the PATH.
+
+Downstream-only: written for Azure Linux, not submitted upstream.
+---
+ breezy/git/tests/test_git_remote_helper.py | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/breezy/git/tests/test_git_remote_helper.py b/breezy/git/tests/test_git_remote_helper.py
+index 8d4bc05..7fa127d 100644
+--- a/breezy/git/tests/test_git_remote_helper.py
++++ b/breezy/git/tests/test_git_remote_helper.py
+@@ -25,6 +25,7 @@ from io import BytesIO
+ 
+ from dulwich.repo import Repo
+ 
++from ... import osutils
+ from ...tests import TestCaseWithTransport
+ from ...tests.features import PathFeature
+ from ..git_remote_helper import RemoteHelper, fetch, open_local_dir
+@@ -41,6 +42,12 @@ def map_to_git_sha1(dir, bzr_revid):
+ git_remote_bzr_path = os.path.abspath(
+     os.path.join(os.path.dirname(__file__), "..", "git-remote-bzr")
+ )
++if not os.path.exists(git_remote_bzr_path):
++    # Only the source tree has the script there. An installed breezy has it on
++    # the PATH.
++    git_remote_bzr_path = (
++        osutils.find_executable_on_path("git-remote-bzr") or git_remote_bzr_path
++    )
+ git_remote_bzr_feature = PathFeature(git_remote_bzr_path)
+ 
+ 
+-- 
+2.56.1
+

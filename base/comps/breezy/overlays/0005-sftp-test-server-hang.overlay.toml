@@ -1,0 +1,9 @@
+[metadata]
+category = "upstream-backport"
+upstream-status = "upstreamed"
+commits = [{ url = "https://github.com/breezy-team/breezy/commit/19d8db1466cd6b39e4e8dadab8afca3468f7c03e" }]
+
+[[overlays]]
+description = "Close the socket of the SFTP test server on shutdown, so that the SFTP tests cannot hang the build"
+type = "patch-add"
+source = "0005-attempt-to-fix-sftp-test-server-hang-during-shutdown.patch"

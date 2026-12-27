@@ -1,0 +1,9 @@
+[metadata]
+category = "upstream-backport"
+upstream-status = "upstreamed"
+commits = [{ url = "https://github.com/breezy-team/breezy/commit/3286deac0a4a98ed19e0b5d589b09115476c68bf" }]
+
+[[overlays]]
+description = "Drop all trailing whitespace of a wrapped line, as Python's textwrap does since 3.13; two of the tests reused from Python fail otherwise"
+type = "patch-add"
+source = "0007-Fix-UTextWrapper-trailing-whitespace-handling.patch"
