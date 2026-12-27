@@ -644,9 +644,10 @@ prefer `start-buildroot-command` for quick experiments.
    project and in Fedora dist-git (`https://src.fedoraproject.org/rpms/<package>`).
    Fedora's Koji build logs show whether the same tests ran and passed there.
 4. Apply the smallest fix as overlay files in `base/comps/${{ inputs.component }}/overlays/`,
-   one for each logical change. The category `azl-compatibility` does not cover tests; a
-   fix of your own is an `azl-temp-workaround`. If the component is a single line in
-   `base/comps/components.toml`, move that line to
+   one for each logical change. A fix from an upstream commit has the category
+   `upstream-backport`, even if upstream never merged that commit. A fix of your own is an
+   `azl-temp-workaround`; `azl-compatibility` does not cover tests. If the component is a
+   single line in `base/comps/components.toml`, move that line to
    `base/comps/${{ inputs.component }}/${{ inputs.component }}.comp.toml` first. Prefer,
    in this order:
    1. a backport of the upstream fix;
@@ -664,8 +665,8 @@ prefer `start-buildroot-command` for quick experiments.
      and why. Explain the change there too if the original does not. End with a line
      `Upstream-reference: <commit URL>`.
    - For a patch of your own, commit the change in a git repository made from the unpacked
-     source, and export it with `git format-patch -1`. The message explains what changes
-     and why, and ends with the line
+     source, and export it with `git format-patch -1`. Do not set an author: git already
+     has the right one. The message explains what changes and why, and ends with the line
      `Downstream-only: written for Azure Linux, not submitted upstream.`
 
    Repeat `start-build` until it succeeds, and check in its log that the tests ran.
