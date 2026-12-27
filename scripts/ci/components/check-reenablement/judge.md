@@ -10,10 +10,11 @@ approve, and nobody else checks it before that.
   not in this file says that both `after` builds succeeded and links to their output.
 - `commit.patch`: the commit. Copies of its patches under `specs/` are left out.
 - `before-x86_64.log` and `before-aarch64.log`: builds with the tests switched on and no
-  fix. They can have passed.
+  fix, each followed by the output of the build tool. They can have passed, or failed
+  before the tests.
 - `after-x86_64.log` and `after-aarch64.log`: builds of this exact commit on fresh native
-  machines. Both succeeded, and the packages were then installed in a clean root. Nobody
-  needs to do or report any other testing that `AGENTS.md` asks for.
+  machines. Both succeeded, and the packages were then installed in a clean root. Together
+  with the package's own tests, this replaces the smoke test that `AGENTS.md` asks for.
 - `repo/`: the package's files at this commit, and the rules for such changes in
   `AGENTS.md`, `base/comps/AGENTS.md` and `.agents/skills/`.
 
