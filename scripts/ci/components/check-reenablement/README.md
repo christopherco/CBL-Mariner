@@ -12,7 +12,11 @@ and starts one run for each:
 4. `verify` rebuilds the agent's exact commit on fresh runners of both architectures
    and installs the packages in a clean mock root. The run's summary shows the end of
    the test output.
-5. A draft PR is opened only if both succeed.
+5. `judge` lets another model review the commit, the PR text and all build logs. It
+   sees nothing of the agent's session or of earlier rounds.
+6. A draft PR is opened only if the reviewer approves. If it objects, `revise` starts
+   another run, in which the agent continues from the same commit with the findings.
+   After the third rejection there is no PR; the findings are in the run's summary.
 
 | File | Purpose |
 | ---- | ------- |
@@ -20,6 +24,7 @@ and starts one run for each:
 | `container.sh` | Host side. Builds the Azure Linux 4 azldev image and runs a task in it. |
 | `component-check.sh` | The tasks: `prepare`, `sources`, `build`, `buildroot`, `commit` and `verify`. |
 | `candidate_scope.py` | Rejects a commit that changes another component, pins a different source or disables `%check`. |
+| `judge.py`, `judge.md` | Collects what the reviewer may see, runs it with the instructions in `judge.md` and reads its verdict. |
 
 ## Operating the workflow
 
@@ -30,6 +35,9 @@ and starts one run for each:
 - To attempt one component now, even while the queue is paused, run
   `gh workflow run reenable-component-checks.lock.yml -f component=<name>`. This is
   also the only way to retry a component whose PR was closed.
+- If `verify` or `judge` fails because of an outage, choose "Re-run failed jobs" on the
+  page of the run. That keeps the agent's work. If an earlier job fails, start the
+  component again instead.
 - The list in this fork's `4.0` only shrinks when that branch is synced from
   `microsoft/azurelinux`, so the queue also reads the list there and skips components
   that are no longer on it.
