@@ -1,0 +1,10 @@
+# meson.build silently leaves out run_test_conf_sh if json-c is not found.
+[metadata]
+category = "azl-temp-workaround"
+upstream-status = "upstreamable"
+
+[[overlays]]
+description = "Add json-c-devel so that run_test_conf_sh, which checks the rules in conf.d, is built and run; only the test program links to json-c"
+type = "spec-add-tag"
+tag = "BuildRequires"
+value = "json-c-devel"

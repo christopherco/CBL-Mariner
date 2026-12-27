@@ -1,0 +1,12 @@
+# Drop when fontconfig is updated to a release that contains this commit.
+[metadata]
+category = "upstream-backport"
+upstream-status = "upstreamed"
+commits = [
+    { url = "https://gitlab.freedesktop.org/fontconfig/fontconfig/-/commit/442ba6b8bee09e8cb048e838bdeaf0cc60275d60" },
+]
+
+[[overlays]]
+description = "Run the bwrap cases of run-test.sh only if bwrap can create a sandbox; it is installed in the buildroot but may not create namespaces there"
+type = "patch-add"
+source = "patches/fontconfig-check-bwrap-works.patch"
