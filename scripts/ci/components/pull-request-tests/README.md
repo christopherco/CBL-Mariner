@@ -1,0 +1,60 @@
+# Pull request tests
+
+Helpers for the agentic workflow
+[`test-upstream-pull-request.md`](../../../../.github/workflows/test-upstream-pull-request.md).
+It takes the number of a pull request in `microsoft/azurelinux` that targets 4.0, builds
+its packages, tests them in VMs and publishes a report in an issue of this repository:
+
+1. `prepare` finds the components that the pull request changes.
+2. `build` builds them on native x86_64 and aarch64 runners. If an earlier run has built the
+   same commit, it takes the packages from there.
+3. `system` makes a disk with Azure Linux 4.0 and the published packages for each architecture.
+4. `agent` first starts two VMs for each architecture, one with the published packages and one
+   that is upgraded to the pull request, and runs the fixed checks in them. Then the agent
+   chooses further tests, runs them in both VMs and looks into failures.
+5. `publish_report` publishes the report. The outcomes are what `vm.py` recorded. The agent
+   only adds the reason for each of its tests and the text around the table. If it stopped
+   early, `publish-without-agent` publishes the recorded results without that text.
+
+The packages are installed and run only in VMs, because the agent's job holds a Copilot
+token. The build jobs have a token that can only read.
+
+| File | Purpose |
+| ---- | ------- |
+| `build.sh` | Builds the components in the azldev container. A failed build is a result to report. |
+| `reuse-build.sh` | Downloads the packages that an earlier run built from the same commit. |
+| `guest-disk.sh`, `guest.Dockerfile` | Make the disk with the published packages. |
+| `setup-vms.sh`, `vm.Dockerfile` | Create the VMs, each in a container of its own, and run the fixed checks. |
+| `checks/` | The fixed checks: `upgrade`, `boot`, `kernel-log` and `install`. |
+| `vm.py` | Runs a script in the VMs and records the outcome. The agent's two tools call it. |
+| `report.py` | Writes the report, and one page with all scripts and logs that it links to. |
+| `publish.sh` | Adds the report to the issue of the pull request, or creates that issue. |
+
+## Operating the workflow
+
+- Start it with `gh workflow run test-upstream-pull-request.lock.yml -f pull_request=<number>`.
+  The pull request can be from anyone and has to change 1 to 10 components.
+- Each pull request has one issue. Another run adds a comment that names the tested commit.
+- The agent chooses its tests anew in every run. For the same commit of libarchive, its first
+  run found one regression and its second run four. So a report without failures does not
+  prove that there are none.
+- After the build, a run takes from 20 minutes to two hours. The packages are kept for seven
+  days, so that another run for the same commit does not build them again. Logs are kept for
+  90 days.
+- The agent may spend 500 AI credits (`max-ai-credits`). In its first runs, for libarchive and
+  the kernel, it used 160 to 350. Another model checks its text before it is published, and
+  adds about 20.
+- GitHub's runners have no KVM for aarch64, so these VMs are emulated. They show whether
+  something works, but not how fast.
+- If a job fails because of an outage, choose "Re-run failed jobs" on the page of the run.
+- To test a change of the workflow, push it to another branch and add `--ref <branch>` to the
+  command above.
+- After editing the workflow, run `gh aw compile test-upstream-pull-request` and commit the
+  lock file with it.
+
+## Tests
+
+```bash
+python3 -m pip install -r scripts/ci/components/pull-request-tests/tests/requirements.txt
+python3 -m pytest scripts/ci/components/pull-request-tests/tests
+```
