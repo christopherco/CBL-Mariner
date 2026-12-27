@@ -30,7 +30,8 @@ HARMLESS_MODULE = "dummy"
 NOT_COPIED = {".dockerenv", "dev", "guest", "output", "proc", "rpms", "run", "sys", "tmp"}
 COLOR = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 MODULE_ENDS = re.compile(r"kernel-boot-test: ((?:loaded|no hardware for) [\w-]+)")
-CHECK_FAILED = re.compile(r"kernel-boot-test: FAILED: ([\w .,:/+-]{1,200})")
+# The console is read while it is written, so only a complete line has the whole reason.
+CHECK_FAILED = re.compile(r"kernel-boot-test: FAILED: ([\w .,:/+-]{1,200}).*\n")
 FATAL_MESSAGES = {
     "Kernel panic - not syncing": "the kernel panicked",
     "Reached target emergency.target": "it ended in emergency mode",
@@ -149,7 +150,8 @@ def make_disk(disk: Path) -> None:
 def make_initramfs(release: str) -> Path:
     """Build an initramfs that does not depend on this machine."""
     initramfs = Path("/var/tmp", f"{release}.img")  # noqa: S108 - private to this container
-    run("dracut", "--no-hostonly", "--kver", release, initramfs)
+    if not initramfs.exists():  # The released kernel can be the one that was tested, and dracut never overwrites.
+        run("dracut", "--no-hostonly", "--kver", release, initramfs)
     return initramfs
 
 

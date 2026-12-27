@@ -138,4 +138,4 @@ def test_job_step_fails_unless_the_kernel_booted(
     with pytest.raises(SystemExit) as stopped:
         script["main"]()
     assert bool(stopped.value.code) == bool(code)
-    assert capsys.readouterr().out.startswith("Kernel 6.18.71 built")
+    assert capsys.readouterr().out.startswith(f"Kernel 6.18.71: {script['boot_text'](boot)}")

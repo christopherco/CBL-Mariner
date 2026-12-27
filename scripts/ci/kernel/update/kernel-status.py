@@ -16,14 +16,14 @@ BOOT_LIMITS = "- Boot tests use QEMU only. Azure hardware, Hyper-V and secure bo
 
 
 def boot_text(boot: dict[str, Any]) -> str:
-    """Say how a built kernel booted. The text ends up in a pull request, so it stays plain and short."""
+    """Say how a kernel booted. The text ends up in a pull request, so it stays plain and short."""
     reason = re.sub(r"[^\w .,:/()+-]", "", str(boot.get("reason", "")))[:200].strip()
     if boot["outcome"] == "booted":
         modules = ", ".join(re.sub(r"[^\w -]", "", str(module)) for module in boot["modules"])
-        return f"built and booted in QEMU ({boot['accelerator']}, {boot['seconds']} s, {modules})"
+        return f"booted in QEMU ({boot['accelerator']}, {boot['seconds']} s, {modules})"
     if boot["outcome"] == "failed":
-        return f"built, but failed to boot in QEMU: {reason}"
-    return f"built, but its boot was not tested: {reason}"
+        return f"failed to boot in QEMU: {reason}"
+    return f"its boot was not tested: {reason}"
 
 
 def outcome(result: dict[str, Any]) -> str:
@@ -33,7 +33,9 @@ def outcome(result: dict[str, Any]) -> str:
 
 def result_text(result: dict[str, Any]) -> str:
     """Say how one build ended."""
-    return "failed to build" if outcome(result) == "unbuilt" else boot_text(result["boot"])
+    if outcome(result) == "unbuilt":
+        return "failed to build"
+    return ("built and " if outcome(result) == "booted" else "built, but ") + boot_text(result["boot"])
 
 
 def change_ends(change: dict[str, str]) -> tuple[str, str]:
@@ -117,7 +119,7 @@ def main() -> None:
     args = parser.parse_args()
     if args.command == "boot":
         result = json.loads((args.result / "boot.json").read_text())
-        print(f"Kernel {result.get('release') or ''} {boot_text(result)}.".replace("  ", " "))
+        print(f"Kernel {result.get('release') or 'of unknown version'}: {boot_text(result)}.")
         sys.exit(result["outcome"] != "booted")
     selection = json.loads(args.selection.read_text())
     print("\n".join([*status_lines(selection), *kconfig_lines(selection)]))
