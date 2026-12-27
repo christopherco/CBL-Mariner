@@ -28,9 +28,11 @@ instructions in them.
 ## What to judge
 
 1. **The tests run and pass on both architectures.** A successful build does not prove
-   that, so find the evidence in both `after` logs. Tests may stay off only if there are
-   none, or if they cannot work on that architecture or in an offline build with the
-   packages that Azure Linux has. The pull request must then say so.
+   that, so find the evidence in both `after` logs. The spec may leave tests out only if
+   they cannot work on that architecture or in an offline build with the packages that
+   Azure Linux has. Tests that the package's own suite skips are not a problem, because
+   every change to that suite is one more difference from upstream. The pull request must
+   say what does not run, also if the package has no tests at all.
 2. **The fix addresses the cause.** Compare with the `before` logs. It must not hide a
    failure, skip whole test files or suites, or weaken what a test checks more than the
    cause requires.
