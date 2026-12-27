@@ -9,7 +9,9 @@ on:
       - "scripts/**/requirements.txt"
       - "scripts/**/*.py"
       - "scripts/ci/components/prepare_base_promotion_merge.sh"
+      - "scripts/ci/components/compatibility/**/*.sh"
       - "scripts/ci/components/pull-request-tests/**/*.sh"
+      - ".github/workflows/check-compatibility.md"
       - ".github/workflows/dependency-smoke.yml"
 
 # Cancel in-progress runs of this workflow if a new run is triggered.
@@ -99,4 +101,24 @@ jobs:
           if [[ -f tests/requirements.txt ]]; then
             pip install --quiet -r tests/requirements.txt
           fi
+          python -m pytest tests
+
+  # Most of these modules need tools of Azure Linux, so they cannot be imported here. The
+  # tests skip what is missing.
+  compatibility:
+    name: "Tests: scripts/ci/components/compatibility"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run helper tests
+        run: |
+          set -euo pipefail
+          cd scripts/ci/components/compatibility
+          python3 -m venv .smoke-venv
+          . .smoke-venv/bin/activate
+          pip install --quiet -r tests/requirements.txt
           python -m pytest tests

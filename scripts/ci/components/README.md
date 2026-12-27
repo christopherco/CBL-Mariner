@@ -19,6 +19,8 @@ PR Control Tower check
 workflow that re-enables disabled package tests.
 [`pull-request-tests/`](pull-request-tests/README.md) has those for the workflow that tests
 the packages of an upstream pull request in VMs.
+[`compatibility/`](compatibility/README.md) has those for the workflow that checks whether a
+pull request stays compatible with the published packages.
 
 ## Base promotion gate
 
@@ -84,5 +86,6 @@ python3 -m pytest scripts/ci/components/tests \
 
 - `check-rendered-specs.yml` `render` job → `compute_change_set.sh`
 - `check-base-promotions.yml` → `prepare_base_promotion_merge.sh`, `compute_change_set.sh`, then `check_base_promotions.py`
+- `check-compatibility.md` `prepare` job → `prepare_base_promotion_merge.sh`, then `compute_change_set.sh`
 - `package-build-stages.yml` (via `steps/prepare-change-set.yml`) → `compute_change_set.sh`
 - `pr-check-ct-stages.yml` (via `steps/prepare-change-set.yml`) → `compute_change_set.sh`
