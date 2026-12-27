@@ -1,0 +1,9 @@
+[metadata]
+category = "azl-temp-workaround"
+upstream-status = "upstreamable"
+
+[[overlays]]
+description = "Install fish so that run-debuginfod-client-profile.sh tests the packaged fish profile instead of skipping"
+type = "spec-add-tag"
+tag = "BuildRequires"
+value = "fish"

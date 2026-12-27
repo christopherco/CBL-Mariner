@@ -1,0 +1,62 @@
+From 584c2c57d4f0b4a092c2f31a6b37ddf729e1b012 Mon Sep 17 00:00:00 2001
+From: Azure Linux Automation
+ <41898282+github-actions[bot]@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 11:03:11 +0000
+Subject: [PATCH] tests: run-stackprof-user.sh: Handle machines without a
+ hardware PMU
+
+The last part of the test profiles with perf::BRANCHES, which is a
+hardware event. The prerequisite check, check_perf_event_open, only tries
+the default software clock event. A virtual machine without a virtual PMU
+can provide the software event but not the hardware one:
+perf_event_open fails with ENOENT, stackprof reports "no perf fds opened",
+and the test fails although stackprof works correctly.
+
+Always check that stackprof configured the event as type=0 config=4
+sample_freq=4000. It prints these values from the structure that it passes
+to the kernel, before opening the event. An incorrectly encoded event
+therefore still fails the test, whatever the kernel answers.
+
+After that check, leave out the collection and build ID checks only if
+no event could be opened and the kernel answered ENOENT for every cpu.
+The software event was opened by the same code just before, so ENOENT
+means that the kernel has no PMU for the verified event. Any other error,
+also when mixed with ENOENT, still fails the test.
+
+Downstream-only: written for Azure Linux, not submitted upstream.
+---
+ tests/run-stackprof-user.sh | 18 ++++++++++++++++--
+ 1 file changed, 16 insertions(+), 2 deletions(-)
+
+diff --git a/tests/run-stackprof-user.sh b/tests/run-stackprof-user.sh
+index bf54b6c..0e3c254 100755
+--- a/tests/run-stackprof-user.sh
++++ b/tests/run-stackprof-user.sh
+@@ -50,8 +50,22 @@ if [ "x$HAVE_LIBPFM" = "x1" ]; then
+     testrun ${abs_top_builddir}/src/stackprof -v -e perf::BRANCHES:freq=4000 -g -- timeout 2 /bin/sh -c "while true; do true; done" 2>&1 | tee test.out
+     tempfiles gmon.*
+     grep "^perf_event_attr configuration type=0 config=4 sample_freq=4000" test.out
+-    grep "Starting stack profile collection pid" test.out
+-    grep -E "^buildid [0-9a-f]+" test.out
++
++    # perf::BRANCHES is a hardware event.  A VM without a PMU lacks it, even
++    # if the software event above works.  The kernel then answers ENOENT for
++    # the event just verified, on every cpu.  Accept no other diagnostic,
++    # except the one of the child that stackprof abandons when it gives up.
++    if grep "^ERROR: no perf fds opened$" test.out \
++       && grep "^WARNING: unable to open perf fd for cpu [0-9]*: No such file or directory$" test.out \
++       && ! grep -E "^(WARNING|ERROR):" test.out \
++            | grep -v -e "^ERROR: no perf fds opened$" \
++                      -e "^WARNING: unable to open perf fd for cpu [0-9]*: No such file or directory$" \
++                      -e "^ERROR: child sync read failed: "; then
++        echo "no hardware branch event, not testing its collection"
++    else
++        grep "Starting stack profile collection pid" test.out
++        grep -E "^buildid [0-9a-f]+" test.out
++    fi
+ fi
+ 
+ exit 0
+-- 
+2.56.1
+
