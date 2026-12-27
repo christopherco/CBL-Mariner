@@ -45,7 +45,11 @@ def collect(artifacts: Path, checkout: Path, component: str, review: Path) -> No
     show = ("show", "--no-ext-diff", "--no-textconv", "HEAD", "--", ".", f":(exclude){spec_dir}/*.patch")
     (review / "commit.patch").write_bytes(_git(checkout, *show))
     for arch in ARCHITECTURES:
-        shutil.copy(artifacts / f"probe-{arch}/build/build.log", review / f"before-{arch}.log")
+        # Only the task's log says why a build failed before its tests, for example
+        # because a dependency is missing. There may be no build log at all then.
+        logs = [artifacts / f"probe-{arch}" / name for name in ("build/build.log", "task.log")]
+        before = b"".join(log.read_bytes() for log in logs if log.exists())
+        (review / f"before-{arch}.log").write_bytes(before)
         shutil.copy(artifacts / f"verify-{arch}/build/build.log", review / f"after-{arch}.log")
     for path in (*RULES, f"base/comps/{component}", spec_dir):
         source, target = checkout / path, review / "repo" / path
@@ -75,11 +79,11 @@ def ask(review: Path, model: str) -> str:
 
 
 def read_verdict(answer: str) -> str:
-    """Read the verdict line. Anything but one clear verdict is an error, never an approval."""
-    lines = [line.rstrip() for line in answer.splitlines() if line.startswith("VERDICT:")]
-    if len(lines) != 1 or lines[0] not in VERDICTS:
-        raise ValueError(f"Expected one verdict line, found {lines}")
-    return VERDICTS[lines[0]]
+    """Read the last line. Anything but one clear verdict there is an error, never an approval."""
+    lines = answer.rstrip().splitlines() or [""]
+    if lines[-1] not in VERDICTS or sum(line.startswith("VERDICT:") for line in lines) != 1:
+        raise ValueError(f"Expected one verdict on the last line, found: {lines[-1]}")
+    return VERDICTS[lines[-1]]
 
 
 def main() -> int:

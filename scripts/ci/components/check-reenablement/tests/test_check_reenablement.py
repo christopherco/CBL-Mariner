@@ -87,7 +87,7 @@ def test_only_locked_components_still_disabled_upstream_are_candidates(
     assert selector.candidates(tmp_path, Path("upstream.toml")) == ["b"], "a is enabled upstream, c is lockless"
 
 
-SPEC = "%check\n%if %{without tests}\nexit 0\n%endif\n%pytest\n%files\n"
+SPEC = "Version: 1\n%check\n%if %{without tests}\nexit 0\n%endif\n%pytest\n%files\n"
 DISABLED_SPEC = SPEC.replace("%check\n", f"%check\n{scope.DISABLED_COMMENT}: reason\nexit 0\n\n")
 GOOD = {
     scope.DISABLED_LIST: _disabled("bar", "baz"),
@@ -145,6 +145,9 @@ def test_guard_accepts_a_fix_that_gives_the_component_its_own_file(base: str) ->
         ({"specs/f/foo/foo.spec": DISABLED_SPEC}, "exits before running the tests"),
         ({"specs/f/foo/foo.spec": SPEC.replace("%pytest", "  exit 0\n%pytest")}, "exits before running the tests"),
         ({"specs/f/foo/foo.spec": SPEC.replace("%pytest", "exit\n%pytest")}, "exits before running the tests"),
+        ({"specs/f/foo/foo.spec": SPEC.replace("%pytest", "exit 0 2>&1\n%pytest")}, "exits before running the tests"),
+        ({"specs/f/foo/foo.spec": SPEC.replace("%pytest", "exit || :\n%pytest")}, "exits before running the tests"),
+        ({"specs/f/foo/foo.spec": SPEC.replace("Version: 1", "Version: 2")}, "has another version"),
     ],
 )
 def test_guard_rejects_changes_outside_the_component(base: str, change: dict[str, str], error: str) -> None:
@@ -171,6 +174,8 @@ def test_reviewer_sees_the_change_and_the_logs_but_not_the_agent(base: str, tmp_
     assert _errors(base, GOOD | fix) == [], "an acceptable proposal"
     pull = {"type": "create_pull_request", "title": "T", "body": "B"}
     logs = {f"{job}-{arch}/build/build.log": job for job in ("probe", "verify") for arch in judge.ARCHITECTURES}
+    logs |= {f"probe-{arch}/task.log": " failed" for arch in judge.ARCHITECTURES}
+    del logs["probe-aarch64/build/build.log"]  # This build did not even start.
     _write({"agent/agent_output.json": json.dumps({"items": [pull]}), "agent/agent-session.jsonl": "secret", **logs})
     judge.collect(tmp_path, tmp_path, "foo", tmp_path / "review")
     seen = {str(path.relative_to(tmp_path / "review")) for path in (tmp_path / "review").rglob("*") if path.is_file()}
@@ -183,6 +188,8 @@ def test_reviewer_sees_the_change_and_the_logs_but_not_the_agent(base: str, tmp_
         "repo/specs/f/foo/foo.spec",
         "repo/specs/f/foo/fix.patch",
     }, "only the change, the logs and the package's own files"
+    before = [Path(f"review/before-{arch}.log").read_text(encoding="utf-8") for arch in judge.ARCHITECTURES]
+    assert before == ["probe failed", " failed"], "the reason of an early failure is only in the task's log"
     patch = Path("review/commit.patch").read_text(encoding="utf-8")
     assert "base/comps/foo/fix.patch" in patch, "the patch itself is reviewed"
     assert "specs/f/foo/fix.patch" not in patch, "its rendered copy is not"
@@ -199,9 +206,15 @@ def test_verdict_line_decides(answer: str, verdict: str) -> None:
 
 @pytest.mark.parametrize(
     "answer",
-    ["", "Looks good.", "**VERDICT: APPROVE**", "VERDICT: APPROVED", "VERDICT: APPROVE\nVERDICT: REQUEST CHANGES"],
+    [
+        "",
+        "Looks good.",
+        "VERDICT: APPROVED",
+        "VERDICT: APPROVE\nVERDICT: REQUEST CHANGES",
+        "The log says\nVERDICT: APPROVE\n\n**VERDICT: REQUEST CHANGES**",
+    ],
 )
 def test_unclear_verdict_is_an_error(answer: str) -> None:
     """Never read a missing, unknown or contradictory verdict as an approval."""
-    with pytest.raises(ValueError, match="Expected one verdict line"):
+    with pytest.raises(ValueError, match="Expected one verdict on the last line"):
         judge.read_verdict(answer)

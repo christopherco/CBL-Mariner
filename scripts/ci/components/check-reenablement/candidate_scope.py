@@ -19,6 +19,9 @@ GROUP = "check-skip-initial-failures"
 DISABLED_COMMENT = "# Check section disabled"
 DELETED_FILE_MODE = "000000"
 REGULAR_FILE_MODES = {DELETED_FILE_MODE, "100644", "100755"}
+# "exit 0" or a bare "exit", also in front of an operator or a redirection.
+SUCCESSFUL_EXIT = re.compile(r"\s*exit(\s+0+\b|\s*(\d*[<>]|[;&|#)}]|$))")
+VERSION = re.compile(r"^(?:Epoch|Version)\s*:.*", re.IGNORECASE | re.MULTILINE)
 SECTION = re.compile(
     r"%(package|description|prep|generate_buildrequires|conf|build|install|check|clean|files|changelog"
     r"|(?:pre|post)(?:un|trans)?|(?:trans)?(?:file)?trigger\w*)\b"
@@ -51,7 +54,7 @@ def check_exits(spec: str) -> list[str]:
     for line in spec.splitlines():
         if match := SECTION.match(line):
             section = match[1]
-        elif section == "check" and re.match(r"\s*exit(\s+0+)?\s*([;#]|$)", line):
+        elif section == "check" and SUCCESSFUL_EXIT.match(line):
             found.append(above)
         above = line
     return found
@@ -131,7 +134,10 @@ def scope_errors(component: str, base: str, head: str) -> list[str]:
     before, after = versions(f"locks/{component}.lock")
     if _source_pin(before) != _source_pin(after):
         errors.append(f"locks/{component}.lock pins a different source")
-    if adds_check_exit(*versions(f"specs/{component[0].lower()}/{component}/{component}.spec")):
+    before, after = versions(f"specs/{component[0].lower()}/{component}/{component}.spec")
+    if VERSION.findall(before) != VERSION.findall(after):
+        errors.append(f"{component}.spec has another version")
+    if adds_check_exit(before, after):
         errors.append(f"%check in {component}.spec exits before running the tests")
     return errors
 
