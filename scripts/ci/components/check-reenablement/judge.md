@@ -14,9 +14,9 @@ approve, and nobody else checks it before that.
   tests. The tests ran up to 10 times, but only twice if they failed both times. After the
   first run, other processes used the CPUs too.
 - `after-x86_64.log` and `after-aarch64.log`: builds of this exact commit on fresh native
-  machines. The tests ran up to three times, if there was time, and passed in every run.
-  The packages were then installed in a clean root. Together with the package's own
-  tests, this replaces the smoke test that `AGENTS.md` asks for.
+  machines. The tests ran up to 10 times in the same way and passed in every run. The
+  packages were then installed in a clean root. Together with the package's own tests,
+  this replaces the smoke test that `AGENTS.md` asks for.
 - `repo/`: the package's files at this commit, and the rules for such changes in
   `AGENTS.md`, `base/comps/AGENTS.md`, `.agents/skills/` and `.github/instructions/`.
 - `upstream/`: for each new backport under `repo/base/comps/`, the original commit from

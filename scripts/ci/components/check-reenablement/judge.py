@@ -41,8 +41,8 @@ RUNS_STOPPED = re.compile(
     re.MULTILINE,
 )
 FAILED_TESTS = """\
-The final builds run the tests up to three times on each architecture, and every run has
-to pass. These did not:
+The final builds run the tests up to 10 times on each architecture, all but the first time
+while busy loops use the CPUs. Every run has to pass. These did not:
 
 {runs}
 
