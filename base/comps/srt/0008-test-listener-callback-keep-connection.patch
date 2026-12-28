@@ -1,0 +1,55 @@
+From 34d3580f4c5db6eb9c1378901b762a86f73bbdcd Mon Sep 17 00:00:00 2001
+From: Azure Linux Automation
+ <41898282+github-actions[bot]@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 00:18:27 +0000
+Subject: [PATCH] test: Keep the connection open in the ListenerCallback tests
+
+The accept loop closes each connection right after it has accepted it.
+On a busy machine, that can reach the client before it has returned from
+srt_connect(). The call then fails with "socket closed during operation",
+and so does ListenerCallback.SecureSuccess. With a delay at the end of
+srt_connect(), 36 of 40 tests failed if the connection was closed 8 to
+14 ms after it had been accepted.
+
+Close the connections when the loop ends, after the client has finished.
+
+Downstream-only: written for Azure Linux, not submitted upstream.
+---
+ test/test_listen_callback.cpp | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/test/test_listen_callback.cpp b/test/test_listen_callback.cpp
+index 7b03437..acd61a3 100644
+--- a/test/test_listen_callback.cpp
++++ b/test/test_listen_callback.cpp
+@@ -89,6 +89,9 @@ public:
+ 
+         SRT_EPOLL_EVENT results[2];
+ 
++        // The client may still be connecting, so keep the connection until it is done.
++        std::vector<SRTSOCKET> accepted;
++
+         for (;;)
+         {
+             auto state = srt_getsockstate(server_sock);
+@@ -110,7 +113,7 @@ public:
+                         std::cout << "[T] Accept failed, so exiting\n";
+                         break;
+                     }
+-                    srt_close(acp);
++                    accepted.push_back(acp);
+                     continue;
+                 }
+ 
+@@ -126,6 +129,8 @@ public:
+             }
+         }
+ 
++        for (SRTSOCKET s : accepted)
++            srt_close(s);
+         srt_epoll_release(eid);
+     }
+ 
+-- 
+2.56.1
+

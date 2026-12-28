@@ -132,7 +132,6 @@ components = [
     "scancode-toolkit",
     "scipy",
     "socat",
-    "srt",
     "superlu_dist",
 ]
 

@@ -1,0 +1,8 @@
+[metadata]
+category = "azl-temp-workaround"
+upstream-status = "upstreamable"
+
+[[overlays]]
+description = "Give each connection in TestConnection.Multiple 60 seconds, as its comment says. The test passed 60 to an option that takes milliseconds, which is not always enough on a busy machine."
+type = "patch-add"
+source = "../0007-test-many-connections-timeout-unit.patch"

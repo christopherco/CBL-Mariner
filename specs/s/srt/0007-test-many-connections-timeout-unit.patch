@@ -1,0 +1,33 @@
+From 45bcb71107c9b25deb55829930847dfca3da7407 Mon Sep 17 00:00:00 2001
+From: Azure Linux Automation
+ <41898282+github-actions[bot]@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 00:18:27 +0000
+Subject: [PATCH] test: Give connections 60 seconds, not 60 ms, in
+ TestConnection.Multiple
+
+The comment says that each connection gets a timeout of 60 seconds,
+because many platforms cannot process so many connections quickly. But
+SRTO_CONNTIMEO takes milliseconds, so the test allowed only 60 ms. On a
+busy machine, some connections take longer, and the test fails.
+
+Downstream-only: written for Azure Linux, not submitted upstream.
+---
+ test/test_many_connections.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/test/test_many_connections.cpp b/test/test_many_connections.cpp
+index 29cd6bd..39b00fe 100644
+--- a/test/test_many_connections.cpp
++++ b/test/test_many_connections.cpp
+@@ -144,7 +144,7 @@ TEST_F(TestConnection, Multiple)
+ 
+         // Give it 60s timeout, many platforms fail to process
+         // so many connections in a short time.
+-        int conntimeo = 60;
++        int conntimeo = 60 * 1000;
+         srt_setsockflag(m_connections[i], SRTO_CONNTIMEO, &conntimeo, sizeof conntimeo);
+ 
+         SRTSOCKET connres = SRT_INVALID_SOCK;
+-- 
+2.56.1
+

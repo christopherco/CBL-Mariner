@@ -1,0 +1,8 @@
+[metadata]
+category = "azl-temp-workaround"
+upstream-status = "upstreamable"
+
+[[overlays]]
+description = "Give connections more time in TestEnforcedEncryption. On a busy machine, they can take longer than the 50 or 500 ms that the tests allowed."
+type = "patch-add"
+source = "../0006-test-enforced-encryption-busy-machine.patch"

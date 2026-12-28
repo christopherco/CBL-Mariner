@@ -1,0 +1,8 @@
+[metadata]
+category = "azl-temp-workaround"
+upstream-status = "upstreamable"
+
+[[overlays]]
+description = "Accept in the non-blocking cases B.2 to B.4 of TestEnforcedEncryption that the caller's rejection withdraws the socket before srt_accept() returns it, as the blocking cases do."
+type = "patch-add"
+source = "../0002-test-enforced-encryption-withdrawn-socket.patch"

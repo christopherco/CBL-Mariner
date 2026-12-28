@@ -1,0 +1,8 @@
+[metadata]
+category = "azl-temp-workaround"
+upstream-status = "upstreamable"
+
+[[overlays]]
+description = "Add the listener to the epoll container before the client connects in the ReuseAddr tests. SRT 1.5 does not report a connection that is already waiting at that time, so a fast client made these tests time out."
+type = "patch-add"
+source = "../0004-test-reuseaddr-watch-listener-first.patch"

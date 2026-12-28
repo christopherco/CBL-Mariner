@@ -1,0 +1,55 @@
+From 9c2aea087fa8953b891b78cab2ff55c2599f97b8 Mon Sep 17 00:00:00 2001
+From: Azure Linux Automation
+ <41898282+github-actions[bot]@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 17:57:49 +0000
+Subject: [PATCH] test: Watch the listener before the client connects in
+ ReuseAddr
+
+testAccept() started the client in another thread and only then added the
+listener to an epoll container. SRT 1.5 does not report a connection that
+is already waiting when the listener is added. If the client was faster,
+srt_epoll_wait() timed out after 10 seconds and the ReuseAddr test failed.
+
+Create the container and add the listener before the client starts, so that
+the order no longer depends on the scheduler.
+
+The library is fixed on the development branch for 1.6.0:
+https://github.com/Haivision/srt/commit/3a7b359cb6ac17b284386b8ea6e0aef4ebc4e551
+
+Downstream-only: written for Azure Linux, not submitted upstream.
+---
+ test/test_reuseaddr.cpp | 12 +++++++-----
+ 1 file changed, 7 insertions(+), 5 deletions(-)
+
+diff --git a/test/test_reuseaddr.cpp b/test/test_reuseaddr.cpp
+index 64d1c51..03559ea 100644
+--- a/test/test_reuseaddr.cpp
++++ b/test/test_reuseaddr.cpp
+@@ -301,17 +301,19 @@ protected:
+     {
+         MAKE_UNIQUE_SOCK(client_sock, "[T/S]connect", srt_create_socket());
+ 
++        // Do this before the client connects: a connection that is already
++        // waiting when the listener is added is not reported.
++        int server_pollid = srt_epoll_create();
++        int epoll_in = SRT_EPOLL_IN;
++        std::cout << "[T/S] Listener/binder sock @" << bindsock << " added to server_pollid\n";
++        srt_epoll_add_usock(server_pollid, bindsock, &epoll_in);
++
+         auto run = [this, &client_sock, ip, port, expect_success]() { clientSocket(client_sock, ip, port, expect_success); };
+ 
+         auto launched = std::async(std::launch::async, run);
+ 
+         AtReturnJoin<decltype(launched)> atreturn_join {launched};
+ 
+-        int server_pollid = srt_epoll_create();
+-        int epoll_in = SRT_EPOLL_IN;
+-        std::cout << "[T/S] Listener/binder sock @" << bindsock << " added to server_pollid\n";
+-        srt_epoll_add_usock(server_pollid, bindsock, &epoll_in);
+-
+         { // wait for connection from client
+             int rlen = 2;
+             SRTSOCKET read[2];
+-- 
+2.56.1
+

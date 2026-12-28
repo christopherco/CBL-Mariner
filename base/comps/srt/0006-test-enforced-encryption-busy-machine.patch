@@ -1,0 +1,88 @@
+From 1349aa697bb31c23172f5cfddb5bc9fa04fc98c5 Mon Sep 17 00:00:00 2001
+From: Azure Linux Automation
+ <41898282+github-actions[bot]@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 00:18:26 +0000
+Subject: [PATCH] test: Give the connection more time in TestEnforcedEncryption
+
+These tests wait for fixed times, which a busy machine can exceed:
+
+- The listener has to report a connection within 500 ms.
+- 50 ms after the listener has accepted it, the caller has to be
+  connected in the non-blocking cases. If the caller rejects the
+  connection instead, the accepted socket has to be broken by then.
+- The blocking cases close the listener 50 ms after the caller has
+  connected, although it may not have accepted the connection yet.
+
+Wait up to 5 seconds for each of these steps, if it is expected. With
+eight times as many busy processes as CPUs, 9 of 800 non-blocking tests
+failed without this change.
+
+Downstream-only: written for Azure Linux, not submitted upstream.
+---
+ test/test_enforced_encryption.cpp | 15 ++++++++++++---
+ 1 file changed, 12 insertions(+), 3 deletions(-)
+
+diff --git a/test/test_enforced_encryption.cpp b/test/test_enforced_encryption.cpp
+index cbd3792..c6477e0 100644
+--- a/test/test_enforced_encryption.cpp
++++ b/test/test_enforced_encryption.cpp
+@@ -351,6 +351,7 @@ public:
+ 
+         // Start testing
+         srt::sync::atomic<bool> caller_done;
++        srt::sync::atomic<bool> accept_done;
+         sockaddr_in sa;
+         memset(&sa, 0, sizeof sa);
+         sa.sin_family = AF_INET;
+@@ -373,6 +374,7 @@ public:
+             if (epoll_event == SRT_EPOLL_IN)
+             {
+                 accepted_socket = srt_accept(m_listener_socket, (sockaddr*)&client_address, &length);
++                accept_done = true;
+                 std::cout << "ACCEPT: done, result=" << accepted_socket << std::endl;
+             }
+             else
+@@ -423,6 +425,8 @@ public:
+ 
+                 if (expect.socket_state[CHECK_SOCKET_ACCEPTED] == SRTS_BROKEN)
+                 {
++                    for (int i = 0; i < 100 && srt_getsockstate(accepted_socket) < SRTS_BROKEN; ++i)
++                        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                     EXPECT_GE(srt_getsockstate(accepted_socket), SRTS_BROKEN);
+                 }
+                 else
+@@ -473,6 +477,9 @@ public:
+         // A caller socket, regardless of the mode, if it's not expected to be connected, check negatively.
+         if (expect.socket_state[CHECK_SOCKET_CALLER] == SRTS_CONNECTED)
+         {
++            // In the non-blocking mode, the caller can still be processing the response of the listener.
++            for (int i = 0; i < 100 && srt_getsockstate(m_caller_socket) == SRTS_CONNECTING; ++i)
++                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+             EXPECT_EQ(srt_getsockstate(m_caller_socket), SRTS_CONNECTED);
+         }
+         else
+@@ -537,8 +544,9 @@ public:
+         if (TCase::blocking)
+         {
+             // srt_accept() has no timeout, so we have to close the socket and wait for the thread to exit.
+-            // Just give it some time and close the socket.
+-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
++            // Just give it some time and close the socket. A connection can take longer on a busy machine.
++            for (int i = 0; i < 100 && (i == 0 || (expect.accept_ret == 0 && !accept_done)); ++i)
++                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+             ASSERT_NE(srt_close(m_listener_socket), SRT_ERROR);
+             m_listener_socket = SRT_INVALID_SOCK; // mark closed already
+             accepting_thread.join();
+@@ -603,7 +611,8 @@ int TestEnforcedEncryption::WaitOnEpoll<TestCaseNonBlocking>(const TestCaseNonBl
+     const auto& expect = tcase.expected_result;
+     const int default_len = 3;
+     SRT_EPOLL_EVENT ready[default_len];
+-    const int epoll_res = srt_epoll_uwait(m_pollid, ready, default_len, 500);
++    // A connection can take longer on a busy machine.
++    const int epoll_res = srt_epoll_uwait(m_pollid, ready, default_len, expect.epoll_wait_ret > 0 ? 5000 : 500);
+     std::cerr << "Epoll wait result: " << epoll_res;
+     if (epoll_res > 0)
+     {
+-- 
+2.56.1
+

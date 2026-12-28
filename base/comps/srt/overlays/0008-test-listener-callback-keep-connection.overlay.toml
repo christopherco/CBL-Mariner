@@ -1,0 +1,8 @@
+[metadata]
+category = "azl-temp-workaround"
+upstream-status = "upstreamable"
+
+[[overlays]]
+description = "Keep the connection open in the ListenerCallback tests until the client is done. The server closed it at once, so on a busy machine the client could fail to connect."
+type = "patch-add"
+source = "../0008-test-listener-callback-keep-connection.patch"

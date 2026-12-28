@@ -1,0 +1,8 @@
+[metadata]
+category = "azl-temp-workaround"
+upstream-status = "upstreamable"
+
+[[overlays]]
+description = "Draw more samples in SyncRandom.GenRandomInt, because its threshold rejected a correct random generator in about one of 1000 runs."
+type = "patch-add"
+source = "../0003-test-random-int-more-samples.patch"
