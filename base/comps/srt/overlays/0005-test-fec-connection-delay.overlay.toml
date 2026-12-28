@@ -1,0 +1,8 @@
+[metadata]
+category = "azl-temp-workaround"
+upstream-status = "upstreamable"
+
+[[overlays]]
+description = "Delay the client in TestFEC.Connection by one second, as the other connection tests in this file do. After only 1 ms it could connect before srt_accept_bond() watched the listener, which SRT 1.5 does not report."
+type = "patch-add"
+source = "../0005-test-fec-connection-delay.patch"

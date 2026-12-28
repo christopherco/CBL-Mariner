@@ -1,0 +1,42 @@
+From def230209c50df7c2f6024f5235ac051ebdc3a25 Mon Sep 17 00:00:00 2001
+From: Azure Linux Automation
+ <41898282+github-actions[bot]@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 15:10:11 +0000
+Subject: [PATCH] test: Use more samples in SyncRandom.GenRandomInt
+
+The test drew 2048 values for 64 buckets, 32 for each on average, and
+required at least 12 in every bucket. A correct uniform generator with a
+random seed misses that in about one of 1000 runs.
+
+Draw 8192 values, 128 for each bucket on average, and require half of the
+average. This is stricter than before in proportion, and chance deviations
+no longer reach it in practice.
+
+Downstream-only: written for Azure Linux, not submitted upstream.
+---
+ test/test_sync.cpp | 5 ++---
+ 1 file changed, 2 insertions(+), 3 deletions(-)
+
+diff --git a/test/test_sync.cpp b/test/test_sync.cpp
+index ffbbc2b..220f89e 100644
+--- a/test/test_sync.cpp
++++ b/test/test_sync.cpp
+@@ -154,7 +154,7 @@ TEST(SyncRandom, GenRandomInt)
+     array<size_t, 64> mn = {};
+ 
+     // Check generated values are in the specified range.
+-    const size_t n = 2048;
++    const size_t n = 8192;
+     for (size_t i = 0; i < n; ++i)
+     {
+         const int rand_val = genRandomInt(0, int(mn.size()) - 1);
+@@ -166,8 +166,7 @@ TEST(SyncRandom, GenRandomInt)
+     // Check the distribution is more or less uniform.
+     // 100% uniform if each value is generated (n / (2 * mn.size())) times.
+     // We expect at least half of that value for a random uniform distribution.
+-    ASSERT_GT(n / (2 * mn.size()), 4u);
+-    const size_t min_value = n / (2 * mn.size()) - 4u; // Subtracting 4 to tolerate possible deviations.
++    const size_t min_value = n / (2 * mn.size());
+     for (size_t i = 0; i < mn.size(); ++i)
+     {
+         EXPECT_GE(mn[i], min_value) << "i=" << i << ". Ok-ish if the count is non-zero.";

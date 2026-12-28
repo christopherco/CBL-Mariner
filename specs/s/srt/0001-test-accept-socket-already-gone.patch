@@ -1,0 +1,86 @@
+From 308a3a318d2850f60da953561b4dd8f8e37076d8 Mon Sep 17 00:00:00 2001
+From: Azure Linux Automation
+ <41898282+github-actions[bot]@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 00:18:25 +0000
+Subject: [PATCH] test: Accept a socket that is already gone when closing it
+
+If the peer closes first, the connection breaks, and the garbage
+collector of the library removes the socket. If it does that after
+srt_close() has checked the state of the socket and before it closes it,
+srt_close() fails with SRT_EINVSOCK. The comment in UniqueSocket::close()
+describes this case and says that it is not a problem. But the check
+below it does the opposite: it fails for this error and accepts all
+others. Three other places in the tests accept no error at all.
+
+Accept only this error in all four places. A delay at that point in
+srt_close() makes them fail reliably without this change.
+
+Downstream-only: written for Azure Linux, not submitted upstream.
+---
+ test/test_control_packets.cpp   | 4 +++-
+ test/test_file_transmission.cpp | 4 +++-
+ test/test_main.cpp              | 2 +-
+ test/test_socket_options.cpp    | 4 +++-
+ 4 files changed, 10 insertions(+), 4 deletions(-)
+
+diff --git a/test/test_control_packets.cpp b/test/test_control_packets.cpp
+index c588b8a..399bb9a 100644
+--- a/test/test_control_packets.cpp
++++ b/test/test_control_packets.cpp
+@@ -40,7 +40,9 @@ public:
+         if (sockid == SRT_INVALID_SOCK)
+             return;
+ 
+-        EXPECT_NE(srt_close(sockid), SRT_ERROR);
++        // The library can have removed the socket already, because the peer closed first.
++        if (srt_close(sockid) == SRT_ERROR)
++            EXPECT_EQ(srt_getlasterror(NULL), SRT_EINVSOCK) << srt_getlasterror_str();
+         sockid = SRT_INVALID_SOCK;
+     }
+ 
+diff --git a/test/test_file_transmission.cpp b/test/test_file_transmission.cpp
+index e7140bf..4b37bb1 100644
+--- a/test/test_file_transmission.cpp
++++ b/test/test_file_transmission.cpp
+@@ -143,7 +143,9 @@ TEST(Transmission, FileUpload)
+         }
+         std::cout << "[A] Closing socket\n";
+ 
+-        EXPECT_NE(srt_close(accepted_sock), SRT_ERROR);
++        // The library can have removed the socket already, because the peer closed first.
++        if (srt_close(accepted_sock) == SRT_ERROR)
++            EXPECT_EQ(srt_getlasterror(NULL), SRT_EINVSOCK) << srt_getlasterror_str();
+ 
+         std::cout << "[A] Exit\n";
+         thread_exit = true;
+diff --git a/test/test_main.cpp b/test/test_main.cpp
+index 701a867..4d8f481 100644
+--- a/test/test_main.cpp
++++ b/test/test_main.cpp
+@@ -205,7 +205,7 @@ void UniqueSocket::close()
+     // EXPECT_NE(srt_close(sock), SRT_ERROR) << lab << " CREATED: "<< f << ":" << l;
+     if (close_result == SRT_ERROR)
+     {
+-        EXPECT_NE(close_error, SRT_EINVSOCK) << lab << " CREATED: "<< f << ":" << l;
++        EXPECT_EQ(close_error, SRT_EINVSOCK) << lab << " CREATED: "<< f << ":" << l;
+     }
+     else
+     {
+diff --git a/test/test_socket_options.cpp b/test/test_socket_options.cpp
+index 67a3001..2cd180b 100644
+--- a/test/test_socket_options.cpp
++++ b/test/test_socket_options.cpp
+@@ -92,7 +92,9 @@ public:
+     {
+         // Code here will be called just after the test completes.
+         // OK to throw exceptions from here if needed.
+-        EXPECT_NE(srt_close(m_caller_sock), SRT_ERROR);
++        // The library can have removed the socket already, because the peer closed first.
++        if (srt_close(m_caller_sock) == SRT_ERROR)
++            EXPECT_EQ(srt_getlasterror(NULL), SRT_EINVSOCK) << srt_getlasterror_str();
+         EXPECT_NE(srt_close(m_listen_sock), SRT_ERROR);
+     }
+ };
+-- 
+2.56.1
+

@@ -1,0 +1,41 @@
+From 87a6c6f3ae99bc05c69ad74b8752d3336d6239ee Mon Sep 17 00:00:00 2001
+From: Azure Linux Automation
+ <41898282+github-actions[bot]@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 17:57:49 +0000
+Subject: [PATCH] test: Delay the client in TestFEC.Connection as in the other
+ tests
+
+The TestFEC connection tests delay srt_connect(), so that srt_accept_bond()
+can add the listener to its epoll container first. SRT 1.5 does not report
+a connection that is already waiting at that time, as the comment in
+spawn_connect() explains. TestFEC.Connection asked for a delay of only 1 ms.
+If the client was faster, srt_accept_bond() returned an error after its
+timeout of 5 seconds.
+
+Use the default delay of 1000 ms, as the other tests in this file do.
+
+The library is fixed on the development branch for 1.6.0, where the tests no
+longer need the delay:
+https://github.com/Haivision/srt/commit/3a7b359cb6ac17b284386b8ea6e0aef4ebc4e551
+
+Downstream-only: written for Azure Linux, not submitted upstream.
+---
+ test/test_fec_rebuilding.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/test/test_fec_rebuilding.cpp b/test/test_fec_rebuilding.cpp
+index f73ee85..07ac264 100644
+--- a/test/test_fec_rebuilding.cpp
++++ b/test/test_fec_rebuilding.cpp
+@@ -312,7 +312,7 @@ TEST(TestFEC, Connection)
+ 
+     EXPECT_NE(srt_listen(l, 1), -1);
+ 
+-    auto connect_res = spawn_connect(s, sa, 1);
++    auto connect_res = spawn_connect(s, sa);
+ 
+     // Make sure that the async call to srt_connect() is already kicked.
+     std::this_thread::yield();
+-- 
+2.56.1
+

@@ -1,0 +1,8 @@
+[metadata]
+category = "azl-temp-workaround"
+upstream-status = "upstreamable"
+
+[[overlays]]
+description = "Accept in the tests that the library has already removed a broken socket when a test closes it. A comment in the tests calls that harmless, but any test that closes its sockets could fail for it at random."
+type = "patch-add"
+source = "../0001-test-accept-socket-already-gone.patch"

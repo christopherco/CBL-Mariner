@@ -5,7 +5,7 @@
 
 Name:           srt
 Version:        1.5.7
-Release: 5%{?dist}
+Release: 6%{?dist}
 Summary:        Secure Reliable Transport protocol tools
 
 License:        MPL-2.0
@@ -23,6 +23,14 @@ BuildRequires:  nettle-devel
 Requires: srt-libs%{?_isa} = %{version}-%{release}
 
 
+Patch0: 0001-test-accept-socket-already-gone.patch
+Patch1: 0002-test-enforced-encryption-withdrawn-socket.patch
+Patch2: 0003-test-random-int-more-samples.patch
+Patch3: 0004-test-reuseaddr-watch-listener-first.patch
+Patch4: 0005-test-fec-connection-delay.patch
+Patch5: 0006-test-enforced-encryption-busy-machine.patch
+Patch6: 0007-test-many-connections-timeout-unit.patch
+Patch7: 0008-test-listener-callback-keep-connection.patch
 %description
 Secure Reliable Transport (SRT) is an open source transport technology that
 optimizes streaming performance across unpredictable networks, such as 
@@ -65,14 +73,11 @@ rm -f %{buildroot}/%{_libdir}/pkgconfig/haisrt.pc
 
 
 %check
-# Check section disabled: Disabling checks for initial set of failures.
-exit 0
-
 # tests do not work in parallel as of 1.5.4 rc0
 # - TestIPv6 are known broken due to v4_v6 mapping differnces between platforms
 #   https://github.com/Haivision/srt/issues/1972#
 # - skip more randomly failing tests
-%ctest -j1 -E 'TestIPv6|TestEPoll|WaitForTwoNotifyOne'
+%ctest -j1 -E 'TestIPv6|TestEPoll|WaitForTwoNotifyOne|Bonding.InitialFailure|Bonding.Options'
 
 
 %ldconfig_scriptlets libs

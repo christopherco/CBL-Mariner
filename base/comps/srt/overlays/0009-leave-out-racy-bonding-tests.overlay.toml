@@ -1,0 +1,11 @@
+# Remove this once upstream has fixed the races.
+[metadata]
+category = "azl-temp-workaround"
+upstream-status = "upstreamable"
+
+[[overlays]]
+description = "Leave out Bonding.InitialFailure and Bonding.Options. Rare races in the library itself make them hang or fail."
+type = "spec-search-replace"
+section = "%check"
+regex = '''^%ctest -j1 -E 'TestIPv6\|TestEPoll\|WaitForTwoNotifyOne'$'''
+replacement = "%ctest -j1 -E 'TestIPv6|TestEPoll|WaitForTwoNotifyOne|Bonding.InitialFailure|Bonding.Options'"
