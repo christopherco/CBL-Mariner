@@ -87,10 +87,8 @@ def published(*, headers: bool) -> Builds:
             packages = patiently(load).packages
         for package in packages:
             if headers:
-                found = any(
-                    kind == "" and is_header(package.name, f"{directory}{file}")
-                    for kind, directory, file in (f[:3] for f in package.files)
-                )
+                paths = (f"{entry[1]}{entry[2]}" for entry in package.files if entry[0] not in {"dir", "ghost"})
+                found = any(is_header(package.name, path) for path in paths)
                 # The file lists of everything need a lot of memory.
                 package.files = []
                 if not found:
@@ -213,6 +211,8 @@ def collect_metadata() -> dict[str, Any]:
 def main() -> int:
     """Collect one kind of data."""
     result = {"headers": collect_headers, "metadata": collect_metadata}[sys.argv[1]]()
+    if not result["updates"]:
+        raise ValueError("there is no update at all, so something is wrong with the list of packages")
     (DATA / "collected.json").write_text(json.dumps(result), encoding="utf-8")
     print(result, flush=True)
     return 0
