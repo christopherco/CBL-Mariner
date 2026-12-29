@@ -89,6 +89,12 @@ jobs:
           pull-request: ${{ inputs.pull_request }}
           credits: ${{ needs.agent.outputs.aic }} ${{ needs.detection.outputs.aic }}
 pre-agent-steps:
+  # gh-aw 1.4.8 cannot reach the tools below while no container uses Docker's standard network:
+  # https://github.com/github/gh-aw/issues/91396. From gh-aw 1.4.9 on, this step can go.
+  - name: Activate Docker's network for the tools
+    run: |
+      sudo ip link add keep-docker0 type dummy
+      sudo ip link set keep-docker0 master docker0 up
   - name: Switch to the base of the pull request
     env:
       BASE_SHA: ${{ needs.packages.outputs.base_sha }}
