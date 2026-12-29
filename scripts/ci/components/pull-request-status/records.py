@@ -15,6 +15,7 @@ import re
 import zipfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from github import api, repository, request
@@ -57,6 +58,9 @@ WORKFLOWS = {
     "repeat-pull-request-tests.yml": Workflow("Repeat Pull Request Tests", "tests", "repeat"),
     "check-compatibility.lock.yml": Workflow("Check Compatibility", "compatibility", "script"),
 }
+
+# This version of the repository may not have this one yet.
+REPEAT = Path(__file__).resolve().parents[4] / ".github/workflows/repeat-pull-request-tests.yml"
 
 # The form of status.json, which `report.py status` writes. A field in a tuple can be missing. If
 # there is None in the tuple, it can be null instead.

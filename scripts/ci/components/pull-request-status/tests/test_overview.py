@@ -8,6 +8,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 import pytest
+import records
 from data import Pull
 from overview import LABELS, Overview
 from samples import HEAD, OLDER, make_record, make_test
@@ -304,6 +305,16 @@ def test_run_for_an_older_commit_does_not_win(tmp_path: Path) -> None:
     overview = _overview(tmp_path, make_record(1), late)
     assert overview.title == "✅ nothing new found: PR 7 fix(foo): bar"
     assert overview.newest["tests"]["run"] == 1
+
+
+def test_repeats_are_only_promised_if_there_are_any(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The workflow comes later than this one, and a merged pull request gets no new commits."""
+    monkeypatch.setattr(records, "REPEAT", tmp_path / "repeat.yml")
+    promise = "After a new commit, the tests of the earlier runs repeat by themselves"
+    assert promise not in _overview(tmp_path, make_record(1)).body
+    records.REPEAT.touch()
+    assert promise in _overview(tmp_path, make_record(1)).body
+    assert promise not in _overview(tmp_path, make_record(1), state="merged").body
 
 
 def test_text_fits_into_an_issue(tmp_path: Path) -> None:

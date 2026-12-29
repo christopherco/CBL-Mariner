@@ -10,11 +10,11 @@ from __future__ import annotations
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+import records
 from github import repository
 from issue import TITLE_LIMIT, first_line, reference
 from markup import QUIET_HOST, inline, one_line, quiet
 from problems import ICONS, STATES, find, in_order, label, newest
-from records import ARCHITECTURES
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -296,14 +296,14 @@ class Overview:
             rank = min(map(list(ICONS).index, levels or {"unknown"}))
             row = (
                 f"`{name}`{' (unstable)' if unstable else ''}",
-                *(self._outcome(results.get(arch)) for arch in ARCHITECTURES),
+                *(self._outcome(results.get(arch)) for arch in records.ARCHITECTURES),
                 " ".join(map(self._commit, dict.fromkeys(result["commit"] for result in results.values()))),
                 inline(test["reason"], in_table=True),
             )
             rows.append((rank > 0, not unstable, rank, row))
         # Those that are equally bad stay in the order in which they ran.
         rows.sort(key=lambda row: row[:3])
-        table = [("Test", *ARCHITECTURES, "Commit", "What it checks"), ("---",) * 5, *(row for *_, row in rows)]
+        table = [("Test", *records.ARCHITECTURES, "Commit", "What it checks"), ("---",) * 5, *(row for *_, row in rows)]
         lines = [f"<details><summary>{counted(len(rows), 'test')}, each with its newest result</summary>", ""]
         for number, row in enumerate(table):
             line = f"| {' | '.join(row)} |"
@@ -328,13 +328,17 @@ class Overview:
         """Say how to run the tests again."""
         actions = f"{QUIET_HOST}/{repository()}/actions/workflows"
         test = f"[Test Upstream Pull Request]({actions}/test-upstream-pull-request.lock.yml)"
-        repeat = f"[Repeat Pull Request Tests]({actions}/repeat-pull-request-tests.yml)"
-        return (
+        text = (
             f"- To let an agent look for new problems, start {test} with the number {self.pull.number}. After the "
-            "build, that takes from 20 minutes to two hours, and up to 500 AI credits.\n"
-            "- After a new commit, the tests of the earlier runs repeat by themselves, without AI. "
-            f"{repeat} starts that by hand."
+            "build, that takes from 20 minutes to two hours, and up to 500 AI credits."
         )
+        if self.is_open and records.REPEAT.exists():
+            repeat = f"[Repeat Pull Request Tests]({actions}/{records.REPEAT.name})"
+            text += (
+                "\n- After a new commit, the tests of the earlier runs repeat by themselves, without AI. "
+                f"{repeat} starts that by hand."
+            )
+        return text
 
     def _page(self) -> str:
         """Link to the page of the workflow that writes the issue."""

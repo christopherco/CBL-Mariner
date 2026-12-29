@@ -105,7 +105,7 @@ def remote(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: FakeGitHub) ->
         lambda _root, _remote, branch: Data(tmp_path / f"data-{len(list(tmp_path.iterdir()))}", path, branch),
     )
     monkeypatch.setattr("sys.argv", ["status.py"])
-    monkeypatch.setattr(status, "REPEAT", tmp_path / REPEAT)
+    monkeypatch.setattr(status.records, "REPEAT", tmp_path / REPEAT)
     pull = {
         "title": "fix(foo): bar",
         "user": {"login": "someone"},
