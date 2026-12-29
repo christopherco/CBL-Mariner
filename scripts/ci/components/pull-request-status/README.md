@@ -54,8 +54,8 @@ Each call handles everything that is new:
   has replaced them. They change nothing else. If somebody canceled one, it is left out.
 - **Outdated:** the newest run of a workflow is about another commit than the newest one of the
   pull request. The compatibility check does not repeat by itself.
-- **Repeats:** each new commit is tested once, with a second attempt an hour later if that ends
-  without a result. If somebody cancels the run, that is final. If an agent adds tests for an
+- **Repeats:** each new commit is tested once, with a second attempt an hour later if that does
+  not finish. If somebody cancels the run, that is final. If an agent adds tests for an
   older commit in the meantime, they are repeated once more.
 - **Other people:** an issue only shows up on the pull requests of the owner of this repository.
   Nothing else may mention anybody or leave a trace elsewhere. GitHub's own renderer checks

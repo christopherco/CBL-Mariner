@@ -194,7 +194,8 @@ def needs_repeat(pull: Pull, running: list[dict[str, Any]]) -> bool:
     head, tests = pull.info["head"], [run for run in pull.runs if run["workflow"] == "tests"]
     if pull.info["state"] != "open" or not pull.tests:
         return False
-    if any(run["commit"] == head for run in tests):
+    # What kept a repeat from finishing may be over an hour later.
+    if any(run["commit"] == head and (run["complete"] or run["mode"] != "repeat") for run in tests):
         # Since the last repeat, an agent that was still busy with an older commit can have added tests.
         others = [run for run in tests if run["commit"] != head and run["mode"] == "agent" and not run["held_back"]]
         if not pull.last_repeat or not any(run["finished"] > pull.last_repeat for run in others):

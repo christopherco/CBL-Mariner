@@ -72,6 +72,23 @@ def test_tests_repeat_only_when_that_makes_sense(
     assert status.needs_repeat(pull, active) == expected
 
 
+def test_incomplete_repeat_gets_a_second_attempt(tmp_path: Path) -> None:
+    """Try again if an outage kept it from finishing, but accept what an agent has seen."""
+    pull = Pull(tmp_path, NAME, 7)
+    pull.info |= {"state": "open", "head": HEAD, "trusted": True, "repeats": [_attempt(0.5) | {"run": 2}]}
+    pull.add(make_record(1, commit=OLDER), {"new": both(b"echo")})
+    pull.add(make_record(2, mode="repeat", complete=False), {})
+    assert not status.needs_repeat(pull, []), "whatever is wrong may last for a while"
+    pull.info["repeats"] = [_attempt(3) | {"run": 2}]
+    assert status.needs_repeat(pull, [])
+    pull.info["repeats"].append(_attempt(1.5) | {"run": 3})
+    pull.add(make_record(3, mode="repeat", complete=False), {})
+    assert not status.needs_repeat(pull, []), "twice is enough"
+    pull.info["repeats"].pop()
+    pull.add(make_record(4, complete=False), {})
+    assert not status.needs_repeat(pull, []), "the agent has said why"
+
+
 def test_tests_that_come_later_run_with_the_newest_commit_too(tmp_path: Path) -> None:
     """Repeat again if an agent that was busy with an older commit has added tests, but only once."""
     pull = Pull(tmp_path, NAME, 7)
