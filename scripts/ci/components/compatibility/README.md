@@ -10,6 +10,7 @@ customers can already install, and reports what the PR would break.
 Choose Actions, "Check Compatibility", "Run workflow", and enter the number of a PR in
 `microsoft/azurelinux` or a link to a PR there or in this fork. The PR has to be for `4.0`,
 can be open, closed or merged, and can change up to five components, but not the kernel.
+Without the option `explain`, no AI runs, and the report says how to get an explanation later.
 
 Every checked PR has one report issue, which a later run updates. It is open as long as
 somebody has to look at it:
@@ -28,6 +29,11 @@ If the check could not finish, a script says so at the top of the comment.
 A PR that changes no package ends green right away. That includes one that only changes the
 publish channels: its effect comes with the next build of these packages, and this check
 does not see it.
+
+If a PR changes files of a package in `base/comps/`, but neither its spec in `specs/` nor its
+lock file, the author probably forgot `azldev comp update` and `azldev comp render`. The report
+or, without one, the run says so. This does not change the result, because the builds in
+production only go by these two as well.
 
 ## How it works
 
@@ -62,6 +68,12 @@ That is normal for some gems in `ruby`, but it is a FAIL if it applies to a whol
 If a new package obsoletes one of another component, dnf replaces that one. This needs a review,
 but the old package does not count as broken as well.
 
+If a Rust crate drops an optional feature, the package for it disappears, such as
+`rust-cssparser+dummy_match_byte-devel`. That is only listed as long as the package of the crate
+itself stays: customers do not install these, and what needs one to build is found by another
+check. The updates with dnf leave these packages out, because they need exactly the old version of
+their crate, and dnf would hold that back.
+
 Not everything that a public library exports is public:
 
 - Many libraries export internal functions by accident. If no public header mentions one or the
@@ -79,12 +91,15 @@ Not everything that a public library exports is public:
 - If the version of a symbol has PRIVATE or INTERNAL in its name, a break is only listed,
   unless a package of another component imports the symbol. gdal, for example, uses one of the
   private functions of json-c.
-- If only old versions of symbols changed, a break counts, but the report says that programs
-  which were built with the published package do not use them. libkcapi, for example, keeps a
-  version of `kcapi_md_sha256` for programs that are older than that.
+- If only old versions of symbols changed, the report says that programs which were built with
+  the published package do not use them. A lost one is a FAIL nevertheless. A changed type only
+  needs a review, unless a published package still uses such a version. libkcapi, for example,
+  keeps a version of `kcapi_md_sha256` for programs that are older than that.
 - If symbols get a version for the first time, as in wasmedge, programs still find them. But
   libabigail takes them for others and compares nothing. So it gets a description of both
-  libraries without these versions.
+  libraries without these versions. It does the same with a version that is no longer the default,
+  for example if glibc gets a new version of a function and keeps the old one for existing
+  programs. Then both descriptions say that it is not the default.
 
 Headers are compared by their words, because no tool can see in a library that a macro or an
 inline function changed. What counts is what programs get:
@@ -169,7 +184,8 @@ worked together with before, so the check "Dependencies of other packages" asks 
 
 After editing the workflow, run `gh aw compile check-compatibility` and commit the lock file
 with it. To run it from another branch, add `--ref <branch>` to
-`gh workflow run check-compatibility.lock.yml -f pull_request=<number>`.
+`gh workflow run check-compatibility.lock.yml -f pull_request=<number>`. To run it without an AI,
+add `-f explain=false`.
 
 ## Tests
 

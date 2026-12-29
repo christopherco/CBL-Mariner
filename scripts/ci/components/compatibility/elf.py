@@ -5,15 +5,22 @@
 from __future__ import annotations
 
 import re
+import signal
 import subprocess
+import tempfile
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING
+
+from markup import code
+from problems import UnfinishedError
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
-    from pathlib import Path
 
 MAGIC = b"\x7fELF"
+# Static libraries start with one of these. Some files with such a name are a text for the linker instead.
+ARCHIVES = (b"!<arch>\n", b"!<thin>\n")
 BUILD_IDS = "usr/lib/debug/.build-id"
 # The linker adds these to every library.
 LINKER_SYMBOLS = {"_init", "_fini", "_edata", "_end", "__bss_start"}
@@ -74,12 +81,17 @@ def _output(*command: str, check: bool = True) -> str:
     return subprocess.run(command, check=check, capture_output=True, encoding="utf-8", errors="replace").stdout
 
 
-def is_elf(path: Path) -> bool:
-    """Tell whether this is an existing program, library or debug file."""
+def _starts_with(path: Path, *starts: bytes) -> bool:
+    """Tell whether this is an existing file that starts with one of these."""
     if not path.is_file():
         return False
     with path.open("rb") as stream:
-        return stream.read(len(MAGIC)) == MAGIC
+        return stream.read(max(map(len, starts))).startswith(starts)
+
+
+def is_elf(path: Path) -> bool:
+    """Tell whether this is an existing program, library or debug file."""
+    return _starts_with(path, MAGIC)
 
 
 def read(path: Path) -> Elf | None:
@@ -123,8 +135,7 @@ def imports(paths: Iterable[Path]) -> set[str]:
     A program that uses a variable usually has a copy of it, which the loader fills. So the symbol is not undefined.
     """
     symbols = set()
-    for path in paths:
-        # nm fails on files that use no shared library, which therefore need no symbols.
+    for path in filter(is_elf, paths):
         symbols |= {line.split()[-1] for line in _lines("nm", "--dynamic", "--undefined-only", str(path))}
         symbols |= {match[1] for match in map(COPY.search, _lines("readelf", "--wide", "--relocs", str(path))) if match}
     return {symbol.replace("@@", "@") for symbol in symbols}
@@ -132,12 +143,14 @@ def imports(paths: Iterable[Path]) -> set[str]:
 
 def exports(paths: Iterable[Path]) -> set[str]:
     """List the names that ELF files have for others, without versions."""
-    lines = (line for path in paths for line in _lines("nm", "--dynamic", "--defined-only", str(path)))
+    lines = (line for path in filter(is_elf, paths) for line in _lines("nm", "--dynamic", "--defined-only", str(path)))
     return {plain(line.split()[-1]) for line in lines}
 
 
 def static_imports(library: Path) -> set[str]:
     """List the symbols that a static library needs, apart from those that it has itself."""
+    if not _starts_with(library, *ARCHIVES):
+        return set()
     needed, own = (
         # The other lines name the parts of the library, or are empty.
         {line.split()[-1] for line in _lines("nm", f"--{kind}-only", str(library)) if len(line.split()) > 1}
@@ -147,11 +160,25 @@ def static_imports(library: Path) -> set[str]:
 
 
 def _lines(*command: str) -> Iterator[str]:
-    """Run a command and go through its output, which can be very long. If the command fails, there is less of it."""
-    with subprocess.Popen(
-        command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf-8", errors="replace"
-    ) as process:
-        yield from process.stdout or ()
+    """Run a tool on a file, which comes last, and go through its output, which can be very long.
+
+    If the tool fails, symbols can be missing, so that ends the check. The loader does not read everything that these
+    tools need, so it can still start a damaged program.
+    """
+    with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as complaints:
+        with subprocess.Popen(
+            command, stdout=subprocess.PIPE, stderr=complaints, encoding="utf-8", errors="replace"
+        ) as process:
+            yield from process.stdout or ()
+        complaints.seek(0)
+        text = complaints.read().strip()
+    status = process.returncode
+    # Some versions of nm fail if a file uses no shared library.
+    if status and not (text and all(line.endswith(": no symbols") for line in text.splitlines())):
+        reason = f"exit code {status}" + (f", {code(text[-300:])}" if text else "")
+        if status == -signal.SIGKILL:
+            reason = "it probably needed too much memory"
+        raise UnfinishedError(f"{code(command[0])} could not read {code(Path(command[-1]).name)}: {reason}")
 
 
 def demangle(symbols: Iterable[str], language: str = "auto") -> dict[str, str]:

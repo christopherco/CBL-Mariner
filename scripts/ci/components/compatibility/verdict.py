@@ -55,7 +55,7 @@ class Check:
         """The result of this check alone."""
         if self.skipped:
             return SKIPPED
-        reached = {finding.rule.level.upper() for finding in self.findings} | {"PASS"}
+        reached = {finding.level.upper() for finding in self.findings} | {"PASS"}
         reached |= {"INCONCLUSIVE"} if self.unfinished else set()
         return next(result for result in RESULTS if result in reached)
 
@@ -67,7 +67,7 @@ class Architecture:
     checks: dict[str, Check] = field(
         default_factory=lambda: {name: Check(unfinished=["The comparison did not run."]) for name in TITLES}
     )
-    versions: dict[str, dict[str, str]] = field(default_factory=dict)
+    versions: dict[str, dict[str, Any]] = field(default_factory=dict)
     logs: dict[str, str] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
     evidence: dict[str, Any] = field(default_factory=dict)
@@ -91,6 +91,8 @@ def _finding(raw: dict[str, Any]) -> Finding:
         unchecked=int(raw["unchecked"]),
         unknown=sentence(raw["unknown"]),
         is_ambiguous=raw["is_ambiguous"] is True,
+        variables=[str(symbol) for symbol in raw.get("variables", ())],
+        described=[str(symbol) for symbol in raw.get("described", ())],
     )
 
 
@@ -157,6 +159,8 @@ def _comparison(data: dict[str, Any], arch: str) -> Architecture:
     result = Architecture(
         versions={
             str(name): {str(side): str(entry["version"]) for side, entry in sides.items()}
+            # Whether the build with a merged PR is not published yet.
+            | {"pending": "after" in sides and ("now" not in sides or sides["now"].get("is_older") is True)}
             for name, sides in data["versions"].items()
         },
         evidence={
@@ -197,7 +201,7 @@ def _merge(findings: Iterable[tuple[str, Finding]]) -> list[dict[str, Any]]:
         merged.setdefault((finding.kind, finding.package, finding.subject), []).append((arch, finding))
     kinds = list(KINDS)
     result = []
-    for key in sorted(merged, key=lambda k: (LEVELS.index(KINDS[k[0]].level), kinds.index(k[0]), k)):
+    for key in sorted(merged, key=lambda k: (kinds.index(k[0]), k)):
         items: dict[tuple[str, str], list[str]] = {}
         users: dict[str, set[str]] = {}
         for arch, finding in merged[key]:
@@ -211,10 +215,24 @@ def _merge(findings: Iterable[tuple[str, Finding]]) -> list[dict[str, Any]]:
         unlinked = [set(finding.unlinked) for _, finding in merged[key] if finding.unlinked is not None]
         linked = set().union(*(finding.users.keys() - {*(finding.unlinked or ())} for _, finding in merged[key]))
         outdated = [set(finding.outdated) for _, finding in merged[key]]
-        total = Finding(*key, items=sorted(items), outdated=sorted(set().union(*outdated)) if all(outdated) else [])
+        symbols, variables, described = (
+            sorted({symbol for _, finding in merged[key] for symbol in getattr(finding, name)})
+            for name in ("symbols", "variables", "described")
+        )
+        total = Finding(
+            *key,
+            items=sorted(items),
+            symbols=symbols,
+            variables=variables,
+            described=described,
+            users={name: sorted(used) for name, used in sorted(users.items())},
+            outdated=sorted(set().union(*outdated)) if all(outdated) else [],
+            unknown=next((finding.unknown for _, finding in merged[key] if finding.unknown), ""),
+            is_ambiguous=any(finding.is_ambiguous for _, finding in merged[key]),
+        )
         result.append(
             {
-                "level": total.rule.level,
+                "level": total.level,
                 "check": total.rule.check,
                 "kind": total.kind,
                 "title": total.title,
@@ -226,39 +244,48 @@ def _merge(findings: Iterable[tuple[str, Finding]]) -> list[dict[str, Any]]:
                     {"name": name, "detail": detail, "architectures": items[name, detail]}
                     for name, detail in total.items
                 ],
-                "symbols": sorted({symbol for _, finding in merged[key] for symbol in finding.symbols}),
+                "symbols": total.symbols,
+                "variables": total.variables,
+                "described": total.described,
                 "outdated": total.outdated,
-                "users": {name: sorted(used) for name, used in sorted(users.items())},
+                "users": total.users,
                 "unlinked": sorted(set().union(*unlinked) - linked) if unlinked else None,
                 "unchecked": max(finding.unchecked for _, finding in merged[key]),
                 "customers": total.customers,
                 "today": {name: all(works) for name, works in sorted(today.items())},
-                "unknown": next((finding.unknown for _, finding in merged[key] if finding.unknown), ""),
-                "is_ambiguous": any(finding.is_ambiguous for _, finding in merged[key]),
+                "unknown": total.unknown,
+                "is_ambiguous": total.is_ambiguous,
             }
         )
-    return result
+    return sorted(result, key=lambda finding: LEVELS.index(finding["level"]))
 
 
-def _reason(result: str, findings: list[dict[str, Any]], problems: list[tuple[str, str, str]]) -> str:
+def _reason(result: dict[str, Any], problems: list[tuple[str, str, str]]) -> str:
     """Say in one sentence why this is the result."""
-    if result == "PASS":
-        return "No check found a compatibility problem."
-    if result == "INCONCLUSIVE":
+    findings, has_notes = result["findings"], bool(result["notes"])
+    if result["result"] == "PASS":
+        if result["existing"]:
+            ending = ", and the report has notes to read" if has_notes else ""
+            return f"No check found a new problem, but 4.0 already has some without this PR{ending}."
+        # A note can ask for something, such as an order for the builds.
+        ending = "but read the notes in the report" if has_notes else "so there is nothing to do"
+        return f"No check found a problem, {ending}."
+    if result["result"] == "INCONCLUSIVE":
         first, text, _ = problems[0]
         checks, architectures = (dict.fromkeys(p[part] for p in problems if p[1] == text) for part in (0, 2))
         # What stops all of them is no problem of the first one.
         title = "" if first == "builds" or CHECKS.keys() <= checks.keys() else f"{TITLES[first]}: "
         return f"{title}{text.removesuffix('.')} on {' and '.join(architectures)}."
-    same = [finding["title"] for finding in findings if finding["level"].upper() == result]
-    more = len(same) - 1
-    others = f" (and {more} more such finding{'s' * (more != 1)})" if more else ""
-    return f"{same[0]}{others}."
+    more = len(findings) - 1
+    others = f" (and {counted(more, 'more finding')})" if more else ""
+    return f"{findings[0]['title']}{others}."
 
 
 def decide(plan: dict[str, Any], comparisons: Path) -> dict[str, Any]:
     """Combine the plan and the comparisons into the final result."""
-    components = {name: {"change": change} for name, change in plan.get("components", {}).items()}
+    components: dict[str, dict[str, Any]] = {
+        name: {"change": change, "versions": {}} for name, change in plan.get("components", {}).items()
+    }
     result: dict[str, Any] = {
         "pull_request": {key: plan.get(key) for key in ("repository", "number", "title", "state", "head")},
         "commits": {key: plan.get(key) for key in ("before", "after")},
@@ -267,7 +294,7 @@ def decide(plan: dict[str, Any], comparisons: Path) -> dict[str, Any]:
         "components": components,
         "checks": {},
         "logs": [],
-        "notes": [],
+        "notes": [*plan.get("notes", ())],
         "evidence": {},
     }
     if problem := plan.get("problem"):
@@ -288,8 +315,8 @@ def decide(plan: dict[str, Any], comparisons: Path) -> dict[str, Any]:
         for text in arch.notes:
             notes.setdefault(text, []).append(name)
         for component in components.keys() & arch.versions.keys():
-            for side, version in arch.versions[component].items():
-                components[component].setdefault(side, version)
+            # Not everything gets published for both architectures at the same time.
+            components[component]["versions"][name] = arch.versions[component]
         result["logs"] += [{"component": key, "architecture": name, "text": log} for key, log in arch.logs.items()]
         result["evidence"][name] = arch.evidence
 
@@ -297,7 +324,7 @@ def decide(plan: dict[str, Any], comparisons: Path) -> dict[str, Any]:
     result["listed"] = [finding for finding in merged if finding["level"] == LISTED]
     result["findings"] = [finding for finding in merged if finding["level"] != LISTED]
     result["existing"] = _merge(existing)
-    result["notes"] = [
+    result["notes"] += [
         text if len(names) == len(ARCHITECTURES) else f"On {names[0]}: {text}" for text, names in notes.items()
     ]
     if plan.get("changes_azldev"):
@@ -307,5 +334,5 @@ def decide(plan: dict[str, Any], comparisons: Path) -> dict[str, Any]:
         )
     reached = {row["result"] for rows in result["checks"].values() for row in rows.values()}
     result["result"] = next(name for name in RESULTS if name in reached)
-    result["reason"] = _reason(result["result"], result["findings"], problems)
+    result["reason"] = _reason(result, problems)
     return result

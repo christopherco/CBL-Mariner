@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import copy
 import functools
+import itertools
 import json
 import time
 import traceback
@@ -161,19 +162,31 @@ def check_new(data: Inputs, side: str) -> Outcome:
     return outcome
 
 
+def _by_place(files: dict[str, Any]) -> dict[str, list[Any]]:
+    """Sort the files of a package by the place where they end up. A package can name one place in several ways."""
+    places: dict[str, list[Any]] = {}
+    for path, file in files.items():
+        places.setdefault(metadata.location(path), []).append(file)
+    return places
+
+
 def _conflicts(data: Inputs, side: Side, view: str) -> tuple[set[Change], int]:
-    """Compare files that several packages contain, the way RPM does it before it installs them together."""
+    """Compare files that several packages contain, the way RPM does it before it installs them together.
+
+    For RPM, files that a package only names (%ghost) match everything.
+    """
     places = {
-        path
+        metadata.location(path)
         for package in side.packages
         for path, file in package.files.items()
         # Every package with programs has the same directories for build IDs.
         if not file.ghost and not (file.is_directory and "/.build-id" in path)
     }
-    neighbours = [p for p in data.others if any(f"{file[1]}{file[2]}" in places for file in p.files)]
-    entries = {package.name: rpms.file_entries(package.path) for package in side.packages}
+    neighbours = [p for p in data.others if any(metadata.location(f"{file[1]}{file[2]}") in places for file in p.files)]
+    entries = {package.name: _by_place(rpms.file_entries(package.path)) for package in side.packages}
     ours = set(entries)
-    entries |= repositories.file_entries(neighbours, data.work / "headers")
+    others = repositories.file_entries(neighbours, data.work / "headers")
+    entries |= {name: _by_place(files) for name, files in others.items()}
     changes = set()
     for package in side.packages:
         for other, files in entries.items():
@@ -181,7 +194,11 @@ def _conflicts(data: Inputs, side: Side, view: str) -> tuple[set[Change], int]:
             if other == package.name or (other in ours and other < package.name):
                 continue
             shared = places & entries[package.name].keys() & files.keys()
-            different = {path for path in shared if not entries[package.name][path].matches(files[path])}
+            different = {
+                place
+                for place in shared
+                if not all(a.matches(b) for a, b in itertools.product(entries[package.name][place], files[place]))
+            }
             if different:
                 # Somebody who has the package can have everything from these repositories.
                 repository = "nvidia" if package.repository == "nvidia" else "builddeps"
@@ -193,7 +210,7 @@ def _conflicts(data: Inputs, side: Side, view: str) -> tuple[set[Change], int]:
                     data.solver.look_from(PUBLISHED, repository)
                     if not data.solver.fits([other]):
                         continue
-                changes |= {Change("file-conflict", package.name, other, path) for path in different}
+                changes |= {Change("file-conflict", package.name, other, place) for place in different}
     return changes, len(neighbours)
 
 
@@ -280,10 +297,14 @@ def plan_transactions(data: Inputs) -> dict[str, Any]:
     Each task also has the versions that a system must have afterwards. They come from the
     solver, because dnf can prefer a package from elsewhere. Those that it therefore never
     installs are listed too.
+
+    Packages for features that a Rust crate dropped are left out. They need the old version of the
+    crate, so dnf would hold it back, but customers do not install them.
     """
     published, build = data.pair("after")
     views = {PUBLISHED: published, "after": build} | ({"before": build} if data.built.get("before") else {})
     names = {package.name for side in (published, build) for package in side.packages}
+    dropped = metadata.dropped_features(published.packages, build.packages, Surroundings(data.solver, "after"))
     tasks = []
     for repository, enabled in repositories.ENABLED.items():
         versions = {}
@@ -295,7 +316,9 @@ def plan_transactions(data: Inputs) -> dict[str, Any]:
             here = [
                 package.name
                 for package in views[view].packages
-                if package.repository == repository and versions[view].get(package.name) == package.evr
+                if package.repository == repository
+                and versions[view].get(package.name) == package.evr
+                and package.name not in dropped
             ]
             tasks += [
                 {
@@ -304,12 +327,13 @@ def plan_transactions(data: Inputs) -> dict[str, Any]:
                     "repositories": list(enabled),
                     "versions": versions,
                     "hidden": sorted({package.name for package in published.packages}),
+                    "dropped": sorted(dropped),
                 }
                 for group in data.solver.groups(sorted(here))
             ]
     tried = {name for task in tasks if task["action"] == "install" for name in task["names"]}
     ours = {rival.ours.name for rival in data.shadowed["after"]} | {package.name for package in build.packages}
-    return {"tasks": tasks, "untried": sorted(ours - tried)}
+    return {"tasks": tasks, "untried": sorted(ours - tried), "dropped": sorted(dropped)}
 
 
 def main() -> int:

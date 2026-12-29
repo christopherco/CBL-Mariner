@@ -211,7 +211,7 @@ def find_components(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Callable
     """Run the step that finds the changed components. Return its outputs and the plan."""
 
     def run(*names: str, **known: Any) -> tuple[list[str], dict[str, Any]]:  # noqa: ANN401 - Parts of the plan.
-        plan = {"number": 1, "changes_channels": False, "specs": [], **known}
+        plan = {"number": 1, "changes_channels": False, "specs": [], "notes": [], **known}
         (tmp_path / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
         monkeypatch.setattr(pull_request, "find_changes", lambda *_: changes(*names))
         monkeypatch.setattr(sys, "argv", ["pull_request.py", "components", "--plan", str(tmp_path)])
@@ -233,6 +233,56 @@ def test_pull_request_without_a_changed_package(
     assert outputs == ["status=unchanged", "report=false"]
     assert notice.startswith("notice=PR 1 changes no package")
     assert ("repositories that later builds go to" in notice) == is_mentioned
+    assert "lock file" not in notice
+
+
+ONE = (
+    "files of `foo`, but neither its spec in `specs/` nor its lock file. If the package should change, run "
+    "`azldev comp update -p foo` and `azldev comp render -p foo`, because this check "
+)
+SEVERAL = (
+    "files of `bar`, `foo`, but neither their specs in `specs/` nor their lock files. If a package should change, run "
+    "`azldev comp update -p <name>` and `azldev comp render -p <name>`, because this check "
+)
+
+
+@pytest.mark.parametrize(
+    ("files", "specs", "expected"),
+    [
+        (["base/comps/foo/foo.comp.toml", "base/comps/foo/a/\u00e4 b.patch"], ["foo2"], ONE),
+        (["base/comps/bar/x", "locks/bar.lock", "base/comps/foo/x", "locks/foo2.lock"], [], ONE),
+        (["base/comps/foo/x", "base/comps/bar/x"], [], SEVERAL),
+        ([f"base/comps/p{number}/x" for number in range(9)], [], "`p4` and 4 more, but neither their specs "),
+        (["base/comps/foo/x", "locks/foo.lock"], [], ""),
+        # Another rule applies to a spec that changes without its lock file.
+        (["base/comps/libxml++/x"], ["libxml++"], ""),
+        # These belong to no package.
+        (["base/comps/components.toml", "docs/base/comps/foo/x", "locks/README"], [], ""),
+        # Nobody can call a package that, so it cannot bring any text into the report.
+        (["base/comps/`foo` @bar/x"], [], ""),
+        ([""], [], ""),
+    ],
+)
+def test_change_without_an_effect(files: list[str], specs: list[str], expected: str) -> None:
+    """Its author probably forgot a step, and would otherwise believe that the change is fine."""
+    text = pull_request.without_effect(files, specs)
+    assert expected in text
+    assert bool(text) == bool(expected)
+
+
+@pytest.mark.parametrize("names", [(), ("bar",)])
+def test_note_about_a_change_without_an_effect(
+    find_components: Callable[..., tuple[list[str], dict[str, Any]]], tmp_path: Path, names: tuple[str, ...]
+) -> None:
+    """If the PR changes no other package, only the page of the run and its annotation can say it. It stays green."""
+    note = pull_request.without_effect(["base/comps/foo/x"], [])
+    outputs, plan = find_components(*names, notes=[note])
+    assert (plan["notes"], [*plan["components"]]) == ([note], [*names])
+    if names:
+        assert outputs == ["status=ready"]
+    else:
+        assert "to check. This PR changes files of foo, but neither its spec in specs/ nor" in outputs[-1]
+        assert ONE in (tmp_path / "GITHUB_STEP_SUMMARY").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(
@@ -339,8 +389,28 @@ def test_files_that_git_sees(monkeypatch: pytest.MonkeyPatch, history: tuple[Pat
     assert result["specs"] == ["memtest86+", "old", "old.spec", "wget2"]
     assert (checkout / "outputs").read_text(encoding="utf-8") == f"before={tip}\n"
 
-    nothing = {"changes_azldev": False, "changes_channels": False, "specs": []}
+    nothing = {"changes_azldev": False, "changes_channels": False, "specs": [], "notes": []}
     assert pull_request.look_at_files(checkout, tip, tip) == nothing
+
+
+def test_note_about_files_that_a_diff_hides(history: tuple[Path, list[str]]) -> None:
+    """A PR can hide its files from a diff, and move them away. Both do not matter."""
+    checkout, _ = history
+    commits = [git(checkout, "rev-parse", "HEAD")]
+    for name in ("foo", "bar"):
+        (checkout / f"base/comps/{name}").mkdir(parents=True)
+    file = checkout / "base/comps/bar/x"
+    file.write_text("1\n" * 9, encoding="utf-8")
+    for message in ("A", "B"):
+        git(checkout, "add", ".")
+        git(checkout, "commit", "--quiet", f"--message={message}")
+        commits.append(git(checkout, "rev-parse", "HEAD"))
+        (checkout / ".gitattributes").write_text("* -diff\n", encoding="utf-8")
+        if file.exists():
+            file.rename(checkout / "base/comps/foo/x")
+    before, middle, after = commits
+    assert ONE.replace("foo", "bar") in pull_request.look_at_files(checkout, before, middle)["notes"][0]
+    assert SEVERAL in pull_request.look_at_files(checkout, middle, after)["notes"][0]
 
 
 @pytest.mark.parametrize("names", [("kernel",), ("kernel-headers",), ("a", "b", "c", "d", "e", "f")])

@@ -35,12 +35,15 @@ def publish(result: dict[str, Any]) -> None:
     """Write the issue and the summary, and say in one sentence what came out."""
     pull, repository = result["pull_request"], os.environ["GITHUB_REPOSITORY"]
     urls = (run_url(), os.environ["RESULT_URL"])
-    add_summary(report.write(result, *urls, "in a comment on the report issue"))
+    # Whoever starts the workflow can do without the AI.
+    is_explained = os.environ.get("EXPLAIN") != "false"
+    places = ("in a comment on the report issue", "in a comment below") if is_explained else ("", "")
+    add_summary(report.write(result, *urls, places[0]))
     outcome = result["result"]
     first_line = issue.marker(pull["repository"], pull["number"])
-    text = report.write(result, *urls)
+    text = report.write(result, *urls, places[1])
     entry = issue.publish(repository, first_line, report.title(result), text, is_open=outcome != "PASS")
-    set_output("explain", str(bool(result["findings"])).lower())
+    set_output("explain", str(is_explained and bool(result["findings"])).lower())
     sentence = f"{outcome}: {result['reason'].replace('`', '')} Report: {entry['html_url']}"
     if outcome in RED:
         # The last step of the job fails with this.
