@@ -5,7 +5,8 @@ Helpers for the workflow
 issue in this repository for each pull request that was tested or checked here. The title
 has the result, for example "❌ 4 problems: PR 21386 build(libarchive): bump release for
 rebuild". The text has the state of all runs, the open problems and links to the logs, and
-the reports are comments.
+the reports are comments. A [dashboard](#dashboard) can show all of these pull requests at a
+glance.
 
 Three workflows deliver results:
 
@@ -23,6 +24,7 @@ Each call handles everything that is new:
 3. If an open pull request has a new commit, it starts Repeat Pull Request Tests, once that
    workflow exists.
 4. It updates the issues that have changed, and closes those of closed pull requests.
+5. If GitHub Pages is on, it publishes the dashboard, unless that shows the same already.
 
 | File | Purpose |
 | ---- | ------- |
@@ -31,6 +33,7 @@ Each call handles everything that is new:
 | `data.py` | Reads and writes the branch with the data, and describes its files. |
 | `problems.py` | Finds out which problems are open. The reports of the tests use it too. |
 | `overview.py` | Sums up all runs in the title, labels and text of an issue. |
+| `dashboard.py`, `dashboard.css` | Show all pull requests on web pages. |
 | `issue.py` | Finds or creates the issue, and adds comments. All of these workflows use it. |
 | `markup.py`, `github.py` | Make foreign text harmless, and talk to GitHub. |
 
@@ -71,6 +74,28 @@ Each call handles everything that is new:
   "Trial: ..." change. The other two workflows create these when they run from another branch.
 - To correct a result, edit the files in `runs/` on the branch `pull-request-data`. The next call
   updates the issue.
+
+## Dashboard
+
+The first page lists all pull requests, and starts with those that need attention and merged
+ones with open problems. Each pull request has a page with its problems, and with the results
+of every test in all runs side by side. All of that comes from the same `Overview` as the issue,
+so the two never contradict each other.
+
+- **To turn it on,** choose "GitHub Actions" as the source in the settings of the repository
+  under "Pages". The next call publishes it at `https://<owner>.github.io/<repository>/`, and
+  adds a link to each issue. Everybody can see it, like the issues.
+- **Without GitHub Pages,** only calls that somebody starts by hand write the pages. They are in
+  the artifact `dashboard`.
+- **To look at a change,** write the pages from the current data, and open `index.html` in them:
+
+  ```bash
+  export GITHUB_REPOSITORY=christopherco/CBL-Mariner
+  python3 scripts/ci/components/pull-request-status/dashboard.py pull-request-data pages
+  ```
+
+- **Foreign text** gets escaped, unless code marks it as `Html`. The pages also have no scripts,
+  and forbid the browser to run or load anything.
 
 ## What other tools can rely on
 

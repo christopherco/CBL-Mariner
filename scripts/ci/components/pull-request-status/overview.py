@@ -60,13 +60,21 @@ class Overview:
     """What all runs together say about a pull request."""
 
     def __init__(
-        self, pull: Pull, running: list[dict[str, Any]], broken: Iterable[dict[str, Any]] = (), *, trial: bool
+        self,
+        pull: Pull,
+        running: list[dict[str, Any]],
+        broken: Iterable[dict[str, Any]] = (),
+        *,
+        trial: bool,
+        dashboard: str = "",
     ) -> None:
         """Work out the state from the records of all finished runs, and from the runs that have not finished.
 
-        Those that broke off change nothing, but the text mentions them.
+        Those that broke off change nothing, but the text mentions them. It also links to the
+        page about the pull request on the dashboard, if there is one.
         """
         self.pull, self.running, self.broken, self.trial = pull, running, broken, trial
+        self.more = [f"The [dashboard]({dashboard}) shows all runs side by side."] if dashboard else []
         self.head: str = pull.info["head"]
         # The last one of each kind stays.
         self.newest = {run["workflow"]: run for run in in_order(pull.runs, self.head)}
@@ -362,7 +370,8 @@ class Overview:
         """A short text for the issue without anything from pull requests, packages or agents."""
         line = first_line(self.pull.name, self.pull.number, trial=self.trial)
         reason = "The rest is left out, because it would notify people or show up elsewhere."
-        return f"{line}\n{self.state}\n\n{reason} The last run of {self._page()} says what it is."
+        text = f"{line}\n{self.state}\n\n{reason} The last run of {self._page()} says what it is."
+        return "\n\n".join([text, *self.more])
 
     @property
     def body(self) -> str:
@@ -376,7 +385,7 @@ class Overview:
         logs = [f" ({self._link('log', log)})" if log else "" for _, log in self.review]
         review = [f"- {inline(title)}{log}" for (title, _), log in zip(self.review, logs, strict=True)]
         line = first_line(self.pull.name, self.pull.number, trial=self.trial)
-        start = [f"{line}\n{self.state}", self._table(), *self.others]
+        start = [f"{line}\n{self.state}", self._table(), *self.others, *self.more]
         sections = {
             "Open problems": bounded(list(self._problems())),
             "For a person to judge": bounded(review),

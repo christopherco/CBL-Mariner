@@ -331,6 +331,18 @@ def test_text_fits_into_an_issue(tmp_path: Path) -> None:
     assert re.search(r"\n\n\d+ more did not fit here\. See the reports\.\n\n</details>\n\n### All runs", body)
 
 
+def test_link_to_the_dashboard_moves_nothing_else(tmp_path: Path) -> None:
+    """Keep the parts of the issue that other tools rely on as they are."""
+    before = _overview(tmp_path, FAILED, _checked("passed"), running=(REPEATING,))
+    page = "https://owner.github.io/fork/microsoft/azurelinux/7.html"
+    after = Overview(before.pull, before.running, trial=False, dashboard=page)
+    assert (after.title, after.labels) == (before.title, before.labels)
+    for old, new in ((before.body, after.body), (before.own_text, after.own_text)):
+        start, end = new.split(f"\n\nThe [dashboard]({page}) shows all runs side by side.")
+        assert start + end == old
+    assert "\n| Compatibility |" in after.body.split(page)[0], "it comes after the table"
+
+
 def test_title_stays_as_github_stores_it(tmp_path: Path) -> None:
     """Do not write the issue again in every pass."""
     names = [f"{'x' * length} {'y' * 60}" for length in range(200, 240)]

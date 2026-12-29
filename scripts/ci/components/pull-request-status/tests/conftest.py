@@ -21,6 +21,7 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> FakeGitHub:
     stand_in = FakeGitHub()
     monkeypatch.setattr(github, "call", stand_in.call)
     for name, value in {
+        "GITHUB_EVENT_NAME": "schedule",
         "GITHUB_REF_NAME": "main",
         "GITHUB_REPOSITORY": "owner/fork",
         "GITHUB_RUN_ATTEMPT": "2",
