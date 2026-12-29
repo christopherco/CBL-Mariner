@@ -35,7 +35,9 @@ the logs and raw results.
 The run is only green if everything finished and all unit tests passed. The result of a
 replay and differences between two commits do not change the color, because only a person knows
 what they should be. If a check of a replay did not finish, the run is red, even if
-the replay is a FAIL anyway.
+the replay is a FAIL anyway. The only exception is a library without debug information, such
+as that of varnish: no other run could check it either. The summary lists it under
+`cannot_be_checked`, and without a FAIL, the replay is INCONCLUSIVE.
 
 The headers and the metadata of all updates are in the artifacts `compat-data-*`. Later runs use
 them and only download what was published since then. `collect.py` does that with

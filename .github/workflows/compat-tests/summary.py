@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import traceback
 from collections import Counter
@@ -25,6 +26,8 @@ MAX_SIZE = 95_000
 LIMITS = (40, 15, 6, 3, 1, 0)
 MAX_TEXT = 300
 INCOMPLETE = "INCONCLUSIVE"
+# What no other run could check either, because the published packages lack it. Everything else did not finish.
+MISSING = re.compile(r"^There is no debug information for ")
 
 
 def read(path: Path) -> dict[str, Any]:
@@ -63,6 +66,16 @@ def decide(source: str, architectures: tuple[str, ...]) -> dict[str, Any]:
     return result
 
 
+def unchecked(result: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """List what the checks of a replay could not do, with the check and the architecture."""
+    return [
+        (check, arch, text)
+        for check, rows in result["checks"].items()
+        for arch, row in rows.items()
+        for text in row["unfinished"]
+    ]
+
+
 def summarize_replay(source: str) -> dict[str, Any]:
     """Say what came out of a replay, and what did not finish."""
     statuses = {
@@ -71,6 +84,7 @@ def summarize_replay(source: str) -> dict[str, Any]:
     absent = [arch for arch, status in statuses.items() if status.get("absent")]
     present = tuple(arch for arch in ARCHITECTURES if arch not in absent)
     unfinished: dict[str, list[str]] = {}
+    missing: dict[str, list[str]] = {}
     for arch in present:
         if problem := statuses[arch].get("problem") if statuses[arch] else "its job did not finish":
             unfinished.setdefault(f"The replay stopped early: {problem}"[:MAX_TEXT], []).append(arch)
@@ -91,13 +105,13 @@ def summarize_replay(source: str) -> dict[str, Any]:
                 for finding in result["findings"]
             ]
             entry |= {name: len(result[name]) for name in ("existing", "listed")}
-            for check, rows in result["checks"].items():
-                for arch, row in rows.items():
-                    for text in row["unfinished"]:
-                        unfinished.setdefault(f"{check}: {text}"[:MAX_TEXT], []).append(arch)
+            for check, arch, text in unchecked(result):
+                texts = missing if MISSING.search(text) else unfinished
+                texts.setdefault(f"{check}: {text}"[:MAX_TEXT], []).append(arch)
     if unfinished and entry["result"] in {"PASS", "REVIEW"}:
         entry["result"] = INCOMPLETE
-    entry["unfinished"] = [f"{' and '.join(dict.fromkeys(names))}: {text}" for text, names in unfinished.items()]
+    for name, texts in (("unfinished", unfinished), ("cannot_be_checked", missing)):
+        entry[name] = [f"{' and '.join(dict.fromkeys(names))}: {text}" for text, names in texts.items()]
     entry["complete"] = not unfinished
     entry["not_published_for"] = absent if present else []
     entry["minutes"] = {arch: minutes(status["seconds"]) for arch, status in statuses.items() if "seconds" in status}
@@ -209,7 +223,7 @@ def bullets(entries: list[Any]) -> list[str]:
 
 def page_of_replays(part: dict[str, Any]) -> list[str]:
     """Write the table of the replays."""
-    lines = ["| Update | Result | Findings | Did not finish | Minutes |", "|---|---|---|---|---|"]
+    lines = ["| Update | Result | Findings | Not checked | Minutes |", "|---|---|---|---|---|"]
     for name, entry in part["replays"].items():
         findings = [
             finding
@@ -223,7 +237,9 @@ def page_of_replays(part: dict[str, Any]) -> list[str]:
         )
         times = [f"{arch} {number}" for arch, number in entry["minutes"].items()]
         columns = [f"`{name}`", f"**{entry['result']}**", "<br>".join(findings) or "none"]
-        columns += ["<br>".join(map(cell, entry["unfinished"])) or "-", "<br>".join(times + absent)]
+        open_ends = [f"**did not finish**, {cell(text)}" for text in entry["unfinished"]]
+        open_ends += map(cell, entry["cannot_be_checked"])
+        columns += ["<br>".join(open_ends) or "-", "<br>".join(times + absent)]
         lines.append(f"| {' | '.join(columns)} |")
     return [*lines, "", "The artifact `reports` has a complete report for each of them."]
 
