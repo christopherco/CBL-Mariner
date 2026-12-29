@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 import records
-from samples import HEAD, make_record, make_test
+from samples import HEAD, both, make_record, make_test
 
 if TYPE_CHECKING:
     from samples import FakeGitHub
@@ -47,11 +47,14 @@ def test_results_and_scripts_are_read(fake: FakeGitHub) -> None:
     record = make_record(3, tests=[make_test("new", "failed", "unknown"), make_test("other", "passed")])
     files = {
         "status.json": json.dumps(record | {"later": 1}),
-        "tests/new/script.sh": "echo",
-        "tests/stray/script.sh": "x",
+        "tests/new/x86_64.sh": "echo",
+        "tests/new/riscv64.sh": "x",
+        "tests/stray/x86_64.sh": "x",
     }
     fake.add_artifact(3, "status", files)
-    assert records.read(_run()) == (record, {"new": b"echo"})
+    assert records.read(_run()) == (record, {"new": {"x86_64": b"echo"}})
+    fake.add_artifact(3, "status", {"status.json": files["status.json"], "tests/new/script.sh": "echo"})
+    assert records.read(_run()) == (record, {"new": both(b"echo")}), "from the first version"
 
 
 @pytest.mark.parametrize(

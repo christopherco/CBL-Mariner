@@ -6,7 +6,8 @@
     pulls/<owner>/<repository>/<number>/
       pull.json                     title, author, state, newest commit, issue, started repeats
       runs/<run>-<attempt>.json     what each run found
-      tests/<name>/script.sh        the newest version of each test that can be repeated
+      tests/<name>/<arch>.sh        the newest version of each test that can be repeated
+      tests/<name>/script.sh        the first tests have this for each architecture without a file of its own
       tests/<name>/test.json        how to repeat it, and when: tests can depend on earlier ones
 
 Only Pull Request Status writes to this branch. The workflows that test pull requests read it.
@@ -22,6 +23,7 @@ import subprocess
 from typing import TYPE_CHECKING, Any
 
 from problems import is_unchecked
+from records import ARCHITECTURES
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -78,11 +80,13 @@ class Pull:
         failed = [entry for entry in self._repeats(with_result=False) if entry["conclusion"] != "replaced"]
         return [entry for entry in failed if entry["started"] > self.last_repeat]
 
-    def _script(self, name: str) -> Path:
-        """Return where the script of a test is."""
-        return self.directory / "tests" / name / "script.sh"
+    def _scripts(self, name: str) -> dict[str, bytes]:
+        """Read the script of a test for each architecture."""
+        found = {file.stem: file.read_bytes() for file in (self.directory / "tests" / name).glob("*.sh")}
+        first = found.pop("script", None)
+        return found if first is None else dict.fromkeys(ARCHITECTURES, first) | found
 
-    def _names(self, record: dict[str, Any], scripts: dict[str, bytes]) -> dict[str, str]:
+    def _names(self, record: dict[str, Any], scripts: dict[str, dict[str, bytes]]) -> dict[str, str]:
         """Find another name for each new test that has the name of a different one.
 
         An agent that does not know the earlier tests can choose the same name for something
@@ -92,18 +96,18 @@ class Pull:
         taken = checked | self.tests.keys()
         names = {test["name"]: test["name"] for test in record["tests"]}
 
-        def fits(name: str, script: bytes | None) -> bool:
-            saved = self._script(name)
-            return name not in taken or (saved.exists() and saved.read_bytes() == script)
+        def fits(name: str, new: dict[str, bytes]) -> bool:
+            saved = self._scripts(name)
+            return name not in taken or any(saved.get(arch) == script for arch, script in new.items())
 
         for name in [test["name"] for test in record["tests"] if test["origin"] == "new"]:
             numbered = (f"{name[:46]}-{number}" for number in itertools.count(2))
             unused = (other for other in numbered if other not in {*names, *names.values()})
-            names[name] = next(other for other in itertools.chain([name], unused) if fits(other, scripts.get(name)))
+            names[name] = next(o for o in itertools.chain([name], unused) if fits(o, scripts.get(name, {})))
         return names
 
-    def add(self, record: dict[str, Any], scripts: dict[str, bytes]) -> None:
-        """Add the record of a run, and keep the newest version of each test."""
+    def add(self, record: dict[str, Any], scripts: dict[str, dict[str, bytes]]) -> None:
+        """Add the record of a run, and keep the newest version of each test for each architecture."""
         # If only its last jobs ran again, this is about the same tests. Otherwise, both attempts count.
         same = [run for run in self.runs if (run["run"], run["started"]) == (record["run"], record["started"])]
         for run in same:
@@ -137,7 +141,12 @@ class Pull:
                 "architectures": sorted(architectures, reverse=True),
             }
             _write(self.directory / "tests" / name / "test.json", known[name])
-            self._script(name).write_bytes(scripts[name])
+            newest = scripts[name]
+            for arch in architectures:
+                # A correction also applies to an architecture that could not be tested this time.
+                if arch in newest or arch not in test["results"]:
+                    script = newest.get(arch, next(iter(newest.values())))
+                    (self.directory / "tests" / name / f"{arch}.sh").write_bytes(script)
 
     def save(self) -> None:
         """Write what is known about the pull request itself."""

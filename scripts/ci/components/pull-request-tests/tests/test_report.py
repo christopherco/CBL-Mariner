@@ -310,8 +310,9 @@ def _saved(artifacts: Path, **context: str) -> dict[str, Any]:
 
 
 def _scripts(artifacts: Path) -> dict[str, str]:
-    """Read the saved scripts."""
-    return {path.parent.name: path.read_text(encoding="utf-8") for path in artifacts.glob("status/tests/*/script.sh")}
+    """Read the saved scripts by test and architecture."""
+    files = artifacts.glob("status/tests/*/*")
+    return {f"{path.parent.name}/{path.name}": path.read_text(encoding="utf-8") for path in files}
 
 
 def _levels(saved: dict[str, Any], name: str) -> dict[str, str]:
@@ -349,7 +350,7 @@ def test_saved_results_match_the_report(artifacts: Path) -> None:
             }
         },
     }
-    assert _scripts(artifacts) == {"new": "second"}, "the last version, and no fixed checks"
+    assert _scripts(artifacts) == {"new/x86_64.sh": "second"}, "the last version, and no fixed checks"
     assert not saved["held_back"]
     assert _saved(artifacts)["started"] == saved["started"], "that tells whether the tests ran again"
     assert _saved(artifacts, detection="warning")["held_back"]
@@ -387,11 +388,17 @@ def test_only_what_the_agent_wrote_is_saved(artifacts: Path) -> None:
     _record(artifacts, "old", "passed", "passed", text="old", flag="repeated")
     _record(artifacts, "corrected", "failed", "failed", attempt=1, text="old", flag="repeated")
     _record(artifacts, "corrected", "passed", "passed", attempt=2, text="corrected")
+    _record(artifacts, "corrected", "passed", "passed", arch="aarch64", text="old", flag="repeated")
     _record(artifacts, "new", "passed", "passed", text="new")
+    _record(artifacts, "new", "passed", "passed", arch="aarch64", text="other")
     origins = {test["name"]: test["origin"] for test in _saved(artifacts)["tests"]}
     fixed = dict.fromkeys(("build", "upgrade", "boot"), "fixed")
     assert origins == fixed | {"old": "repeated", "corrected": "changed", "new": "new"}
-    assert _scripts(artifacts) == {"corrected": "corrected", "new": "new"}
+    assert _scripts(artifacts) == {
+        "corrected/x86_64.sh": "corrected",
+        "new/x86_64.sh": "new",
+        "new/aarch64.sh": "other",
+    }
 
 
 def test_contradicting_results_are_saved(artifacts: Path) -> None:

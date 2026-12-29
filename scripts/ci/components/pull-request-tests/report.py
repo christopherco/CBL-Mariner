@@ -717,9 +717,10 @@ def save(artifacts: Path, context: Context, directory: Path) -> None:
     for test in results.tests:
         # Those that were only repeated are there already, and may have been corrected meanwhile.
         if test.origin in {"new", "changed"} and not results.held_back:
-            newest = max((runs[-1] for runs in test.runs.values()), key=lambda run: run.request["started"])
             (directory / "tests" / test.name).mkdir(parents=True)
-            write(directory / "tests" / test.name / "script.sh", newest.script)
+            for arch, runs in test.runs.items():
+                if not runs[-1].request.get("repeated"):
+                    write(directory / "tests" / test.name / f"{arch}.sh", runs[-1].script)
 
 
 def page(artifacts: Path) -> str:
