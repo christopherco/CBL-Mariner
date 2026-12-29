@@ -50,6 +50,11 @@ done
 # azldev has sorted the packages by publish channel.
 for package in "$checkout"/base/out/rpms/{,*/}*.rpm; do
   channel="$(basename -- "$(dirname -- "$package")")"
+  # upload-artifact can print these names, and the runner would obey a command in them.
+  if [[ ! "$channel/${package##*/}" =~ ^[A-Za-z0-9._+-]+/[A-Za-z0-9._+~^-]+$ ]]; then
+    echo "Left out, because RPM creates no such name: $package"
+    continue
+  fi
   case "$channel/${package##*/}" in
     *-debuginfo-* | *-debugsource-*) continue ;;
     rpm-sdk/*) repository=builddeps ;;
