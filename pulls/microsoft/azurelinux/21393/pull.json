@@ -1,0 +1,10 @@
+{
+  "repository": "microsoft/azurelinux",
+  "number": 21393,
+  "repeats": [],
+  "title": "feat(kernel): update kernel and kernel-headers to 6.18.71.2",
+  "author": "christopherco",
+  "state": "merged",
+  "head": "50b82cd8e6dca0464fa96d9795cfe2b9ca1bf3a3",
+  "issue": 65
+}

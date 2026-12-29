@@ -1,0 +1,10 @@
+{
+  "repository": "microsoft/azurelinux",
+  "number": 21386,
+  "repeats": [],
+  "title": "build(libarchive): bump release for rebuild",
+  "author": "christopherco",
+  "state": "merged",
+  "head": "bc642b1250aea276060d8ca8a04f7bffa03a0554",
+  "issue": 55
+}
