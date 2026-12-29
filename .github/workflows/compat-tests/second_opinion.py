@@ -7,7 +7,7 @@ second_opinion.py SOURCE_RPM..
 
 This runs in the image, with the code to test in /code. The metadata of the repositories is only
 downloaded once, to /shared. Each update runs in a process of its own and leaves its results in
-/output/SOURCE_RPM. The file row.json, which the summary needs, only exists if it finished.
+/output/SOURCE_RPM. The file row.json, which the summary needs, only exists if the comparison finished.
 """
 
 from __future__ import annotations
@@ -136,8 +136,17 @@ def second_opinion(data: Any) -> list[dict[str, Any]]:  # noqa: ANN401 - It is a
 
 
 def summarize(result: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """Say what the check found in the libraries, and where only abidiff sees a difference."""
-    check = verdict._check(result["checks"]["libraries"])  # noqa: SLF001 - It reads the form that this commit writes.
+    """Say what the comparison found, and where only abidiff sees a difference in the libraries.
+
+    Nothing gets installed here, so the result leaves that out.
+    """
+    checks = {
+        name: verdict._check(raw)  # noqa: SLF001 - It reads the form that this commit writes.
+        for name, raw in result["checks"].items()
+        if name != "transactions"
+    }
+    check = checks["libraries"]
+    reached = {part.result for part in checks.values()}
     findings = [*check.findings, *check.existing]
     known = {finding.subject for finding in findings} | {item for finding in findings for item, _ in finding.items}
     unseen = [
@@ -147,9 +156,10 @@ def summarize(result: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, A
     ]
     problems = [f"plain abidiff for {row['library']}: {row['problem']}" for row in rows if row.get("problem")]
     return {
-        "result": check.result,
-        "failures": [finding.title for finding in check.findings if finding.rule.level == "fail"],
-        "unfinished": check.unfinished + problems,
+        "result": next((name for name in verdict.RESULTS if name in reached), "PASS"),
+        "libraries": check.result,
+        "failures": [f.title for part in checks.values() for f in part.findings if f.rule.level == "fail"],
+        "unfinished": [f"{name}: {text}" for name, part in checks.items() for text in part.unfinished] + problems,
         "unseen": unseen,
     }
 
@@ -174,12 +184,19 @@ def examine(source: str) -> None:
         sys.argv = ["compare.py", "--arch", ARCH, "--plan", str(work / "plan.json"), "--builds", str(work / "builds")]
         sys.argv += ["--work", str(work / "work"), "--output", str(output / "result.json")]
         compare.main()
+
+        def save(rows: list[dict[str, Any]], problems: list[str]) -> None:
+            row = summarize(json.loads((output / "result.json").read_text(encoding="utf-8")), rows)
+            row["unfinished"] += problems
+            (output / "row.json").write_text(json.dumps(row), encoding="utf-8")
+
+        # The second opinion can break off, but what the check says is known by now.
+        save([], ["plain abidiff did not finish"])
         start = time.monotonic()
         rows = second_opinion(collected[0])
         print(f"second opinion: {time.monotonic() - start:.0f} seconds", flush=True)
-    (output / "abidiff.json").write_text(json.dumps(rows, indent=1), encoding="utf-8")
-    result = json.loads((output / "result.json").read_text(encoding="utf-8"))
-    (output / "row.json").write_text(json.dumps(summarize(result, rows)), encoding="utf-8")
+        (output / "abidiff.json").write_text(json.dumps(rows, indent=1), encoding="utf-8")
+        save(rows, [])
 
 
 def main() -> int:

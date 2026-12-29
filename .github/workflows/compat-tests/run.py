@@ -78,6 +78,9 @@ def python(script: str, *arguments: str, volumes: dict[str, str], network: bool 
     """Return the command that runs a script of these tests in the image, without any rights."""
     command = ["docker", "run", "--rm", "--cap-drop=ALL", "--security-opt=no-new-privileges"]
     command += ["--user", f"{os.getuid()}:{os.getgid()}", "--env", "HOME=/tmp"]
+    # As in container.sh: a tool that needs too much memory must not take down the runner with all results.
+    memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") * 9 // 10
+    command += ["--memory", str(memory), "--memory-swap", str(memory)]
     command += [] if network else ["--network=none"]
     for source, target in {str(HERE): "/tests:ro", **volumes}.items():
         command += ["--volume", f"{Path(source).resolve()}:{target}"]

@@ -24,7 +24,7 @@ gh workflow run compat-tests.yml --ref chrco-microsoft-compat-check-github-tests
 | `headers` | Runs the header check on all published version updates, and lists what differs between the two commits. |
 | `unit` | Runs all unit tests on both architectures. |
 | `metadata` | Does the same as `headers` for the metadata check. |
-| `libraries` | Compares the libraries of 374 updates, with plain abidiff as a second opinion. Takes hours. |
+| `libraries` | Compares 374 updates on x86_64 without installing them, and their libraries with plain abidiff as a second opinion. Takes hours. |
 | `question:NAME` | Runs `questions/NAME.py` over the published headers or metadata, and shows its answer. |
 
 A new question only needs a script in `questions/`. It names the data that it needs in a line

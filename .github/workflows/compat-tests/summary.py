@@ -27,7 +27,7 @@ LIMITS = (40, 15, 6, 3, 1, 0)
 MAX_TEXT = 300
 INCOMPLETE = "INCONCLUSIVE"
 # What no other run could check either, because the published packages lack it. Everything else did not finish.
-MISSING = re.compile(r"^There is no debug information for ")
+MISSING = re.compile(r"^(?:libraries: )?There is no debug information for ")
 
 
 def read(path: Path) -> dict[str, Any]:
@@ -179,16 +179,19 @@ def summarize_questions(tasks: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def summarize_libraries(tasks: list[dict[str, Any]]) -> dict[str, Any]:
-    """Summarize what the check says about the libraries of many updates, and what only plain abidiff says."""
-    problems, missing, results, unseen, failed = [], [], Counter(), {}, {}
+    """Summarize the comparison of many updates without the installation, and what only plain abidiff says."""
+    problems, missing, results, libraries = [], [], {}, Counter()
+    unseen, failed = {}, {}
     sources = [source for task in tasks for source in task["sources"]]
     for source in sources:
         name = source.removesuffix(".src.rpm")
         row = read(RESULTS / "libraries" / source / "row.json")
         if not row:
             problems.append(f"{name}: it did not finish")
+            results[name] = "NO RESULT"
             continue
-        results[row["result"]] += 1
+        results[name] = row["result"]
+        libraries[row["libraries"]] += 1
         for text in row["unfinished"]:
             (missing if MISSING.search(text) else problems).append(f"{name}: {text}"[:MAX_TEXT])
         if row["failures"]:
@@ -198,11 +201,13 @@ def summarize_libraries(tasks: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "complete": not problems,
         "updates": len(sources),
-        "results": dict(results),
+        "results": dict(Counter(results.values())),
+        "results_of_the_library_check": dict(libraries),
         "problems": problems,
         "cannot_be_checked": missing,
         "failures": failed,
         "only_abidiff_complains": unseen,
+        "by_update": results,
     }
 
 
