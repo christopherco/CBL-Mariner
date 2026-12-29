@@ -11,6 +11,9 @@ Each call handles everything that is new, so it does no harm if one is missed:
   3. Repeat the tests of a pull request that has a new commit.
   4. Write what has changed into the issues.
 
+New commits only get tested by themselves if the pull request is trusted. TRUSTED_AUTHORS can
+name people who are, separated by spaces or commas.
+
 Only runs from the branch that this runs from itself count. Name others by their number to add
 them too. From another branch than the default one, this is a trial, with data and issues of
 its own.
@@ -143,6 +146,24 @@ def open_pulls() -> dict[Name, dict[str, Any]]:
     return {(UPSTREAM, pull["number"]): pull for pull in pages(f"repos/{UPSTREAM}/pulls?state=open&base=4.0")}
 
 
+def is_trusted(pull: dict[str, Any]) -> bool:
+    """Tell whether new commits may be tested before a person has looked at them.
+
+    What counts is who can push to the branch: those who can write to the repository that the
+    pull request targets, or its author, if that is the owner of this repository or a person
+    that TRUSTED_AUTHORS names. The branch can also be in the repository of somebody else.
+    """
+    branch, author = pull["head"]["repo"], (pull["user"] or {"login": ""})["login"].lower()
+    if branch is None:
+        # The repository with the branch was deleted.
+        return False
+    if branch["full_name"] == pull["base"]["repo"]["full_name"]:
+        return True
+    named = re.split(r"[\s,]+", os.environ.get("TRUSTED_AUTHORS", "").lower())
+    owner = repository().partition("/")[0].lower()
+    return bool(author) and branch["owner"]["login"].lower() == author and author in {owner, *named}
+
+
 def refresh(pull: Pull, listed: dict[Name, dict[str, Any]]) -> None:
     """Find out the state of a pull request. A merged one does not change anymore."""
     found, state = listed.get((pull.name, pull.number)), pull.info.get("state")
@@ -156,6 +177,7 @@ def refresh(pull: Pull, listed: dict[Name, dict[str, Any]]) -> None:
         "author": (found["user"] or {"login": "ghost"})["login"],
         "state": "merged" if found.get("merged") else found["state"],
         "head": found["head"]["sha"],
+        "trusted": is_trusted(found),
     }
 
 
@@ -192,7 +214,7 @@ def without_result(pull: Pull, runs: Iterable[dict[str, Any]]) -> list[dict[str,
 def needs_repeat(pull: Pull, running: list[dict[str, Any]]) -> bool:
     """Tell whether the newest commit has to be tested, and nobody does that already."""
     head, tests = pull.info["head"], [run for run in pull.runs if run["workflow"] == "tests"]
-    if pull.info["state"] != "open" or not pull.tests:
+    if pull.info["state"] != "open" or not pull.info["trusted"] or not pull.tests:
         return False
     # What kept a repeat from finishing may be over an hour later.
     if any(run["commit"] == head and (run["complete"] or run["mode"] != "repeat") for run in tests):

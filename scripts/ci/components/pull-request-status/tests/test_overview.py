@@ -43,7 +43,8 @@ def _overview(
 ) -> Overview:
     """Sum up some runs."""
     pull = Pull(directory, "microsoft/azurelinux", 7)
-    pull.info |= {"title": "fix(foo): bar", "author": "someone", "state": "open", "head": HEAD, "issue": 5, **info}
+    pull.info |= {"title": "fix(foo): bar", "author": "someone", "trusted": True, "state": "open"}
+    pull.info |= {"head": HEAD, "issue": 5, **info}
     pull.runs = list(runs)
     return Overview(pull, list(running), broken, trial=trial)
 
@@ -308,12 +309,32 @@ def test_run_for_an_older_commit_does_not_win(tmp_path: Path) -> None:
     assert overview.newest["tests"]["run"] == 1
 
 
+def test_person_has_to_start_what_is_not_trusted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Say what to do with a new commit that nothing tests by itself."""
+    monkeypatch.setattr(records, "REPEAT", tmp_path / "repeat.yml")
+    records.REPEAT.touch()
+    (tmp_path / "tests/new").mkdir(parents=True)
+    (tmp_path / "tests/new/test.json").write_text("{}", encoding="utf-8")
+    changes = "[the changes](https://redirect.github.com/microsoft/azurelinux/pull/7/files)"
+    start = "[Repeat Pull Request Tests](https://redirect.github.com/owner/fork/actions/workflows/repeat.yml)"
+    order = f"**look at {changes} first**, then start {start} with the number 7."
+    run = make_record(1, commit=OLDER)
+    text = _overview(tmp_path, run, trusted=False).body
+    assert order in text
+    assert "by themselves" not in text
+    assert order not in _overview(tmp_path, run).body, "Pull Request Status will start it"
+    assert order not in _overview(tmp_path, make_record(1), trusted=False).body, "it has been tested"
+
+
 def test_repeats_are_only_promised_if_there_are_any(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The workflow comes later than this one, and a merged pull request gets no new commits."""
     monkeypatch.setattr(records, "REPEAT", tmp_path / "repeat.yml")
     promise = "After a new commit, the tests of the earlier runs repeat by themselves"
     assert promise not in _overview(tmp_path, make_record(1)).body
     records.REPEAT.touch()
+    assert promise not in _overview(tmp_path, make_record(1)).body, "no test was saved"
+    (tmp_path / "tests/new").mkdir(parents=True)
+    (tmp_path / "tests/new/test.json").write_text("{}", encoding="utf-8")
     assert promise in _overview(tmp_path, make_record(1)).body
     assert promise not in _overview(tmp_path, make_record(1), state="merged").body
 
