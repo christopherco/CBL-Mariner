@@ -90,6 +90,7 @@ jobs:
                 bash /scripts/compute_change_set.sh --output-dir /tmp/changes --from-commit "$1" --to-commit "$2" >&2
                 cat /tmp/changes/render-set.txt
               ' -- "$BASE_SHA" "$HEAD_SHA" > context/components.txt
+            echo "::$mark::"
           )
           components="$(jq --raw-input --null-input --compact-output '[inputs]' context/components.txt)"
           # Check the names before they get into the log.

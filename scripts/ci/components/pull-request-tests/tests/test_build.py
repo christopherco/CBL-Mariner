@@ -17,7 +17,8 @@ PRIVATE = "for nobody else"
 # Makes GitHub's runner suppress every output of the job that contains "foo". The encoded line
 # break separates it from what git adds to the line.
 MASK = "::add-mask::foo%0A"
-# Leaves behind what a build does, and symlinks to files outside of the checkout.
+# Leaves behind what a build does, symlinks to files outside of the checkout, and names that
+# upload-artifact prints because they differ only in case.
 DOCKER = f"""#!/usr/bin/env bash
 set -euo pipefail
 echo "$*" >> "$WORK/calls"
@@ -29,6 +30,12 @@ rm --recursive --force build out
 mkdir --parents build/work/foo/1/rpm-build-1 out/rpms/rpm-base
 echo log > build/work/foo/1/rpm-build-1/build.log
 echo package > out/rpms/rpm-base/foo.rpm
+mkdir out/rpms/rpm-sdk
+echo package > 'out/rpms/rpm-sdk/foo-1.0~rc1^2-3.x86_64.rpm'
+for name in '##[add-mask]foo' '##[ADD-MASK]foo'; do
+  mkdir "out/rpms/$name"
+  echo package | tee "out/rpms/$name/foo.rpm" > "out/rpms/rpm-base/$name.rpm"
+done
 ln --symbolic "$WORK/outside/file.rpm" build/work/foo/1/rpm-build-1/root.log
 ln --symbolic "$WORK/outside/file.rpm" out/rpms/rpm-base/bar.rpm
 ln --symbolic "$WORK/outside" out/rpms/rpm-nvidia
@@ -79,7 +86,8 @@ def test_result_contains_only_files_of_the_checkout(result: Path) -> None:
     """Never publish a file of the machine, whatever the pull request links to."""
     files = {str(path.relative_to(result)): path.read_text(encoding="utf-8") for path in result.rglob("*.*")}
     assert files["logs/foo-build.log"] == "log\n", "the log of the build"
-    assert files["packages/base/foo.rpm"] == "package\n", "the package"
+    packages = {name for name in files if name.startswith("packages/")}
+    assert packages == {"packages/base/foo.rpm", "packages/builddeps/foo-1.0~rc1^2-3.x86_64.rpm"}, "real packages"
     assert PRIVATE not in "".join(files.values()), "neither through a file nor through a directory"
     assert PRIVATE not in Path("calls").read_text(encoding="utf-8"), "nor as the version of azldev"
 
@@ -94,10 +102,10 @@ def test_the_runner_obeys_no_command_of_the_pull_request(
     monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{tmp_path / 'checkout'}.insteadOf")
     monkeypatch.setenv("GIT_CONFIG_VALUE_0", "https://github.com/microsoft/azurelinux")
     run = subprocess.run(["bash", str(HELPERS / command[0]), *command[1:]], check=True, capture_output=True, text=True)
-    first, *lines, last = run.stdout.splitlines()
+    first, *lines = run.stdout.splitlines()
     assert re.fullmatch("::stop-commands::[0-9a-f]{32}", first), "off before anything else is printed"
-    assert last == first.replace("stop-commands::", "") + "::", "and on again at the end"
-    assert any(line.startswith(MASK) for line in lines), "with a command in between"
+    assert first.replace("stop-commands::", "") + "::" not in lines, "and not on again before the step ends"
+    assert any(line.startswith(MASK) for line in lines), "while there is a command"
     assert not run.stderr, "nothing outside of that, because the runner reads both independently"
 
 
