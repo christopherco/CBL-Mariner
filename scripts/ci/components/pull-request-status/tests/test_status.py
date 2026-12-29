@@ -39,9 +39,55 @@ def _attempt(hours_ago: float, commit: str = HEAD, conclusion: str | None = "fai
     return {"run": 8, "commit": commit, "started": started, "ended": ended, "conclusion": conclusion}
 
 
+def _pull(author: str | None, branch: str | None) -> dict[str, Any]:
+    """Describe a pull request like GitHub, with its author and the repository of its branch."""
+    place = {"full_name": branch, "owner": {"login": branch.partition("/")[0]}} if branch else None
+    return {
+        "title": "fix(foo): bar",
+        "user": {"login": author} if author else None,
+        "merged": False,
+        "state": "open",
+        "head": {"sha": HEAD, "repo": place},
+        "base": {"repo": {"full_name": NAME}},
+    }
+
+
 def _active(subject: str, commit: str | None) -> dict[str, Any]:
     """Describe a run that has not finished."""
     return {"run": 9, "subject": subject, "mode": "agent", "started": "2026-01-09T00:00:00Z", "commit": commit}
+
+
+@pytest.mark.parametrize(
+    ("author", "branch", "expected"),
+    [
+        ("someone", NAME, True),
+        ("someone", "someone/azurelinux", False),
+        # The owner of this repository, and somebody that the variable names.
+        ("Owner", "owner/azurelinux", True),
+        ("friend", "Friend/azurelinux", True),
+        ("other-friend", "other-friend/azurelinux", True),
+        # What counts is who can push to the branch, and who has opened the pull request.
+        ("friend", "someone/azurelinux", False),
+        ("someone", "friend/azurelinux", False),
+        # GitHub does not know the repository or the author anymore.
+        ("owner", None, False),
+        (None, "someone/azurelinux", False),
+    ],
+)
+@pytest.mark.usefixtures("fake")
+def test_only_known_people_are_trusted(
+    monkeypatch: pytest.MonkeyPatch, author: str | None, branch: str | None, *, expected: bool
+) -> None:
+    """Build nothing by itself from a branch to which anybody else can push."""
+    monkeypatch.setenv("TRUSTED_AUTHORS", "Friend, other-friend\n")
+    assert status.is_trusted(_pull(author, branch)) == expected
+
+
+@pytest.mark.usefixtures("fake")
+def test_nobody_is_trusted_by_accident(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Read a variable that does not exist as an empty list."""
+    monkeypatch.setenv("TRUSTED_AUTHORS", "")
+    assert not status.is_trusted(_pull(None, "/azurelinux"))
 
 
 @pytest.mark.parametrize(
@@ -50,6 +96,7 @@ def _active(subject: str, commit: str | None) -> dict[str, Any]:
         ({}, OLDER, [], True),
         ({}, HEAD, [], False),
         ({"state": "closed"}, OLDER, [], False),
+        ({"trusted": False}, OLDER, [], False),
         ({}, OLDER, [_active("tests", OLDER)], True),
         ({}, OLDER, [_active("tests", HEAD)], False),
         ({}, OLDER, [_active("tests", None)], False),
@@ -67,7 +114,7 @@ def test_tests_repeat_only_when_that_makes_sense(
 ) -> None:
     """Test each new commit once, and give up if that fails twice or somebody does not want it."""
     pull = Pull(tmp_path, NAME, 7)
-    pull.info |= {"state": "open", "head": HEAD, **info}
+    pull.info |= {"state": "open", "head": HEAD, "trusted": True, **info}
     pull.add(make_record(1, commit=tested), {"new": both(b"echo")})
     assert status.needs_repeat(pull, active) == expected
 
@@ -93,7 +140,7 @@ def test_tests_that_come_later_run_with_the_newest_commit_too(tmp_path: Path) ->
     """Repeat again if an agent that was busy with an older commit has added tests, but only once."""
     pull = Pull(tmp_path, NAME, 7)
     first = {"run": 1, "commit": HEAD, "started": "2026-01-01T00:00:00Z", "conclusion": "success"}
-    pull.info |= {"state": "open", "head": HEAD, "repeats": [first]}
+    pull.info |= {"state": "open", "head": HEAD, "trusted": True, "repeats": [first]}
     pull.add(make_record(1, mode="repeat"), {"new": both(b"echo")})
     assert not status.needs_repeat(pull, [])
     pull.add(make_record(2, commit=OLDER, held_back=True), {})
@@ -116,7 +163,7 @@ def test_tests_that_come_later_run_with_the_newest_commit_too(tmp_path: Path) ->
 def test_nothing_repeats_without_tests(tmp_path: Path) -> None:
     """Do not build a pull request only to run the fixed checks."""
     pull = Pull(tmp_path, NAME, 7)
-    pull.info |= {"state": "open", "head": HEAD}
+    pull.info |= {"state": "open", "head": HEAD, "trusted": True}
     pull.add(make_record(1, commit=OLDER), {})
     assert not status.needs_repeat(pull, [])
 
@@ -133,14 +180,7 @@ def remote(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: FakeGitHub) ->
     )
     monkeypatch.setattr("sys.argv", ["status.py"])
     monkeypatch.setattr(status.records, "REPEAT", tmp_path / REPEAT)
-    pull = {
-        "title": "fix(foo): bar",
-        "user": {"login": "someone"},
-        "merged": False,
-        "state": "open",
-        "head": {"sha": HEAD},
-    }
-    fake.answers["repos/microsoft/azurelinux/pulls/7"] = pull
+    fake.answers["repos/microsoft/azurelinux/pulls/7"] = _pull("someone", NAME)
     fake.answers[f"{WORKFLOWS}/{TEST}/runs"] = {"workflow_runs": [_run(3)]}
     fake.add_artifact(3, "status", {"status.json": json.dumps(make_record(3)), "tests/new/x86_64.sh": "echo"})
     return path
@@ -233,6 +273,11 @@ def test_new_commit_is_tested_again(fake: FakeGitHub, tmp_path: Path) -> None:
 
     start = f"{WORKFLOWS}/{REPEAT}/dispatches"
     (tmp_path / REPEAT).touch()
+    place = fake.answers["repos/microsoft/azurelinux/pulls/7"]["head"]["repo"]
+    place["full_name"] = "someone/azurelinux"
+    _, [(path, written)] = _call(fake)
+    assert (path, "**look at [the changes](" in written["body"]) == (f"{ISSUES}/5", True), "a person has to do it"
+    place["full_name"] = NAME
     fake.answers[start] = {"workflow_run_id": 8, "html_url": "https://github.com/owner/fork/actions/runs/8"}
     _, [(first, order), (_, written)] = _call(fake)
     assert (first, order["ref"], order["inputs"]) == (start, "main", {"pull_request": "7"})

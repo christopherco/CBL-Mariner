@@ -21,8 +21,8 @@ Each call handles everything that is new:
 
 1. It adds the results of finished runs to the branch `pull-request-data`.
 2. It looks up the state and the newest commit of each pull request.
-3. If an open pull request has a new commit, it starts Repeat Pull Request Tests, once that
-   workflow exists.
+3. If an open, trusted pull request has a new commit, it starts Repeat Pull Request Tests, once
+   that workflow exists.
 4. It updates the issues that have changed, and closes those of closed pull requests.
 5. If GitHub Pages is on, it publishes the dashboard, unless that shows the same already.
 
@@ -57,6 +57,10 @@ Each call handles everything that is new:
 - **Repeats:** each new commit is tested once, with a second attempt an hour later if that does
   not finish. If somebody cancels the run, that is final. If an agent adds tests for an
   older commit in the meantime, they are repeated once more.
+- **Trust:** new commits only get tested by themselves if everybody who can push to the branch
+  is trusted. So the branch has to be in the repository that the pull request targets, or in one
+  of its author, who is the owner of this repository or named in the variable `TRUSTED_AUTHORS`.
+  For all others, the issue asks a person to look at the changes and to start the tests by hand.
 - **Other people:** an issue only shows up on the pull requests of the owner of this repository.
   Nothing else may mention anybody or leave a trace elsewhere. GitHub's own renderer checks
   each text before it is published.
@@ -67,6 +71,8 @@ Each call handles everything that is new:
 
 - The issues have the label `pr-status`, one of `problems`, `unclear` and `passed`, and
   `outdated` or `running` if that applies.
+- To have the pull requests of more people tested by themselves, name all of them:
+  `gh variable set TRUSTED_AUTHORS --body '<login> <login>'`. This replaces the earlier list.
 - Only runs from the default branch count. To add others, start the workflow with their numbers:
   `gh workflow run pull-request-status.yml -f runs='<run> <run>'`.
 - To test a change, push it to another branch and add `--ref <branch>` to the command above. Then

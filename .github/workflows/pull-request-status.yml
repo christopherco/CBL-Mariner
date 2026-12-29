@@ -62,6 +62,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RUNS: ${{ inputs.runs }}
+          TRUSTED_AUTHORS: ${{ vars.TRUSTED_AUTHORS }}
         run: |
           set -euo pipefail
           read -ra runs <<< "$RUNS"

@@ -4,7 +4,7 @@
 
     without-result.json             finished runs of the last days that nobody has to look at again
     pulls/<owner>/<repository>/<number>/
-      pull.json                     title, author, state, newest commit, issue, started repeats
+      pull.json                     title, author, trust, state, newest commit, issue, started repeats
       runs/<run>-<attempt>.json     what each run found
       tests/<name>/<arch>.sh        the newest version of each test that can be repeated
       tests/<name>/script.sh        the first tests have this for each architecture without a file of its own

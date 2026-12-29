@@ -211,7 +211,14 @@ class Overview:
             return f"{text}, and its tests are running."
         attempts = self.pull.attempts
         if not attempts:
-            return f"{text}, which nobody has tested yet."
+            text += ", which nobody has tested yet."
+            if self.is_open and not self.pull.info.get("trusted") and self.pull.tests and records.REPEAT.exists():
+                changes = f"[the changes]({QUIET_HOST}/{self.pull.name}/pull/{self.pull.number}/files)"
+                text += (
+                    f" Somebody has to start that by hand: **look at {changes} first**, "
+                    f"then start {self._repeat()} with the number {self.pull.number}."
+                )
+            return text
         links = " and ".join(self._run(f"attempt {index}", entry["run"]) for index, entry in enumerate(attempts, 1))
         return f"{text}, which **could not be tested**: {links} ended without a result."
 
@@ -351,6 +358,11 @@ class Overview:
             )
         return "\n".join(f"| {' | '.join(row)} |" for row in rows)
 
+    def _repeat(self) -> str:
+        """Link to the workflow that repeats the tests."""
+        page = f"{QUIET_HOST}/{repository()}/actions/workflows/{records.REPEAT.name}"
+        return f"[Repeat Pull Request Tests]({page})"
+
     def _again(self) -> str:
         """Say how to run the tests again."""
         actions = f"{QUIET_HOST}/{repository()}/actions/workflows"
@@ -359,11 +371,13 @@ class Overview:
             f"- To let an agent look for new problems, start {test} with the number {self.pull.number}. After the "
             "build, that takes from 20 minutes to two hours, and up to 500 AI credits."
         )
-        if self.is_open and records.REPEAT.exists():
-            repeat = f"[Repeat Pull Request Tests]({actions}/{records.REPEAT.name})"
+        if self.is_open and self.pull.tests and records.REPEAT.exists():
             text += (
-                "\n- After a new commit, the tests of the earlier runs repeat by themselves, without AI. "
-                f"{repeat} starts that by hand."
+                f"\n- After a new commit, the tests of the earlier runs repeat by themselves, without AI. "
+                f"{self._repeat()} starts that by hand."
+                if self.pull.info.get("trusted")
+                else f"\n- {self._repeat()} repeats the tests of the earlier runs with the newest commit, without AI. "
+                "For this pull request, a person has to start that after looking at the changes."
             )
         return text
 
