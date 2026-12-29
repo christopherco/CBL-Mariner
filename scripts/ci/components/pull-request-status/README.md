@@ -17,6 +17,8 @@ Three workflows deliver results:
 | Check Compatibility | Compares the interfaces of the packages with the published ones. |
 
 Pull Request Status runs whenever one of them starts or ends, every 30 minutes, and by hand.
+GitHub does not tell it when a repeat ends that it has started itself. So the last job of each
+repeat starts it with the number of that run, and it waits until the run has ended.
 Each call handles everything that is new:
 
 1. It adds the results of finished runs to the branch `pull-request-data`.

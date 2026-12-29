@@ -31,6 +31,7 @@ import contextlib
 import os
 import re
 import sys
+import time
 import traceback
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -53,6 +54,8 @@ MAX_ATTEMPTS = 2
 MAX_STARTS = 3
 # Whatever made an attempt fail may last for a while.
 PAUSE = timedelta(hours=1)
+# How long a run may take to end after its last job has started this, in seconds.
+END_LIMIT, END_PAUSE = 120, 5
 
 Name = tuple[str, int]
 
@@ -94,6 +97,16 @@ def recent_runs() -> list[dict[str, Any]]:
         with contextlib.suppress(NotFoundError):
             found += pages(f"repos/{repository()}/actions/workflows/{file}/runs?{query}", "workflow_runs")
     return sorted(found, key=lambda run: run["created_at"])
+
+
+def ended(number: int) -> dict[str, Any]:
+    """Look up a run by its number. If it has only just started this, wait until it has ended."""
+    deadline = time.monotonic() + END_LIMIT
+    while True:
+        run = api(f"repos/{repository()}/actions/runs/{number}")
+        if run["status"] == "completed" or time.monotonic() >= deadline:
+            return run
+        time.sleep(END_PAUSE)
 
 
 def report_of(record: dict[str, Any], entries: list[dict[str, Any]], *, trial: bool) -> str:
@@ -205,7 +218,7 @@ def without_result(pull: Pull, runs: Iterable[dict[str, Any]]) -> list[dict[str,
         workflow = records.workflow(run)
         if not workflow or records.subject(run) != (pull.name, pull.number) or run["id"] in known:
             continue
-        if run["status"] == "completed" and run["conclusion"] != "cancelled":
+        if run["status"] == "completed" and (run["conclusion"] != "cancelled" or is_overdue(run["id"])):
             details = {"run": run["id"], "started": run["created_at"], "ended": run["updated_at"]}
             found.append({"subject": workflow.subject, "mode": workflow.mode, **details})
     return found
@@ -226,15 +239,21 @@ def needs_repeat(pull: Pull, running: list[dict[str, Any]]) -> bool:
     return not attempts or datetime.fromisoformat(attempts[-1]["ended"]) + PAUSE < datetime.now(UTC)
 
 
+def is_overdue(number: int) -> bool:
+    """Tell whether a repeat that counts as canceled has only reached a time limit. Then its job `overdue` fails."""
+    jobs = api(f"repos/{repository()}/actions/runs/{number}/jobs")["jobs"]
+    return any((job["name"], job["conclusion"]) == ("overdue", "failure") for job in jobs)
+
+
 def conclusion(run: dict[str, Any], repeats: Iterable[dict[str, Any]]) -> str:
-    """Tell how a repeat ended. GitHub says that it was canceled for two different reasons."""
+    """Tell how a repeat ended. GitHub says that it was canceled for three different reasons."""
     if run["conclusion"] != "cancelled":
         return run["conclusion"]
     # Only one can run at a time. So another one that was running when it ended has taken its place.
     started = [other for other in repeats if other["run"] != run["id"] and other["started"] <= run["updated_at"]]
     if any(not other["ended"] or other["ended"] > run["updated_at"] for other in started):
         return "replaced"
-    return "cancelled"
+    return "timed_out" if is_overdue(run["id"]) else "cancelled"
 
 
 def follow(pull: Pull, running: list[dict[str, Any]]) -> None:
@@ -375,12 +394,13 @@ def main() -> None:
     trial, trouble = is_trial(), Trouble()
     branch = "pull-request-data-trial" if trial else "pull-request-data"
     data = Data(Path("data"), f"https://github.com/{repository()}", branch)
-    recent = recent_runs()
-    named = [api(f"repos/{repository()}/actions/runs/{run}") for run in args.runs]
+    named = {run: ended(run) for run in args.runs}
+    # GitHub's lists can still show them as running.
+    recent = [named.get(run["id"], run) for run in recent_runs()]
     entries = list(issues())
     # Older ones do not come up again, and somebody can want another look at one.
     data.without_result &= {(run["id"], run["run_attempt"]) for run in recent if run["id"] not in args.runs}
-    collect(data, [*recent, *named], entries, trouble, trial=trial)
+    collect(data, [*recent, *named.values()], entries, trouble, trial=trial)
     about: dict[Name, list[dict[str, Any]]] = {}
     for entry in entries:
         if found := subject(entry, trial=trial):
