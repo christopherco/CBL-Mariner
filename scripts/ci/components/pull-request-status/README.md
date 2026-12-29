@@ -13,7 +13,7 @@ Three workflows deliver results:
 | Workflow | What it does |
 | -------- | ------------ |
 | [Test Upstream Pull Request](../pull-request-tests/README.md) | An agent chooses tests and runs them in VMs. |
-| Repeat Pull Request Tests | Repeats these tests for a new commit, without AI. |
+| [Repeat Pull Request Tests](../pull-request-tests/README.md#how-tests-are-repeated) | Repeats these tests for a new commit, without AI. |
 | Check Compatibility | Compares the interfaces of the packages with the published ones. |
 
 Pull Request Status runs whenever one of them starts or ends, every 30 minutes, and by hand.
@@ -21,8 +21,7 @@ Each call handles everything that is new:
 
 1. It adds the results of finished runs to the branch `pull-request-data`.
 2. It looks up the state and the newest commit of each pull request.
-3. If an open, trusted pull request has a new commit, it starts Repeat Pull Request Tests, once
-   that workflow exists.
+3. If an open, trusted pull request has a new commit, it starts Repeat Pull Request Tests.
 4. It updates the issues that have changed, and closes those of closed pull requests.
 5. If GitHub Pages is on, it publishes the dashboard, unless that shows the same already.
 

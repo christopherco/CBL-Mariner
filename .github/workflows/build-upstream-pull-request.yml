@@ -1,10 +1,11 @@
 name: Build Upstream Pull Request
 
 # Builds the packages of a pull request in microsoft/azurelinux and a system with the
-# published ones, for a workflow that tests them in VMs. Makes sure that the pull request
+# published ones, for the workflows that test them in VMs. Makes sure that the pull request
 # has an issue for the reports, and leaves these artifacts:
 #
-#   pull-request       the pull request, its diff and the components that it changes
+#   pull-request       the pull request, its diff, the components that it changes, and in
+#                      earlier/ what the data branch has about earlier runs, if anything
 #   build-ARCH-COMMIT  the packages and build logs
 #   system-ARCH        a disk with the published packages
 on:
@@ -14,6 +15,10 @@ on:
         description: Number of a pull request in microsoft/azurelinux that targets 4.0
         required: true
         type: string
+      repeat:
+        description: Stop at once if no earlier run has left tests that can be repeated
+        default: false
+        type: boolean
     outputs:
       base_sha:
         description: The commit that the pull request is based on
@@ -23,6 +28,11 @@ on:
         value: ${{ jobs.prepare.outputs.head_sha }}
 
 permissions: {}
+
+# Pull Request Status has new commits built without anyone looking at them first. If a build
+# breaks out of its container, it finds a token that can only read. It must not be able to
+# leave anything in the cache for a workflow that has more rights either.
+cache-mode: none
 
 jobs:
   prepare:
@@ -63,6 +73,28 @@ jobs:
           head_sha="$(jq --raw-output .head.sha context/pull-request.json)"
           base_sha="$(gh api "repos/microsoft/azurelinux/compare/4.0...$head_sha" --jq .merge_base_commit.sha)"
           printf '%s\n' "head_sha=$head_sha" "base_sha=$base_sha" | tee -a "$GITHUB_OUTPUT"
+      - name: Get the tests and results of earlier runs
+        env:
+          # Trials from other branches have data of their own.
+          DATA: ${{ github.ref_name == github.event.repository.default_branch && 'pull-request-data' || 'pull-request-data-trial' }}
+          NUMBER: ${{ inputs.pull_request }}
+          REPEAT: ${{ inputs.repeat }}
+        run: |
+          set -euo pipefail
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          directory="pulls/microsoft/azurelinux/$NUMBER"
+          # There is no such branch before the first run, and no directory before the first
+          # run for this pull request.
+          branch="$(git ls-remote "$url" "refs/heads/$DATA")"
+          if [[ -n "$branch" ]]; then
+            git clone --quiet --depth 1 --filter blob:none --sparse --branch "$DATA" "$url" data
+            git -C data sparse-checkout set "$directory"
+            if [[ -d "data/$directory" ]]; then mv "data/$directory" context/earlier; fi
+          fi
+          if [[ "$REPEAT" == true && ! -d context/earlier/tests ]]; then
+            echo '::error::There are no tests to repeat. Run "Test Upstream Pull Request" first.'
+            exit 1
+          fi
       - name: Checkout the pull request
         env:
           HEAD_SHA: ${{ steps.pull.outputs.head_sha }}
@@ -109,6 +141,7 @@ jobs:
           name: pull-request
           path: context/
           if-no-files-found: error
+          overwrite: true
           retention-days: 7
   issue:
     # The report becomes a comment on the issue of the pull request. Creating that first shows
@@ -166,10 +199,11 @@ jobs:
         env:
           COMPONENTS: ${{ needs.prepare.outputs.components }}
           GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ inputs.pull_request }}
         run: |
           set -euo pipefail
           mapfile -t components < <(jq --raw-output '.[]' <<< "$COMPONENTS")
-          if bash scripts/ci/components/pull-request-tests/reuse-build.sh "$ARTIFACT" result "${components[@]}"; then
+          if bash scripts/ci/components/pull-request-tests/reuse-build.sh "$NUMBER" "$ARTIFACT" result "${components[@]}"; then
             echo 'found=true' >> "$GITHUB_OUTPUT"
           fi
       - name: Checkout the pull request
@@ -191,6 +225,7 @@ jobs:
           name: ${{ env.ARTIFACT }}
           path: result/
           if-no-files-found: error
+          overwrite: true
           retention-days: 7
   system:
     needs: [prepare]
@@ -227,5 +262,6 @@ jobs:
           name: system-${{ matrix.arch }}
           path: system/
           if-no-files-found: error
+          overwrite: true
           compression-level: 0
           retention-days: 7

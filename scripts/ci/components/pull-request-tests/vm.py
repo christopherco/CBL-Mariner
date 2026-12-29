@@ -28,6 +28,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO
 
+sys.path.append(str(Path(__file__).resolve().parents[1] / "pull-request-status"))
+
+from problems import in_order, newest
+
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
@@ -235,10 +239,14 @@ class VM:
         except subprocess.TimeoutExpired:
             return False
 
-    def snapshot(self) -> None:
-        """Shut down, and keep the disk as the state that `reset` returns to."""
+    def shut_down(self) -> None:
+        """Stop the system the way a reboot does. The next script starts it again."""
         self.control("systemctl poweroff")
         subprocess.run([DOCKER, "wait", self.name], check=True, capture_output=True, timeout=900)
+
+    def snapshot(self) -> None:
+        """Shut down, and keep the disk as the state that `reset` returns to."""
+        self.shut_down()
         (self.directory / f"{self.build}.run.qcow2").rename(self.directory / f"{self.build}.qcow2")
         self.reset()
 
@@ -317,23 +325,40 @@ def request(kind: str, script: str, **details: Any) -> Path:  # noqa: ANN401 - s
     raise RuntimeError(f"Too many runs in {parent}")
 
 
+def no_result(directory: Path, problem: str) -> None:
+    """Record why a run has no outcome."""
+    details = json.loads((directory / "request.json").read_text(encoding="utf-8"))
+    write(directory / "result.json", {**details, "results": {}, "error": problem})
+
+
 def execute(directory: Path) -> dict[str, Any]:
     """Run what was requested in every VM that it names, and record the result."""
     details = json.loads((directory / "request.json").read_text(encoding="utf-8"))
     script = (directory / "script.sh").read_text(encoding="utf-8")
     vms = [VM(details["arch"], build, defaults=details.get("defaults", False)) for build in details["builds"]]
     try:
-        with exclusive(details["arch"]), ThreadPoolExecutor() as pool:
+        with ThreadPoolExecutor() as pool:
             if details.get("fresh"):
                 list(pool.map(VM.reset, vms))
+            elif details.get("reboot"):
+                # A VM that the last script broke or stopped starts again anyway.
+                list(pool.map(VM.shut_down, [vm for vm in vms if vm.answers()]))
             outcomes = list(pool.map(lambda vm: vm.execute(script, details["minutes"], directory), vms))
     except Exception as error:
-        problem = f"The test environment failed: {error}"
-        write(directory / "result.json", {**details, "results": {}, "error": problem})
+        no_result(directory, f"The test environment failed: {error}")
         raise
     results = dict(zip(details["builds"], outcomes, strict=True))
     write(directory / "result.json", {**details, "results": results})
     return results
+
+
+def execute_next(arch: str) -> None:
+    """Run what was requested first. Processes do not get a lock in the order in which they wait for it."""
+    with exclusive(arch):
+        waiting = [
+            path for path in SHARED.glob(f"*/{arch}/**/request.json") if not path.with_name("result.json").exists()
+        ]
+        execute(min(waiting, key=lambda path: json.loads(path.read_text(encoding="utf-8"))["started"]).parent)
 
 
 def excerpt(log: Path, lines: int, start: re.Pattern[str] | None = None) -> str:
@@ -351,8 +376,8 @@ def summary(directory: Path) -> str:
     if "error" in result:
         return result["error"]
     lines = []
-    logs = []
-    shown = None
+    logs: list[str] = []
+    seen = set()
     for build, run in result["results"].items():
         outcome = run["outcome"]
         code = f" with exit code {run['exit_code']}" if outcome == "failed" else ""
@@ -361,11 +386,16 @@ def summary(directory: Path) -> str:
         console = directory / f"{build}.console.log"
         # Otherwise only an exit code would hint at it.
         lines += [f"{build}: {killed}" for killed in KILLED.findall(console.read_text(encoding="utf-8"))[:2]]
-        if outcome != shown:
-            logs.append(f"--- {build}.log\n{excerpt(directory / f'{build}.log', 15 if outcome == 'passed' else 40)}")
+        if build not in result.get("shown", BUILDS):
+            continue
+        log = excerpt(directory / f"{build}.log", 15 if outcome == "passed" else 40)
+        # A test is there to pass or fail, and a command to print something.
+        news = log if "shown" in result else outcome
+        if news not in seen:
+            logs.append(f"--- {build}.log\n{log}")
         if run["kernel_warning"] or outcome in {"stopped the VM", "did not start"}:
             logs.append(f"--- {build}.console.log\n{excerpt(console, 40, KERNEL_PROBLEM)}")
-        shown = shown or outcome
+        seen.add(news)
     return "\n".join(lines + logs)
 
 
@@ -379,7 +409,7 @@ def reply(directory: Path) -> str:
 
 
 def wait() -> str:
-    """Wait until nothing is running, then list all runs. Works in the agent's sandbox."""
+    """Wait until nothing is running, then list what the agent has started. Works in its sandbox."""
     deadline = time.monotonic() + WAIT_SECONDS
     while True:
         runs = [path.parent for path in SHARED.glob("*/**/request.json")]
@@ -390,6 +420,8 @@ def wait() -> str:
     for run in runs:
         result = run / "result.json"
         details = json.loads((result if result.exists() else run / "request.json").read_text(encoding="utf-8"))
+        if details.get("fixed") or details.get("repeated"):
+            continue
         outcomes = ", ".join(f"{build} {how['outcome']}" for build, how in details.get("results", {}).items())
         state = outcomes or details.get("error") or f"running for {time.time() - details['started']:.0f} s"
         name = f"{details['arch']} {details.get('name', 'command')} {details['attempt']}"
@@ -397,15 +429,24 @@ def wait() -> str:
     return "\n".join(line for _, line in sorted(lines))
 
 
+def record(script: str, deadline: float | None = None, **details: Any) -> dict[str, Any]:  # noqa: ANN401 - see request
+    """Run a script for the report unless it is too late, and print the outcomes."""
+    directory = request("results", script, **details)
+    results: dict[str, Any] = {}
+    if deadline is not None and time.monotonic() >= deadline:
+        no_result(directory, "There was no time left for it.")
+    else:
+        results = execute(directory)
+    outcomes = ", ".join(f"{build} {result['outcome']}" for build, result in results.items())
+    print(f"{details['name']} on {details['arch']}: {outcomes or 'no time left'}", flush=True)
+    return results
+
+
 def check(arch: str, name: str, reason: str, builds: tuple[str, ...], *, defaults: bool = False) -> str:
     """Run one of the fixed checks. Return its outcome with the pull request."""
     script = CHECKS[name].read_text(encoding="utf-8")
     details = {"name": name, "arch": arch, "reason": reason, "builds": builds, "minutes": 60, "fixed": True}
-    directory = request("results", script, **details, defaults=defaults)
-    results = execute(directory)
-    outcomes = ", ".join(f"{build} {result['outcome']}" for build, result in results.items())
-    print(f"{name} on {arch}: {outcomes}", flush=True)
-    return results["pull-request"]["outcome"]
+    return record(script, **details, defaults=defaults)["pull-request"]["outcome"]
 
 
 def prepare(arch: str) -> str:
@@ -450,31 +491,122 @@ def setup(arch: str) -> None:
         write(SHARED / f"vms-{arch}.json", {"usable": not problem, "problem": problem})
 
 
+def usable() -> list[str]:
+    """List the architectures whose VMs can run tests."""
+    status = {arch: json.loads((SHARED / f"vms-{arch}.json").read_text(encoding="utf-8")) for arch in MACHINES}
+    return [arch for arch, vms in status.items() if vms["usable"]]
+
+
+def validate(name: str, reason: str) -> None:
+    """Refuse a test that would replace a fixed check or break the report."""
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,49}", name):
+        sys.exit(f"The name {name!r} must be 2 to 50 lowercase letters, digits and dashes.")
+    if name in {*CHECKS, "build"}:
+        # The report counts the last run of a name, and lists the builds among the tests.
+        sys.exit(f"The name {name} belongs to a fixed check.")
+    # It appears in the report as it is.
+    if len(reason) > REASON_LIMIT or re.search(r"[@#<>|`\[\]]|://", reason):
+        sys.exit(f"The reason must be plain text of up to {REASON_LIMIT} characters, without links or Markdown.")
+
+
+def saved(artifact: Path) -> list[dict[str, Any]]:
+    """Read the tests of earlier runs, in the order in which they ran, with their last results."""
+    head = json.loads((artifact / "pull-request.json").read_text(encoding="utf-8"))["head"]["sha"]
+    runs = [json.loads(path.read_text(encoding="utf-8")) for path in artifact.glob("earlier/runs/*.json")]
+    results = {name: test["results"] for name, test in newest(runs, head).items()}
+    # The commit before this one with which each test ran, whether that found out something or not.
+    ran_with = {
+        (test["name"], arch): run["commit"]
+        for run in in_order(runs, head)
+        for test in run["tests"]
+        for arch, result in test["results"].items()
+        if run["commit"] != head and result["pull-request"]
+    }
+    tests = []
+    for path in artifact.glob("earlier/tests/*/test.json"):
+        name = path.parent.name
+        test = {"reboot": False, **json.loads(path.read_text(encoding="utf-8")), "name": name}
+        validate(name, test["reason"])
+        # The first tests have one script for both architectures.
+        scripts = {file.stem: file.read_text(encoding="utf-8") for file in path.parent.glob("*.sh")}
+        test["script"] = {arch: scripts.get(arch) or scripts["script"] for arch in test["architectures"]}
+        test["before"] = {arch: dict(results.get(name, {}).get(arch, {})) for arch in test["architectures"]}
+        for arch, before in test["before"].items():
+            before["is_recent"] = before.get("commit") in {head, ran_with.get((name, arch))}
+        tests.append(test)
+    return sorted(tests, key=lambda test: (test["position"], test["name"]))
+
+
+def as_before(results: dict[str, Any], before: dict[str, Any]) -> bool:
+    """Tell whether a test ended the way it did in the last run. A new one is expected to pass."""
+
+    def in_words(how: dict[str, Any]) -> str:
+        """Name an outcome the way the records do."""
+        is_extra = how["kernel_warning"] and how["outcome"] != "kernel warning"
+        return f"{how['outcome']} with a kernel warning" if is_extra else how["outcome"]
+
+    return bool(results) and all(in_words(how) == (before.get(build) or "passed") for build, how in results.items())
+
+
+def repeat(tests: list[dict[str, Any]], minutes: int) -> None:
+    """Run the tests of earlier runs again. Do not start another one when the time is up."""
+    deadline = time.monotonic() + minutes * 60
+
+    def repeat_on(arch: str) -> None:
+        for test in tests:
+            if arch not in test["architectures"]:
+                continue
+            before = test["before"][arch]
+            details = {key: test[key] for key in ("name", "reason", "minutes", "fresh", "reboot")}
+            details |= {"arch": arch, "builds": BUILDS, "repeated": True, "before": before}
+            results: dict[str, Any] = {}
+            for _ in range(2):
+                try:
+                    results = record(test["script"][arch], deadline, **details)
+                except Exception as error:  # noqa: BLE001 - the next test may work again
+                    results = {}
+                    print(f"{test['name']} on {arch}: {error}", flush=True)
+                # Try once more if something has changed. An accident, such as a failed download,
+                # must not look like the work of a new commit.
+                if as_before(results, before) or time.monotonic() >= deadline:
+                    break
+            if any(how["outcome"] == "did not start" for how in results.values()):
+                # Otherwise, the VM would not start for any of the following tests either.
+                with suppress(RuntimeError):
+                    reset(arch)
+
+    with ThreadPoolExecutor() as pool:
+        list(pool.map(repeat_on, usable()))
+
+
+def reset(arch: str) -> None:
+    """Return both VMs to their state before the first test. The next script starts them."""
+    for build in BUILDS:
+        VM(arch, build).reset()
+
+
 def submit(args: argparse.Namespace) -> Path:
     """Start the script on stdin in the background, where it can outlast the tool call."""
     script = sys.stdin.read()
     if not script.strip():
         sys.exit("There is no script on stdin.")
-    details = {"arch": args.arch, "minutes": args.minutes, "fresh": args.fresh}
+    details = {"arch": args.arch, "minutes": args.minutes, "fresh": args.fresh, "reboot": args.reboot}
+    status = json.loads((SHARED / f"vms-{args.arch}.json").read_text(encoding="utf-8"))
     if args.command == "run":
-        directory = request("commands", script, **details, builds=[args.build])
+        shown = BUILDS if args.build == "both" else (args.build,)
+        # It runs in both VMs, because tests can only be compared if the systems are alike. Where
+        # no tests can run, do not wait for a VM that nobody asked for. It may not even start.
+        builds = BUILDS if status["usable"] else shown
+        directory = request("commands", script, **details, builds=builds, shown=shown)
     else:
-        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,49}", args.name):
-            sys.exit("--name must be 2 to 50 lowercase letters, digits and dashes")
-        if args.name in {*CHECKS, "build"}:
-            # The report counts the last run of a name, and lists the builds among the tests.
-            sys.exit(f"--name {args.name} belongs to a fixed check")
         reason = " ".join(args.reason.split())
-        # It appears in the report as it is.
-        if len(reason) > REASON_LIMIT or re.search(r"[@#<>|`\[\]]|://", reason):
-            sys.exit(f"--reason must be plain text of up to {REASON_LIMIT} characters, without links or Markdown")
-        status = json.loads((SHARED / f"vms-{args.arch}.json").read_text(encoding="utf-8"))
+        validate(args.name, reason)
         if not status["usable"]:
             sys.exit(f"Tests cannot run on {args.arch}: {status['problem']}")
         directory = request("results", script, **details, name=args.name, reason=reason, builds=BUILDS)
     with (directory / "runner.txt").open("wb") as log:
         subprocess.Popen(
-            [sys.executable, "-I", str(SCRIPT), "execute", str(directory)],
+            [sys.executable, "-I", str(SCRIPT), "execute", args.arch],
             stdin=subprocess.DEVNULL,
             stdout=log,
             stderr=log,
@@ -488,26 +620,36 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("setup").add_argument("arch", choices=MACHINES)
-    commands.add_parser("execute").add_argument("directory", type=Path)
+    commands.add_parser("execute").add_argument("arch", choices=MACHINES)
     commands.add_parser("wait")
+    commands.add_parser("reset")
+    command = commands.add_parser("repeat")
+    command.add_argument("artifact", type=Path, help="The pull request, with its earlier runs in `earlier`")
+    command.add_argument("--minutes", type=int, required=True, help="When to stop starting tests")
     for name in ("test", "run"):
         command = commands.add_parser(name)
         command.add_argument("--arch", choices=MACHINES, required=True)
         command.add_argument("--minutes", type=int, choices=range(1, 61), default=10, metavar="1-60")
         command.add_argument("--fresh", action="store_true")
+        command.add_argument("--reboot", action="store_true")
         if name == "test":
             command.add_argument("--name", required=True)
             command.add_argument("--reason", required=True)
         else:
-            command.add_argument("--build", choices=BUILDS, required=True)
+            command.add_argument("--build", choices=(*BUILDS, "both"), default="both", help="Whose output to print")
     args = parser.parse_args()
 
     if args.command == "setup":
         setup(args.arch)
     elif args.command == "execute":
-        execute(args.directory)
+        execute_next(args.arch)
     elif args.command == "wait":
         print(wait())
+    elif args.command == "reset":
+        for arch in usable():
+            reset(arch)
+    elif args.command == "repeat":
+        repeat(saved(args.artifact), args.minutes)
     else:
         print(reply(submit(args)))
 
