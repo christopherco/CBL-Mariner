@@ -292,7 +292,7 @@ def run_libraries(task: dict[str, Any]) -> dict[str, Any]:
     subprocess.run(["sudo", "rm", "-rf", *large], check=True)
     volumes = {f"code/{COMPATIBILITY}": "/code:ro", str(shared): "/shared", str(target): "/output"}
     log = target / f"{task['id']}.log"
-    status = run_logged(python("libraries.py", *task["sources"], volumes=volumes, network=True), log, LIMIT)
+    status = run_logged(python("second_opinion.py", *task["sources"], volumes=volumes, network=True), log, LIMIT)
     show(log)
     return {"problems": [f"It stopped early: {end_of(log)}"] if status else []}
 
