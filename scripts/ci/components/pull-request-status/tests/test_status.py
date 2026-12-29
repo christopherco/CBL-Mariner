@@ -17,6 +17,7 @@ import pytest
 import status
 from data import Data, Pull
 from overview import Overview
+from problems import version
 from samples import HEAD, OLDER, both, make_record, make_test
 
 if TYPE_CHECKING:
@@ -106,58 +107,109 @@ def test_nobody_is_trusted_by_accident(monkeypatch: pytest.MonkeyPatch) -> None:
         ({"repeats": [_attempt(0.5)]}, OLDER, [], False),
         ({"repeats": [_attempt(3, conclusion="cancelled")]}, OLDER, [], False),
         ({"repeats": [_attempt(3, conclusion="replaced")]}, OLDER, [], True),
-        ({"repeats": [_attempt(5), _attempt(3)]}, OLDER, [], False),
+        ({"repeats": [_attempt(5), _attempt(3) | {"run": 9}]}, OLDER, [], False),
     ],
 )
 def test_tests_repeat_only_when_that_makes_sense(
     tmp_path: Path, info: dict[str, Any], tested: str, active: list[dict[str, Any]], *, expected: bool
 ) -> None:
     """Test each new commit once, and give up if that fails twice or somebody does not want it."""
-    pull = Pull(tmp_path, NAME, 7)
-    pull.info |= {"state": "open", "head": HEAD, "trusted": True, **info}
-    pull.add(make_record(1, commit=tested), {"new": both(b"echo")})
+    pull = _tested(tmp_path, commit=tested, **info)
     assert status.needs_repeat(pull, active) == expected
 
 
-def test_incomplete_repeat_gets_a_second_attempt(tmp_path: Path) -> None:
-    """Try again if an outage kept it from finishing, but accept what an agent has seen."""
-    pull = Pull(tmp_path, NAME, 7)
-    pull.info |= {"state": "open", "head": HEAD, "trusted": True, "repeats": [_attempt(0.5) | {"run": 2}]}
-    pull.add(make_record(1, commit=OLDER), {"new": both(b"echo")})
-    pull.add(make_record(2, mode="repeat", complete=False), {})
+def _tested(directory: Path, *, commit: str = OLDER, **info: object) -> Pull:
+    """Describe an open pull request for which an agent chose the test `new` on January 1."""
+    pull = Pull(directory, NAME, 7)
+    pull.info |= {"state": "open", "head": HEAD, "trusted": True, **info}
+    pull.add(make_record(1, commit=commit, tests=[make_test("new", "passed", "passed")]), {"new": both(b"1")})
+    return pull
+
+
+def _repeated(name: str = "new", script: bytes = b"1", *levels: str) -> dict[str, Any]:
+    """Describe a test that ran again."""
+    test = make_test(name, *(levels or ("passed", "passed")), origin="repeated")
+    for result in test["results"].values():
+        result["script"] = version(script)
+        if result["level"] == "unknown":
+            result["pull-request"] = None
+    return test
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        {"mode": "repeat", "tests": [_repeated("new", b"1", "failed", "unknown")]},
+        {"mode": "repeat", "tests": [_repeated("new", b"1", "failed")]},
+        # The VMs did not start, so this agent could do nothing.
+        {"mode": "agent", "tests": [], "held_back": True},
+    ],
+)
+def test_commit_gets_a_second_attempt(tmp_path: Path, run: dict[str, Any]) -> None:
+    """Try again if an accident kept a test from ending, but not forever."""
+    pull = _tested(tmp_path)
+    pull.add(make_record(2, **run, finished=_attempt(0.5)["ended"]), {})
     assert not status.needs_repeat(pull, []), "whatever is wrong may last for a while"
-    pull.info["repeats"] = [_attempt(3) | {"run": 2}]
+    pull.add(make_record(2, **run), {})
     assert status.needs_repeat(pull, [])
-    pull.info["repeats"].append(_attempt(1.5) | {"run": 3})
-    pull.add(make_record(3, mode="repeat", complete=False), {})
+    pull.add(make_record(3, **run), {})
     assert not status.needs_repeat(pull, []), "twice is enough"
-    pull.info["repeats"].pop()
-    pull.add(make_record(4, complete=False), {})
-    assert not status.needs_repeat(pull, []), "the agent has said why"
 
 
-def test_tests_that_come_later_run_with_the_newest_commit_too(tmp_path: Path) -> None:
-    """Repeat again if an agent that was busy with an older commit has added tests, but only once."""
-    pull = Pull(tmp_path, NAME, 7)
-    first = {"run": 1, "commit": HEAD, "started": "2026-01-01T00:00:00Z", "conclusion": "success"}
-    pull.info |= {"state": "open", "head": HEAD, "trusted": True, "repeats": [first]}
-    pull.add(make_record(1, mode="repeat"), {"new": both(b"echo")})
+def test_every_version_of_a_test_runs_with_the_newest_commit(tmp_path: Path) -> None:
+    """Repeat again if an agent that was busy with an older commit has added or corrected a test."""
+    pull = _tested(tmp_path)
+    pull.add(make_record(2, mode="repeat", tests=[_repeated()]), {})
+    assert not status.needs_repeat(pull, []), "it does not matter who has started that"
+    pull.add(make_record(3, commit=OLDER, held_back=True, tests=[make_test("lost", "failed")]), {})
+    assert not status.needs_repeat(pull, []), "that test was not saved"
+    pull.add(make_record(4, commit=OLDER, tests=[make_test("other", "failed", "passed")]), {"other": both(b"1")})
+    assert status.needs_repeat(pull, []), "a new one"
+    pull.info["repeats"] = [_attempt(1.5) | {"run": 5}, _attempt(1.2) | {"run": 6}]
+    assert not status.needs_repeat(pull, []), "two attempts have failed"
+    pull.add(make_record(7, mode="repeat", tests=[_repeated(), _repeated("other")]), {})
     assert not status.needs_repeat(pull, [])
-    pull.add(make_record(2, commit=OLDER, held_back=True), {})
-    assert not status.needs_repeat(pull, []), "its tests were not saved"
-    pull.add(make_record(3), {"new": both(b"echo")})
-    assert not status.needs_repeat(pull, []), "that was about the newest commit itself"
-    pull.add(make_record(4, commit=OLDER, tests=[make_test("other", "failed")]), {"other": both(b"echo")})
+    changed = make_test("new", "passed", "passed", origin="changed")
+    pull.add(make_record(8, commit=OLDER, tests=[changed], finished=status.now()), {"new": both(b"2")})
+    assert status.needs_repeat(pull, []), "the correction gets attempts of its own"
+    pull.add(make_record(9, mode="repeat", tests=[_repeated("new", b"2"), _repeated("other")]), {})
+    assert not status.needs_repeat(pull, [])
+
+
+def test_repeat_that_did_not_know_a_test_is_no_attempt(tmp_path: Path) -> None:
+    """Give a new test two attempts of its own, although a repeat was still running when an agent chose it."""
+    pull = _tested(tmp_path, repeats=[_attempt(1.5) | {"run": 3}])
+    entry = pull.info["repeats"][0]
+    pull.add(make_record(3, mode="repeat", tests=[_repeated()], finished=entry["ended"]), {})
+    middle = _attempt(3)["ended"]
+    unknown = make_test("other", "unknown", "unknown")
+    pull.add(make_record(4, tests=[_repeated(), unknown], finished=middle), {"other": both(b"1")})
+    assert [run["run"] for run in pull.attempts] == [4]
     assert status.needs_repeat(pull, [])
-    failed = {"commit": HEAD, "started": "2026-01-04T01:00:00Z", "ended": status.now(), "conclusion": "failure"}
-    pull.info["repeats"].append(failed | {"run": 8})
-    assert not status.needs_repeat(pull, []), "the next attempt has to wait"
-    failed["ended"] = pull.info["repeats"][-1]["ended"] = "2026-01-04T02:00:00Z"
-    assert status.needs_repeat(pull, []), "that repeat left no result"
-    pull.info["repeats"].append(failed | {"run": 9})
-    assert not status.needs_repeat(pull, []), "that was the last attempt"
-    pull.add(make_record(9, mode="repeat"), {})
-    assert not status.needs_repeat(pull, []), "now they have run"
+    pull.info["repeats"].append(_attempt(-4) | {"run": 5, "ended": _attempt(1.2)["ended"]})
+    assert ([run["run"] for run in pull.attempts], status.needs_repeat(pull, [])) == ([4, 5], False)
+
+
+def test_repeats_that_people_start_count_too(fake: FakeGitHub, tmp_path: Path) -> None:
+    """Do not start one again that somebody has canceled, but go on if another one has only replaced it."""
+    path = "repos/owner/fork/actions/runs"
+    pull = _tested(tmp_path, repeats=[_attempt(3, conclusion=None)])
+    ended = pull.info["repeats"][0]["ended"]
+    by_hand = {"run": 9, "subject": "tests", "mode": "repeat", "started": ended, "commit": None}
+    fake.answers[f"{path}/8"] = _run(8, conclusion="cancelled", updated_at=ended)
+    fake.answers[f"{path}/9"] = _run(9, "in_progress")
+    status.follow(pull, [by_hand])
+    assert [(entry["run"], entry["conclusion"]) for entry in pull.info["repeats"]] == [(8, "replaced"), (9, None)]
+    assert pull.info["repeats"][1]["commit"] == HEAD, "it will take the newest one"
+
+    fake.answers[f"{path}/9"] = _run(9, conclusion="failure", updated_at=_attempt(1.5)["ended"])
+    status.follow(pull, [])
+    assert status.needs_repeat(pull, []), "that was the first attempt"
+    # Somebody runs the older one again, and then cancels it.
+    fake.answers[f"{path}/8"] = _run(8, conclusion="cancelled", updated_at=status.now())
+    fake.answers[f"{path}/8/jobs"] = {"jobs": []}
+    status.follow(pull, [by_hand | {"run": 8}])
+    assert not status.needs_repeat(pull, []), "nobody wants it"
 
 
 def test_nothing_repeats_without_tests(tmp_path: Path) -> None:

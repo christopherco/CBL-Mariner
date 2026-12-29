@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 import report
+from problems import version
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -59,7 +60,7 @@ def _record(  # noqa: PLR0913 - everything but the outcomes is optional
         _write(directory / f"{build}.log", text)
         _write(directory / f"{build}.console.log", console)
         outcome = label.removesuffix(" with a kernel warning")
-        seconds = None if outcome == "did not start" else 1.0
+        seconds = None if "did not start" in outcome else 1.0
         results[build] = {"outcome": outcome, "exit_code": EXIT_CODES.get(outcome), "seconds": seconds}
         if "kernel warning" in label:
             results[build]["kernel_warning"] = True
@@ -68,9 +69,9 @@ def _record(  # noqa: PLR0913 - everything but the outcomes is optional
     return directory
 
 
-def _ended(candidate: str, published: str, *, is_recent: bool = True) -> dict[str, Any]:
+def _ended(candidate: str, published: str, *, failed_since: bool = False) -> dict[str, Any]:
     """Describe how a repeated test ended in the last run that found out something."""
-    return {"pull-request": candidate, "published": published, "is_recent": is_recent}
+    return {"pull-request": candidate, "published": published, "failed_since": failed_since}
 
 
 def _pull(artifacts: Path, title: str = "fix(foo): bar") -> None:
@@ -188,6 +189,8 @@ def test_whatever_is_missing_or_failed_shows_in_the_first_lines(
         ("stopped the VM with a kernel warning", "stopped the VM", "❌ ❌"),
         ("failed", "failed", "⚠️ ✅"),
         ("did not start", "did not start", "⚠️ ⚠️"),
+        ("did not start with a kernel warning", "did not start with a kernel warning", "⚠️ ⚠️"),
+        ("did not start with a kernel warning", "did not start", "❌ ❌"),
         ("skipped", "passed", "⚠️ ⚠️"),
         ("passed", "failed", "✅ ✅"),
     ],
@@ -224,6 +227,24 @@ def test_last_run_counts_and_earlier_failures_stay_visible(artifacts: Path) -> N
 
     _record(artifacts, "retried", "failed", "passed", attempt=11)
     assert _comment(artifacts).startswith("### ❌ 1 of 4 tests failed\n"), "a pass before does not help"
+
+
+def test_run_without_a_result_hides_no_failure(artifacts: Path) -> None:
+    """Count what the runs before it have shown, such as those of an agent that stopped early."""
+    _record(artifacts, "new", "failed", "passed", attempt=1)
+    _record(artifacts, "new", attempt=2)
+    comment = _comment(artifacts)
+    assert comment.startswith("### ❌ 1 of 3 tests failed\n")
+    assert re.search(r"\| ❌ \[failed, published: passed\]\S+<br>later, same script: ⚠️ \[no result\]", comment)
+
+
+def test_corrected_test_without_a_result_is_neither_good_nor_bad(artifacts: Path) -> None:
+    """Believe the agent that the old script was wrong if its text was cleared, and repeat the new one."""
+    _record(artifacts, "new", "failed", "passed", attempt=1, text="wrong")
+    _record(artifacts, "new", attempt=2, text="right")
+    saved = _saved(artifacts)
+    assert (saved["result"], saved["complete"], _scripts(artifacts)) == ("unclear", False, {"new/x86_64.sh": "right"})
+    assert _saved(artifacts, detection="warning")["result"] == "problems", "nobody knows whether it was wrong"
 
 
 @pytest.mark.parametrize("outcome", ["kernel warning", "stopped the VM", "failed with a kernel warning"])
@@ -347,7 +368,7 @@ def test_saved_results_match_the_report(artifacts: Path) -> None:
         "origin": "new",
         "reason": "Why",
         "minutes": 10,
-        "fresh": True,
+        "fresh": False,
         "reboot": False,
         "results": {
             "x86_64": {
@@ -355,6 +376,7 @@ def test_saved_results_match_the_report(artifacts: Path) -> None:
                 "published": "passed",
                 "level": "failed",
                 "log": f"{LOGS}#x86_64-new-2",
+                "script": version((artifacts / "status/tests/new/x86_64.sh").read_bytes()),
             }
         },
     }
@@ -394,6 +416,9 @@ def test_what_passed_before_is_no_old_bug(artifacts: Path, published_before: str
         (("failed", "passed"), ("failed", "failed"), "known", "unknown"),
         (("failed", "failed"), ("failed", "failed"), "known", "unknown"),
         (("failed", "failed"), ("passed", "passed"), "passed", "passed"),
+        # An outage does not crash the system.
+        (("failed", "failed"), ("stopped the VM", "failed"), "failed", "failed"),
+        (("passed", "passed"), ("failed with a kernel warning", "failed"), "failed", "failed"),
     ],
 )
 def test_outage_blames_nothing(
@@ -410,9 +435,20 @@ def test_outage_blames_nothing(
     assert (levels["other"], levels["new"]) == ({"x86_64": "unknown"}, {"x86_64": "known"}), "the agent ran it later"
 
 
+def test_outage_does_not_drop_what_the_agent_explains(artifacts: Path) -> None:
+    """Count a fix that no longer works although the download of another test is gone."""
+    _record(artifacts, "fix", "failed", "failed", flag="repeated", before=_ended("passed", "failed"))
+    _record(artifacts, "download", "failed", "failed", flag="repeated", before=_ended("passed", "passed"))
+    assert _saved(artifacts)["result"] == "unclear"
+    _write(artifacts / "agent.json", {"items": [AGENT | {"problems": "The fix does not work any more | fix"}]})
+    saved = _saved(artifacts)
+    assert ([problem["tests"] for problem in saved["problems"]], saved["result"]) == ([["fix"]], "problems")
+    assert "| ❌ [failed, published: failed, but passed before](" in _row(_comment(artifacts), "fix")
+
+
 def test_test_that_never_passes_again_becomes_an_old_bug(artifacts: Path) -> None:
     """Do not call every report incomplete because of a test whose download is gone."""
-    before = _ended("passed", "passed", is_recent=False)
+    before = _ended("passed", "passed", failed_since=True)
     _record(artifacts, "known", "failed", "failed", flag="repeated", before=before)
     _record(artifacts, "fix", "failed", "failed", flag="repeated", before=_ended("passed", "failed"))
     comment = _comment(artifacts, mode="repeat")
@@ -429,6 +465,36 @@ def test_agent_that_nobody_checked_hides_nothing(artifacts: Path) -> None:
     assert _saved(artifacts)["result"] == "passed"
     saved = _saved(artifacts, detection="warning")
     assert (saved["result"], saved["tests"][-1]["origin"]) == ("problems", "repeated")
+
+
+def test_failure_of_a_test_that_nobody_checked_is_kept(artifacts: Path) -> None:
+    """Do not lose it because the version of the earlier runs has passed."""
+    _record(artifacts, "known", "passed", "passed", flag="repeated")
+    _record(artifacts, "known", "failed", "passed", attempt=2, text="stricter")
+    comment = _comment(artifacts, detection="warning")
+    assert comment.startswith("### ❌ 1 of 4 tests failed\n")
+    assert "| ✅ [passed](" in _row(comment, "known"), "that did not change"
+    assert re.search(r"❌ \[failed, published: passed\]\S+ \| not run \| held back", _row(comment, "known-changed"))
+    tests = {test["name"]: test["origin"] for test in _saved(artifacts, detection="warning")["tests"]}
+    assert (tests["known"], tests["known-changed"]) == ("repeated", "new"), "the first one has been checked"
+    _record(artifacts, "known", "timed out", "passed", attempt=1, flag="repeated")
+    assert "known-changed" not in _comment(artifacts, detection="warning"), "one failure counts once"
+
+
+def test_unchanged_test_of_an_agent_that_nobody_checked_is_the_same_test(artifacts: Path) -> None:
+    """Show that it depends on chance, but add no problem that later repeats could not settle."""
+    _record(artifacts, "known", "passed", "passed", flag="repeated")
+    _record(artifacts, "known", "failed", "passed", attempt=2, text="stricter")
+    _record(artifacts, "known", "failed", "passed", attempt=3)
+    comment = _comment(artifacts, detection="warning")
+    assert comment.startswith("### ⚠️ Incomplete: 3 of 3 tests passed\n")
+    assert "after a run that failed only with the pull request: `known` (x86_64)\n" in comment
+    assert re.search(r"✅ \[passed\]\S+<br>later, same script: ❌ \[failed, published: passed\]", comment)
+    test = _saved(artifacts, detection="warning")["tests"][-1]
+    assert (test["name"], test["origin"]) == ("known", "repeated")
+    assert test["results"]["x86_64"]["unstable"]["level"] == "failed"
+    _record(artifacts, "known", "did not start", "did not start", flag="repeated")
+    assert "❌ [failed, published: passed](" in _row(_comment(artifacts, detection="warning"), "known-changed")
 
 
 def test_failed_build_can_be_explained(artifacts: Path) -> None:
@@ -496,21 +562,17 @@ def test_only_what_the_agent_wrote_is_saved(artifacts: Path) -> None:
     }
 
 
-def test_tests_of_an_agent_repeat_in_new_vms(artifacts: Path) -> None:
-    """Save the reset where the first of them starts, although the agent has corrected another one last."""
-    _earlier(artifacts, "old", "prepare")
-    directory = _record(artifacts, "prepare", "passed", "passed", flag="repeated")
-    request = json.loads((directory / "request.json").read_text(encoding="utf-8"))
-    _write(directory / "request.json", request | {"fresh": True})
-    _record(artifacts, "old", "passed", "passed", flag="repeated")
+def test_tests_are_saved_as_the_agent_ran_them(artifacts: Path) -> None:
+    """Repeat a corrected test after those that ran before its last version, and only reset where the agent did."""
+    before = {"fresh": True, "repeated": True}
+    directory = _record(artifacts, "prepare", "passed", "passed")
+    _write(directory / "request.json", json.loads((directory / "request.json").read_text(encoding="utf-8")) | before)
     _record(artifacts, "one", "failed", "failed", text="wrong")
-    _record(artifacts, "two", "passed", "passed")
+    _record(artifacts, "two", "passed", "passed", flag="fresh")
     _record(artifacts, "one", "passed", "passed", attempt=2)
     _record(artifacts, "prepare", "passed", "passed", attempt=2, text="corrected")
-    chosen = [test for test in _saved(artifacts)["tests"] if not test["fixed"]]
-    fresh = {test["name"]: test["fresh"] for test in chosen}
-    assert list(fresh)[:2] == ["old", "two"]
-    assert fresh == {"old": False, "two": True, "one": False, "prepare": True}, "a corrected test keeps its reset"
+    chosen = [(test["name"], test["fresh"]) for test in _saved(artifacts)["tests"] if not test["fixed"]]
+    assert chosen == [("two", True), ("one", False), ("prepare", False)], "the reset of the old version is known"
 
 
 def test_contradicting_results_are_saved(artifacts: Path) -> None:
@@ -529,6 +591,7 @@ def test_contradicting_results_are_saved(artifacts: Path) -> None:
         "published": "passed",
         "level": "failed",
         "log": f"{LOGS}#x86_64-race-1",
+        "script": version(b"text"),
     }
 
 
@@ -539,7 +602,16 @@ def test_broken_build_is_saved_as_such(artifacts: Path, status: str | None, leve
     file.unlink() if status is None else _write(file, status)
     saved = _saved(artifacts)
     assert _levels(saved, "build") == {"x86_64": "passed", "aarch64": level}
-    assert not saved["complete"], "aarch64 is not tested"
+    assert (saved["complete"], saved["untested"]) == (False, ["aarch64"])
+
+
+def test_failure_does_not_hide_a_missing_result(artifacts: Path) -> None:
+    """Do not call a run complete if a test gave no result on one architecture."""
+    _record(artifacts, "new", "failed", "passed")
+    assert _saved(artifacts)["complete"]
+    _record(artifacts, "new", arch="aarch64")
+    saved = _saved(artifacts)
+    assert (saved["result"], saved["complete"]) == ("problems", False)
 
 
 @pytest.mark.parametrize(
@@ -592,6 +664,32 @@ def test_problems_are_compared_with_earlier_runs(artifacts: Path) -> None:
     ]
 
 
+def test_problems_of_earlier_runs_are_not_denied(artifacts: Path) -> None:
+    """Tell what happened with an open one, and claim no more than that none is open."""
+    _earlier(artifacts, "known", held_back=True, problems=[])
+    _record(artifacts, "known", "failed", "failed")
+    assert "- ⚠️ The pull request is not to blame: `known` fails\n" in _comment(artifacts)
+    _earlier(artifacts, "known", problems=[])
+    runs = artifacts / "pull-request/earlier/runs"
+    (runs / "1-1.json").rename(runs / "0-1.json")
+    fixed = {"x86_64": {"pull-request": "passed", "level": "passed", "log": ""}}
+    test = {"name": "known", "origin": "repeated", "reason": "", "results": fixed}
+    _earlier(artifacts, started="2026-01-02T00:00:00Z", tests=[test])
+    _record(artifacts, "known", "passed", "passed", attempt=2)
+    assert "#### Compared with the earlier runs\n\n- ✅ No problem is open.\n" in _comment(artifacts)
+
+
+def test_fixed_problem_can_leave_an_old_failure(artifacts: Path) -> None:
+    """Do not say that the pull request was not to blame."""
+    _earlier(artifacts, "crash")
+    _record(artifacts, "crash", "passed", "passed", flag="repeated")
+    _record(artifacts, "crash", "failed", "failed", arch="aarch64", flag="repeated")
+    assert "- ✅ Fixed: Title of crash (`crash`)" in _comment(artifacts, mode="repeat")
+    known = report.overview(artifacts, replace(CONTEXT, logs="", mode="repeat"))
+    assert "## Fixed since the earlier runs\n\n- Title of crash | crash\n" in known
+    assert "## Old bugs" not in known, "the table shows what is left"
+
+
 def test_first_test_is_not_compared_with_a_compatibility_check(artifacts: Path) -> None:
     """Call nothing new if nobody has tested the pull request before."""
     _earlier(artifacts, workflow="compatibility", mode="script")
@@ -616,7 +714,12 @@ def test_failure_of_an_unfinished_agent_is_accounted_for(artifacts: Path) -> Non
     _earlier(artifacts, "lost", held_back=True, problems=[])
     comment = _comment(artifacts)
     assert comment.startswith("### ✅ All 2 tests passed\n")
-    assert "- ⚠️ Not tested again, because its script was held back: `lost` fails\n" in comment
+    note = "- ⚠️ Not tested again, because its script was held back: `lost` fails\n"
+    assert note in comment
+    runs = artifacts / "pull-request/earlier/runs"
+    (runs / "1-1.json").rename(runs / "0-1.json")
+    _earlier(artifacts, started="2026-01-02T00:00:00Z")
+    assert note in _comment(artifacts), "until a person or an agent has looked at it"
 
 
 def test_agent_learns_what_is_known_before_it_starts(artifacts: Path) -> None:

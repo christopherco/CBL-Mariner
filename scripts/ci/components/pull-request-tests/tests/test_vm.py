@@ -276,7 +276,9 @@ def _repeated(vm: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -
             ("old", 2, {name: {"x86_64": timed_out} for name in tests}),
             ("new", 3, {name: {"x86_64": nothing} for name in tests}),
         ):
-            entries = [{"name": name, "reason": "Why", "results": how} for name, how in outcomes.items()]
+            entries = [
+                {"name": name, "origin": "repeated", "reason": "Why", "results": how} for name, how in outcomes.items()
+            ]
             run = {"commit": commit, "mode": "repeat", "held_back": False, "tests": entries}
             run |= {"started": time, "finished": time}
             (tmp_path / f"earlier/runs/{time}-1.json").write_text(json.dumps(run), encoding="utf-8")
@@ -350,13 +352,40 @@ def test_repeat_starts_over_if_a_vm_does_not_start(
     assert (len(done), last["name"]) == (resets, "second"), "both VMs once, before the next test"
 
 
-@pytest.mark.parametrize(
-    ("commits", "expected"), [("A", True), ("AB", False), ("BA", True), ("AN", True), ("AH", True), ("ABH", False)]
-)
-def test_result_is_recent_until_the_test_runs_with_another_commit(
-    vm: ModuleType, tmp_path: Path, commits: str, *, expected: bool
+def test_tests_of_each_agent_start_in_new_vms(
+    vm: ModuleType, repeated: Callable[..., list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Tell a test that has just stopped working from one that already failed with the commit before."""
+    """Start over where they begin on each architecture, also if the first one is for the other architecture."""
+    monkeypatch.setattr(vm.VM, "reset", lambda _: None)
+    results = repeated(
+        # The first tests do not say who has added them, only where to start over.
+        oldest={"position": 1, "fresh": True},
+        old={"position": 2},
+        elsewhere={"position": 3, "added_by": "1-1", "architectures": ["aarch64"]},
+        new={"position": 4, "added_by": "1-1"},
+        newest={"position": 5, "added_by": "1-1"},
+    )
+    assert [result["name"] for result in results if result["fresh"]] == ["oldest", "new"]
+
+
+@pytest.mark.parametrize(
+    ("runs", "expected"),
+    [
+        ("A", False),
+        ("AB", True),
+        ("Aa", True),
+        ("BA", False),
+        # It did not even fail: there was no result, it skipped itself, or the VMs did not start.
+        ("AN", False),
+        ("AS", False),
+        ("AD", False),
+        # That was with the commit that is tested now.
+        ("AH", False),
+        ("ABH", True),
+    ],
+)
+def test_first_failure_is_told_from_an_older_one(vm: ModuleType, tmp_path: Path, runs: str, *, expected: bool) -> None:
+    """Tell a test that has just stopped working from one that already failed with a commit before."""
     directory = tmp_path / "earlier/tests/mine"
     directory.mkdir(parents=True)
     test = {"position": 1, "reason": "Why", "architectures": ["x86_64"]}
@@ -364,15 +393,43 @@ def test_result_is_recent_until_the_test_runs_with_another_commit(
     (directory / "x86_64.sh").write_text("true", encoding="utf-8")
     (tmp_path / "pull-request.json").write_text(json.dumps({"head": {"sha": "H"}}), encoding="utf-8")
     (tmp_path / "earlier/runs").mkdir()
-    for time, commit in enumerate(commits):
-        # Only the one for commit A has found out something, and the test did not run with commit N.
-        outcome = {"A": "passed", "N": None}.get(commit, "failed")
-        result = {"pull-request": outcome, "published": outcome, "level": "passed" if commit == "A" else "unknown"}
-        entry = {"name": "mine", "reason": "Why", "results": {"x86_64": result}}
-        run = {"commit": commit, "started": time, "finished": time, "mode": "repeat", "held_back": False}
+    for time, kind in enumerate(runs):
+        # Only A has found out something.
+        outcome = {"A": "passed", "N": None, "S": "skipped", "D": "did not start"}.get(kind, "failed")
+        result = {"pull-request": outcome, "published": outcome, "level": "passed" if kind == "A" else "unknown"}
+        entry = {"name": "mine", "origin": "repeated", "reason": "Why", "results": {"x86_64": result}}
+        run = {"commit": kind.upper(), "started": time, "finished": time, "mode": "repeat", "held_back": False}
         (tmp_path / f"earlier/runs/{time}-1.json").write_text(json.dumps(run | {"tests": [entry]}), encoding="utf-8")
+    lost = {"commit": "H", "started": 99, "finished": 99, "mode": "agent", "held_back": True}
+    failed = {"pull-request": "failed", "published": "passed", "level": "failed"}
+    entry = {"name": "mine", "origin": "new", "reason": "", "results": {"x86_64": failed}}
+    (tmp_path / "earlier/runs/99-1.json").write_text(json.dumps(lost | {"tests": [entry]}), encoding="utf-8")
     (saved,) = vm.saved(tmp_path)
-    assert (saved["before"]["x86_64"]["commit"], saved["before"]["x86_64"]["is_recent"]) == ("A", expected)
+    before = saved["before"]["x86_64"]
+    assert (before["commit"], before["failed_since"]) == ("A", expected), "the script of the last run is gone"
+
+
+@pytest.mark.parametrize(("script", "is_known"), [(b"true", True), (b"other", False), (None, True)])
+def test_corrected_test_is_only_compared_with_itself(
+    vm: ModuleType, tmp_path: Path, script: bytes | None, *, is_known: bool
+) -> None:
+    """Expect nothing of a script that has not run on an architecture yet."""
+    (tmp_path / "earlier/tests/mine").mkdir(parents=True)
+    (tmp_path / "earlier/runs").mkdir()
+    result: dict[str, Any] = {"pull-request": "passed", "published": "failed", "level": "passed"}
+    if script:
+        result["script"] = vm.version(script)
+    run = {"commit": "a", "started": 1, "finished": 1, "mode": "repeat", "held_back": False}
+    entry = {"name": "mine", "origin": "repeated", "reason": "Why", "results": {"x86_64": result}}
+    for path, content in (
+        ("pull-request.json", {"head": {"sha": "b"}}),
+        ("earlier/tests/mine/test.json", {"position": 1, "reason": "Why", "architectures": ["x86_64"]}),
+        ("earlier/runs/1-1.json", run | {"tests": [entry]}),
+    ):
+        (tmp_path / path).write_text(json.dumps(content), encoding="utf-8")
+    (tmp_path / "earlier/tests/mine/x86_64.sh").write_text("true", encoding="utf-8")
+    (saved,) = vm.saved(tmp_path)
+    assert ("pull-request" in saved["before"]["x86_64"]) == is_known
 
 
 def test_repeat_stops_when_the_time_is_up(repeated: Callable[..., list[dict[str, Any]]]) -> None:
@@ -402,12 +459,21 @@ def test_tests_come_back_as_the_agents_ran_them(
     monkeypatch.setattr(vm, "STATE", tmp_path)
     monkeypatch.setattr(vm, "usable", lambda: ["x86_64"])
     passed = {"outcome": "passed", "exit_code": 0, "seconds": 1.0, "kernel_warning": False}
-    monkeypatch.setattr(vm.VM, "execute", lambda *_: passed)
+    done: list[str] = []
+
+    def note(what: str) -> None:
+        if done[-1:] != [what]:
+            done.append(what)
+
+    monkeypatch.setattr(vm.VM, "execute", lambda _, script, *__: note(script) or passed)
+    monkeypatch.setattr(vm.VM, "reset", lambda _: note("reset"))
     (tmp_path / "x86_64").mkdir()
 
-    def run(number: int, **scripts: str) -> list[tuple[str, str, bool]]:
-        """Repeat what is saved, let an agent run scripts in their order, and return what is saved then."""
+    def run(number: int, **scripts: str) -> list[str]:
+        """Repeat what is saved, let an agent run scripts in their order, and return what was repeated."""
+        done.clear()
         vm.repeat(vm.saved(earlier.parent), 60)
+        repeated = [*done]
         for name, script in scripts.items():
             submit("test", script, name=name.rstrip("_"))
             vm.execute_next("x86_64")
@@ -419,9 +485,10 @@ def test_tests_come_back_as_the_agents_ran_them(
         data.Pull(earlier, "microsoft/azurelinux", 7).add(record, found)
         for directory in ("results", "status"):
             shutil.rmtree(tmp_path / directory)
-        return [(test["name"], test["script"]["x86_64"], test["fresh"]) for test in vm.saved(earlier.parent)]
+        return repeated
 
-    assert run(1, one="wrong", two="2", one_="1") == [("two", "2", True), ("one", "1", False)]
+    assert run(1, one="wrong", two="2", one_="1") == []
     # The first tests on the data branch have one script for both architectures.
     (earlier / "tests/one/x86_64.sh").rename(earlier / "tests/one/script.sh")
-    assert run(2, two="corrected", three="3") == [("two", "corrected", True), ("one", "1", False), ("three", "3", True)]
+    assert run(2, two="corrected", three="3") == ["reset", "2", "1"]
+    assert run(3) == ["reset", "corrected", "1", "reset", "3"]

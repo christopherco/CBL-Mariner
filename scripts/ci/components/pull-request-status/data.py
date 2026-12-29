@@ -22,12 +22,14 @@ import json
 import subprocess
 from typing import TYPE_CHECKING, Any
 
-from problems import is_unchecked
+from problems import is_unchecked, version
 from records import ARCHITECTURES
 
 if TYPE_CHECKING:
     from pathlib import Path
 
+# The longest time limit that a test can have.
+MAX_MINUTES = 60
 BOT = ("-c", "user.name=github-actions[bot]", "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com")
 # Take the token from GH_TOKEN, and from nowhere else.
 LOGIN = ("-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential")
@@ -63,22 +65,45 @@ class Pull:
         """The tests that can be repeated."""
         return {file.parent.name: _read(file) for file in self.directory.glob("tests/*/test.json")}
 
-    def _repeats(self, *, with_result: bool) -> list[dict[str, Any]]:
-        """List the repeats for the newest commit that left a complete result, or those that did not."""
-        done = {run["run"] for run in self.runs if run["complete"]}
-        repeats = [entry for entry in self.info["repeats"] if entry["commit"] == self.info["head"]]
-        return [entry for entry in repeats if (entry["run"] in done) == with_result]
-
     @property
-    def last_repeat(self) -> str:
-        """When the last repeat for the newest commit began that left a result, if there is one."""
-        return max((entry["started"] for entry in self._repeats(with_result=True)), default="")
+    def is_tested(self) -> bool:
+        """Whether the newest version of every test has a result for the newest commit."""
+        found = {
+            (test["name"], arch, result.get("script"))
+            for run in self.runs
+            if run["commit"] == self.info["head"]
+            for test in run["tests"]
+            for arch, result in test["results"].items()
+            if not is_unchecked(run, test) and (result["level"] != "unknown" or result["pull-request"] == "skipped")
+        }
+        return all(
+            # The first runs did not note the version.
+            found & {(name, arch, None), (name, arch, version(self._scripts(name)[arch]))}
+            for name, test in self.tests.items()
+            for arch in test["architectures"]
+        )
 
     @property
     def attempts(self) -> list[dict[str, Any]]:
-        """The repeats for the newest commit since then, except for those that a newer commit had canceled."""
-        failed = [entry for entry in self._repeats(with_result=False) if entry["conclusion"] != "replaced"]
-        return [entry for entry in failed if entry["started"] > self.last_repeat]
+        """The runs that have ended with the newest commit, and that could know all tests."""
+        agents = [run for run in self.runs if run["mode"] == "agent" and not run["held_back"]]
+        added = [run for run in agents if any(test["origin"] in {"new", "changed"} for test in run["tests"])]
+        # The last one that added or corrected a test. Those that began before it ended did not know that test.
+        last = max(added, key=lambda run: run["finished"], default={"run": None, "finished": ""})
+        ended = {run["run"]: run | {"ended": run["finished"]} for run in self.runs if run["workflow"] == "tests"}
+        # Pull Request Status knows when the repeats began, also without a result. One that had to make way
+        # for another one had no chance to end.
+        ended |= {
+            entry["run"]: entry
+            for entry in self.info["repeats"]
+            if entry["ended"] and entry["conclusion"] != "replaced"
+        }
+        found = [
+            run
+            for run in ended.values()
+            if run["commit"] == self.info["head"] and (run["run"] == last["run"] or run["started"] >= last["finished"])
+        ]
+        return sorted(found, key=lambda run: run["ended"])
 
     def _scripts(self, name: str) -> dict[str, bytes]:
         """Read the script of a test for each architecture."""
@@ -116,7 +141,11 @@ class Pull:
         names = self._names(record, scripts)
         scripts = {names[name]: script for name, script in scripts.items()}
         record = record | {
-            "tests": [test | {"name": names[test["name"]]} for test in record["tests"]],
+            "tests": [
+                # A repeated test can have the same name as the new one.
+                test | {"name": names[test["name"]]} if test["origin"] == "new" else test
+                for test in record["tests"]
+            ],
             "problems": [
                 problem | {"tests": [names.get(name, name) for name in problem["tests"]]}
                 for problem in record["problems"]
@@ -133,16 +162,28 @@ class Pull:
             name = test["name"]
             if test["fixed"] or name not in scripts or name in replaced:
                 continue
-            earlier = known.get(name, {"position": max((t["position"] for t in known.values()), default=0) + 1})
+            earlier = known.get(name) or {
+                "position": max((t["position"] for t in known.values()), default=0) + 1,
+                "added_by": f"{record['run']}-{record['attempt']}",
+                # A new test is also for an architecture that was broken when the agent chose it.
+                "architectures": record.get("untested", []),
+            }
             # An architecture can be missing only because its packages did not build this time.
-            architectures = {*test["results"], *earlier.get("architectures", [])}
+            architectures = {*test["results"], *earlier["architectures"]}
             known[name] = {
                 "position": earlier["position"],
-                **{field: test[field] for field in ("reason", "minutes", "fresh", "reboot")},
+                "added_by": earlier.get("added_by"),
+                **{field: test[field] for field in ("reason", "reboot")},
+                # Nobody knows how long it takes where it could not be tested. An emulated VM is slow.
+                "minutes": test["minutes"] if architectures == test["results"].keys() else MAX_MINUTES,
+                "fresh": test["fresh"] or earlier.get("fresh", False),
                 "architectures": sorted(architectures, reverse=True),
             }
             _write(self.directory / "tests" / name / "test.json", known[name])
             newest = scripts[name]
+            if newest.items() <= self._scripts(name).items():
+                # The agent has only run the saved ones again, which corrects nothing.
+                continue
             for arch in architectures:
                 # A correction also applies to an architecture that could not be tested this time.
                 if arch in newest or arch not in test["results"]:

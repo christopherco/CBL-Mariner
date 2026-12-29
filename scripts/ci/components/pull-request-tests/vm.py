@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING, Any, BinaryIO
 
 sys.path.append(str(Path(__file__).resolve().parents[1] / "pull-request-status"))
 
-from problems import in_order, newest
+from problems import in_order, is_unchecked, newest, version
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -512,29 +512,44 @@ def validate(name: str, reason: str) -> None:
 def saved(artifact: Path) -> list[dict[str, Any]]:
     """Read the tests of earlier runs, in the order in which they ran, with their last results."""
     head = json.loads((artifact / "pull-request.json").read_text(encoding="utf-8"))["head"]["sha"]
-    runs = [json.loads(path.read_text(encoding="utf-8")) for path in artifact.glob("earlier/runs/*.json")]
-    results = {name: test["results"] for name, test in newest(runs, head).items()}
-    # The commit before this one with which each test ran, whether that found out something or not.
-    ran_with = {
-        (test["name"], arch): run["commit"]
-        for run in in_order(runs, head)
-        for test in run["tests"]
-        for arch, result in test["results"].items()
-        if run["commit"] != head and result["pull-request"]
-    }
-    tests = []
+    tests = {}
     for path in artifact.glob("earlier/tests/*/test.json"):
         name = path.parent.name
-        test = {"reboot": False, **json.loads(path.read_text(encoding="utf-8")), "name": name}
+        # The first tests do not say who has added them.
+        test = {"reboot": False, "added_by": None, **json.loads(path.read_text(encoding="utf-8")), "name": name}
         validate(name, test["reason"])
         # The first tests have one script for both architectures.
         scripts = {file.stem: file.read_text(encoding="utf-8") for file in path.parent.glob("*.sh")}
         test["script"] = {arch: scripts.get(arch) or scripts["script"] for arch in test["architectures"]}
-        test["before"] = {arch: dict(results.get(name, {}).get(arch, {})) for arch in test["architectures"]}
-        for arch, before in test["before"].items():
-            before["is_recent"] = before.get("commit") in {head, ran_with.get((name, arch))}
-        tests.append(test)
-    return sorted(tests, key=lambda test: (test["position"], test["name"]))
+        tests[name] = test
+
+    runs = in_order(
+        (json.loads(path.read_text(encoding="utf-8")) for path in artifact.glob("earlier/runs/*.json")), head
+    )
+    # Where a test has failed with an earlier commit since its last result, for whatever reason.
+    failed_since = set()
+    for run in runs:
+        for test in run["tests"]:
+            scripts = {} if is_unchecked(run, test) else tests.get(test["name"], {}).get("script", {})
+            # Only compare a script with itself. The first runs did not note its version.
+            test["results"] = {
+                arch: result
+                for arch, result in test["results"].items()
+                if arch in scripts and result.get("script") in {None, version(scripts[arch].encode())}
+            }
+            for arch, result in test["results"].items():
+                has_run = not (result["pull-request"] or "skipped").startswith(("skipped", "did not start"))
+                if result["level"] != "unknown":
+                    failed_since.discard((test["name"], arch))
+                elif run["commit"] != head and has_run:
+                    failed_since.add((test["name"], arch))
+    results = {name: test["results"] for name, test in newest(runs, head).items()}
+    for name, test in tests.items():
+        test["before"] = {
+            arch: results.get(name, {}).get(arch, {}) | {"failed_since": (name, arch) in failed_since}
+            for arch in test["architectures"]
+        }
+    return sorted(tests.values(), key=lambda test: (test["position"], test["name"]))
 
 
 def as_before(results: dict[str, Any], before: dict[str, Any]) -> bool:
@@ -553,12 +568,16 @@ def repeat(tests: list[dict[str, Any]], minutes: int) -> None:
     deadline = time.monotonic() + minutes * 60
 
     def repeat_on(arch: str) -> None:
+        agent = None
         for test in tests:
             if arch not in test["architectures"]:
                 continue
             before = test["before"][arch]
-            details = {key: test[key] for key in ("name", "reason", "minutes", "fresh", "reboot")}
+            details = {key: test[key] for key in ("name", "reason", "minutes", "reboot")}
             details |= {"arch": arch, "builds": BUILDS, "repeated": True, "before": before}
+            # The tests of each agent start with new VMs, like when it chose them.
+            details["fresh"] = test["fresh"] or test["added_by"] != agent
+            agent = test["added_by"]
             results: dict[str, Any] = {}
             for _ in range(2):
                 try:
