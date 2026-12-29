@@ -221,7 +221,7 @@ class Overview:
                 workflow = self._repeat() if self.pull.tests and records.REPEAT.exists() else self._test()
                 text += (
                     f" Somebody has to start that by hand: **look at {self._changes()} first**, "
-                    f"then start {workflow} with the number {self.pull.number}."
+                    f"then start {workflow} with `{self.pull.argument}`."
                 )
             return text
         links = " and ".join(self._run(f"attempt {index}", entry["run"]) for index, entry in enumerate(attempts, 1))
@@ -381,7 +381,7 @@ class Overview:
         """Say how to run the tests again."""
         is_trusted = self.pull.info.get("trusted")
         text = (
-            f"- To let an agent look for new problems, start {self._test()} with the number {self.pull.number}. After "
+            f"- To let an agent look for new problems, start {self._test()} with `{self.pull.argument}`. After "
             "the build, that takes from 20 minutes to two hours, and up to 500 AI credits."
         )
         if self.is_open and self.pull.tests and records.REPEAT.exists():

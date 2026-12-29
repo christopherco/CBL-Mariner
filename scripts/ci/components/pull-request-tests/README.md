@@ -1,8 +1,8 @@
 # Pull request tests
 
-Helpers for two workflows that test pull requests in `microsoft/azurelinux` against 4.0. Each
-takes the number of a pull request, builds its packages, tests them in VMs and publishes a
-report in an issue of this repository:
+Helpers for two workflows that test pull requests for Azure Linux 4.0, from
+`microsoft/azurelinux` or from this repository. Each builds the packages of a pull request,
+tests them in VMs and publishes a report in an issue of this repository:
 
 - [`test-upstream-pull-request.md`](../../../../.github/workflows/test-upstream-pull-request.md):
   an agent chooses tests for the change, runs them and explains what fails.
@@ -50,6 +50,7 @@ foreign code that nobody has read completely, so the same applies to all of them
 | File | Purpose |
 | ---- | ------- |
 | `stop-commands.sh` | For scripts that print text of the pull request: keeps the runner from obeying commands in it. |
+| `parse-input.sh` | Finds out which pull request somebody has entered, and accepts only the two repositories. |
 | `checkout.sh` | Checks out a commit of the pull request. |
 | `build.sh` | Builds the components in the azldev container. A failed build is a result to report. |
 | `reuse-build.sh` | Downloads the packages that an earlier run built from the same commit in the same way. |
@@ -112,6 +113,13 @@ calls `report.py` and publishes what it writes.
 - Start the agent with
   `gh workflow run test-upstream-pull-request.lock.yml -f pull_request=<number>`. The pull request
   can be from anyone and has to change 1 to 10 components.
+- A number alone means `microsoft/azurelinux`. For a pull request of this repository, write
+  `christopherco/CBL-Mariner#<number>`. The address of a pull request works, too, but two runs
+  only replace each other or wait for each other if both name it in the same way. The pull
+  request has to target `4.0`.
+- If a package with the same version and release has been published in the meantime, `upgrade`
+  fails, and no other test can run. Rebase the pull request onto the newest `4.0` of upstream and
+  render it again, so that it gets a higher release.
 - For trusted pull requests, repeats start by themselves. To start one by hand, use
   `gh workflow run repeat-pull-request-tests.yml -f pull_request=<number>`. An agent has to have
   tested the pull request before. A new repeat cancels the one that is still running for the same

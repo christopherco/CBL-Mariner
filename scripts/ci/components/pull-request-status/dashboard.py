@@ -367,7 +367,7 @@ def front(pages: Sequence[Page], *, trial: bool) -> str:
     return document(
         "Pull request tests",
         element("h1", "Pull request tests"),
-        element("p", "What ", here, " found in pull requests of ", upstream, class_="muted"),
+        element("p", "What ", here, " found in pull requests of ", upstream, " and in its own", class_="muted"),
         element("fieldset", element("legend", "Show"), *choices),
         table(PULLS, *bodies, kind="stacked pulls"),
         trial=trial,

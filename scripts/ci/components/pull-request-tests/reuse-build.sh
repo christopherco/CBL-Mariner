@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Download the packages that an earlier run built from the same commit in the same way.
-#   reuse-build.sh PULL-REQUEST ARTIFACT RESULT COMPONENT..
+#   reuse-build.sh OWNER/REPOSITORY#NUMBER ARTIFACT RESULT COMPONENT..
 # Exits with 1 if there are none. Needs GH_TOKEN.
 set -euo pipefail
 
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-number=$1
+pull=$1
 artifact=$2
 result=$3
 shift 3
@@ -23,11 +23,11 @@ trusted='
     ".github/workflows/test-upstream-pull-request.lock.yml"))
   and .event == "workflow_dispatch"
   and .head_repository.id == .repository.id
-  and (.display_title | endswith("microsoft/azurelinux#" + $number))'
+  and (.display_title | endswith($pull) or endswith($pull | sub("#"; "/pull/")))'
 runs="$(gh api "$api/artifacts?name=$artifact&per_page=100" \
   --jq '.artifacts[] | select(.expired | not) | .workflow_run.id')"
 for run in $runs; do
-  gh api "$api/runs/$run" | jq --exit-status --arg number "$number" "$trusted" > /dev/null || continue
+  gh api "$api/runs/$run" | jq --exit-status --arg pull "$pull" "$trusted" > /dev/null || continue
   rm -rf -- "$result"
   gh run download "$run" --name "$artifact" --dir "$result" || continue
   # Which components are built, and how, may have changed since.

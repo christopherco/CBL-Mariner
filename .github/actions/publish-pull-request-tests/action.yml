@@ -4,7 +4,7 @@ name: Publish the tests of a pull request
 description: Add the report to the issue of the pull request, and save the results for Pull Request Status
 inputs:
   pull-request:
-    description: Number of the pull request in microsoft/azurelinux
+    description: Pull request, the way somebody has entered it
     required: true
   mode:
     description: agent, or repeat if the run only repeated the tests of earlier runs
@@ -28,11 +28,12 @@ runs:
     - name: Put all logs on one page
       shell: bash
       env:
-        NUMBER: ${{ inputs.pull-request }}
+        PULL_REQUEST: ${{ inputs.pull-request }}
       run: |
         set -euo pipefail
-        python3 "$GITHUB_ACTION_PATH/../../../scripts/ci/components/pull-request-tests/report.py" \
-          page "test-logs-$NUMBER-$GITHUB_RUN_ATTEMPT.html"
+        helpers="$GITHUB_ACTION_PATH/../../../scripts/ci/components/pull-request-tests"
+        . "$helpers/parse-input.sh"
+        python3 "$helpers/report.py" page "test-logs-$number-$GITHUB_RUN_ATTEMPT.html"
     - name: Share the page
       id: logs
       # The report is worth publishing without links, too.
@@ -51,13 +52,14 @@ runs:
         GH_TOKEN: ${{ github.token }}
         LOGS_URL: ${{ steps.logs.outputs.artifact-url }}
         MODE: ${{ inputs.mode }}
-        NUMBER: ${{ inputs.pull-request }}
+        PULL_REQUEST: ${{ inputs.pull-request }}
       run: |
         set -euo pipefail
         helpers="$GITHUB_ACTION_PATH/../../../scripts/ci/components"
+        . "$helpers/pull-request-tests/parse-input.sh"
         python3 "$helpers/pull-request-tests/report.py" comment comment.md
         cat comment.md >> "$GITHUB_STEP_SUMMARY"
-        python3 "$helpers/pull-request-status/issue.py" comment microsoft/azurelinux "$NUMBER" comment.md
+        python3 "$helpers/pull-request-status/issue.py" comment "$repository" "$number" comment.md
     - name: Save the results
       # They count even if the report could not be published.
       if: ${{ !cancelled() }}

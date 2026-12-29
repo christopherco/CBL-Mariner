@@ -1,8 +1,8 @@
 name: Build Upstream Pull Request
 
-# Builds the packages of a pull request in microsoft/azurelinux and a system with the
-# published ones, for the workflows that test them in VMs. Makes sure that the pull request
-# has an issue for the reports, and leaves these artifacts:
+# Builds the packages of a pull request in microsoft/azurelinux or in this repository, and a
+# system with the published ones, for the workflows that test them in VMs. Makes sure that the
+# pull request has an issue for the reports, and leaves these artifacts:
 #
 #   pull-request       the pull request, its diff, the components that it changes, and in
 #                      earlier/ what the data branch has about earlier runs, if anything
@@ -12,7 +12,7 @@ on:
   workflow_call:
     inputs:
       pull_request:
-        description: Number of a pull request in microsoft/azurelinux that targets 4.0
+        description: Pull request that targets 4.0, in one of the forms that parse-input.sh describes
         required: true
         type: string
       repeat:
@@ -26,6 +26,9 @@ on:
       head_sha:
         description: The newest commit of the pull request
         value: ${{ jobs.prepare.outputs.head_sha }}
+      repository:
+        description: The repository that the pull request belongs to
+        value: ${{ jobs.prepare.outputs.repository }}
 
 permissions: {}
 
@@ -45,6 +48,8 @@ jobs:
       base_sha: ${{ steps.pull.outputs.base_sha }}
       components: ${{ steps.components.outputs.components }}
       head_sha: ${{ steps.pull.outputs.head_sha }}
+      number: ${{ steps.pull.outputs.number }}
+      repository: ${{ steps.pull.outputs.repository }}
     steps:
       - name: Checkout the helpers
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -57,32 +62,31 @@ jobs:
         id: pull
         env:
           GH_TOKEN: ${{ github.token }}
-          NUMBER: ${{ inputs.pull_request }}
+          PULL_REQUEST: ${{ inputs.pull_request }}
         run: |
           set -euo pipefail
-          if [[ ! "$NUMBER" =~ ^[1-9][0-9]*$ ]]; then
-            echo '::error::Not a pull request number.'
-            exit 1
-          fi
+          . scripts/ci/components/pull-request-tests/parse-input.sh
           mkdir context
-          gh api "repos/microsoft/azurelinux/pulls/$NUMBER" > context/pull-request.json
+          gh api "repos/$repository/pulls/$number" > context/pull-request.json
           if [[ "$(jq --raw-output .base.ref context/pull-request.json)" != 4.0 ]]; then
             echo '::error::Only pull requests against 4.0 can be tested.'
             exit 1
           fi
           head_sha="$(jq --raw-output .head.sha context/pull-request.json)"
-          base_sha="$(gh api "repos/microsoft/azurelinux/compare/4.0...$head_sha" --jq .merge_base_commit.sha)"
-          printf '%s\n' "head_sha=$head_sha" "base_sha=$base_sha" | tee -a "$GITHUB_OUTPUT"
+          base_sha="$(gh api "repos/$repository/compare/4.0...$head_sha" --jq .merge_base_commit.sha)"
+          printf '%s\n' "repository=$repository" "number=$number" "head_sha=$head_sha" "base_sha=$base_sha" |
+            tee -a "$GITHUB_OUTPUT"
       - name: Get the tests and results of earlier runs
         env:
           # Trials from other branches have data of their own.
           DATA: ${{ github.ref_name == github.event.repository.default_branch && 'pull-request-data' || 'pull-request-data-trial' }}
-          NUMBER: ${{ inputs.pull_request }}
+          NUMBER: ${{ steps.pull.outputs.number }}
           REPEAT: ${{ inputs.repeat }}
+          REPOSITORY: ${{ steps.pull.outputs.repository }}
         run: |
           set -euo pipefail
           url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-          directory="pulls/microsoft/azurelinux/$NUMBER"
+          directory="pulls/$REPOSITORY/$NUMBER"
           # There is no such branch before the first run, and no directory before the first
           # run for this pull request.
           branch="$(git ls-remote "$url" "refs/heads/$DATA")"
@@ -98,7 +102,8 @@ jobs:
       - name: Checkout the pull request
         env:
           HEAD_SHA: ${{ steps.pull.outputs.head_sha }}
-        run: bash scripts/ci/components/pull-request-tests/checkout.sh "$HEAD_SHA" candidate
+          REPOSITORY: ${{ steps.pull.outputs.repository }}
+        run: bash scripts/ci/components/pull-request-tests/checkout.sh "$REPOSITORY" "$HEAD_SHA" candidate
       - name: Find the components that it changes
         id: components
         env:
@@ -152,7 +157,7 @@ jobs:
     timeout-minutes: 10
     concurrency:
       # Two jobs at once would create two issues.
-      group: pull-request-issue-microsoft/azurelinux-${{ inputs.pull_request }}
+      group: pull-request-issue-${{ needs.prepare.outputs.repository }}-${{ needs.prepare.outputs.number }}
       queue: max
     permissions:
       contents: read
@@ -166,8 +171,9 @@ jobs:
       - name: Find or create the issue of the pull request
         env:
           GH_TOKEN: ${{ github.token }}
-          NUMBER: ${{ inputs.pull_request }}
-        run: python3 scripts/ci/components/pull-request-status/issue.py ensure microsoft/azurelinux "$NUMBER"
+          NUMBER: ${{ needs.prepare.outputs.number }}
+          REPOSITORY: ${{ needs.prepare.outputs.repository }}
+        run: python3 scripts/ci/components/pull-request-status/issue.py ensure "$REPOSITORY" "$NUMBER"
   build:
     needs: [prepare]
     name: build (${{ matrix.arch }})
@@ -199,18 +205,20 @@ jobs:
         env:
           COMPONENTS: ${{ needs.prepare.outputs.components }}
           GH_TOKEN: ${{ github.token }}
-          NUMBER: ${{ inputs.pull_request }}
+          PULL_REQUEST: ${{ needs.prepare.outputs.repository }}#${{ needs.prepare.outputs.number }}
         run: |
           set -euo pipefail
           mapfile -t components < <(jq --raw-output '.[]' <<< "$COMPONENTS")
-          if bash scripts/ci/components/pull-request-tests/reuse-build.sh "$NUMBER" "$ARTIFACT" result "${components[@]}"; then
+          if bash scripts/ci/components/pull-request-tests/reuse-build.sh \
+            "$PULL_REQUEST" "$ARTIFACT" result "${components[@]}"; then
             echo 'found=true' >> "$GITHUB_OUTPUT"
           fi
       - name: Checkout the pull request
         if: steps.reuse.outputs.found != 'true'
         env:
           HEAD_SHA: ${{ needs.prepare.outputs.head_sha }}
-        run: bash scripts/ci/components/pull-request-tests/checkout.sh "$HEAD_SHA" candidate
+          REPOSITORY: ${{ needs.prepare.outputs.repository }}
+        run: bash scripts/ci/components/pull-request-tests/checkout.sh "$REPOSITORY" "$HEAD_SHA" candidate
       - name: Build the packages
         if: steps.reuse.outputs.found != 'true'
         env:

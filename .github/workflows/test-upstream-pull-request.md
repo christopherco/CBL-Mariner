@@ -1,15 +1,15 @@
 ---
 name: Test Upstream Pull Request
-description: Build a pull request of microsoft/azurelinux, test its packages in VMs and report the results
+description: Build a pull request for Azure Linux 4.0, test its packages in VMs and report the results
 intent: Show the reviewer of an Azure Linux 4.0 pull request what was tested, whether it passed and what was not tested.
 on:
   workflow_dispatch:
     inputs:
       pull_request:
-        description: Number of a pull request in microsoft/azurelinux that targets 4.0
+        description: Number of a pull request in microsoft/azurelinux that targets 4.0, or christopherco/CBL-Mariner#101 for one in this repository
         required: true
         type: string
-run-name: "Test microsoft/azurelinux#${{ inputs.pull_request }}"
+run-name: "Test ${{ contains(inputs.pull_request, '/') && inputs.pull_request || format('microsoft/azurelinux#{0}', inputs.pull_request) }}"
 if: github.repository == 'christopherco/CBL-Mariner'
 concurrency:
   # A second run for the same pull request waits, and can then reuse the packages.
@@ -93,9 +93,10 @@ pre-agent-steps:
     env:
       BASE_SHA: ${{ needs.packages.outputs.base_sha }}
       HEAD_SHA: ${{ needs.packages.outputs.head_sha }}
+      REPOSITORY: ${{ needs.packages.outputs.repository }}
     run: |
       set -euo pipefail
-      git fetch --quiet origin "$HEAD_SHA:refs/heads/pull-request"
+      git fetch --quiet "https://github.com/$REPOSITORY" "$HEAD_SHA:refs/heads/pull-request"
       git switch --quiet --detach "$BASE_SHA"
   - name: Checkout the helpers
     uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -285,7 +286,7 @@ safe-outputs:
       steps: *publish-steps
 ---
 
-# Test `microsoft/azurelinux` pull request ${{ inputs.pull_request }}
+# Test Azure Linux pull request ${{ inputs.pull_request }}
 
 Find out whether the packages of this pull request work on Azure Linux 4.0, and tell its
 reviewer. Earlier jobs have built them. Fixed checks have upgraded a system from the
@@ -296,10 +297,10 @@ of the report.
 
 ## What you have
 
-The current directory is `microsoft/azurelinux` at the commit that the pull request is
-based on, and the branch `pull-request` is its head: `git diff HEAD pull-request` shows
-the change. `base/comps/<component>/` configures a component, and
-`specs/<letter>/<component>/` has the spec and patches that result from it.
+The current directory is Azure Linux at the commit that the pull request is based on, and
+the branch `pull-request` is its head: `git diff HEAD pull-request` shows the change.
+`base/comps/<component>/` configures a component, and `specs/<letter>/<component>/` has the
+spec and patches that result from it.
 
 In `$RUNNER_TEMP/gh-aw/artifacts/`:
 

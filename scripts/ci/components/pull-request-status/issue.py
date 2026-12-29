@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from github import api, graphql, is_trial, repository, request
-from markup import QUIET_HOST, one_line, quiet
+from markup import one_line, pull_link, quiet
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -90,7 +90,7 @@ def reference(name: str, number: int, author: str, *, trial: bool) -> str:
     """
     if author.lower() == repository().partition("/")[0].lower() and not trial:
         return f"{name}#{number}"
-    return f"[pull request {number}]({QUIET_HOST}/{name}/pull/{number}) of {name}"
+    return pull_link(name, number)
 
 
 def create(name: str, number: int, *, trial: bool) -> int:

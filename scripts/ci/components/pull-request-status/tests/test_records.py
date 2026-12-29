@@ -28,6 +28,7 @@ def _run(path: str = ".github/workflows/test-upstream-pull-request.lock.yml", **
     [
         ("Test microsoft/azurelinux#21386", ("microsoft/azurelinux", 21386)),
         ("Repeat the tests of Microsoft/AzureLinux#7", ("microsoft/azurelinux", 7)),
+        ("Repeat the tests of owner/fork#9", ("owner/fork", 9)),
         ("Compatibility: 21386", ("microsoft/azurelinux", 21386)),
         ("Compatibility: #21386 ", ("microsoft/azurelinux", 21386)),
         ("Compatibility: https://github.com/owner/fork/pull/9/files", ("owner/fork", 9)),

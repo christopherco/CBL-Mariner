@@ -493,7 +493,8 @@ def test_tests_come_back_as_the_agents_ran_them(
 ) -> None:
     """Take the tests of two agents all the way: requests, report, data branch and the next run."""
     report, data, records = (importlib.import_module(name) for name in ("report", "data", "records"))
-    pull = {"number": 7, "title": "x", "head": {"sha": "a" * 40}}
+    upstream = "microsoft/azurelinux"
+    pull = {"number": 7, "title": "x", "head": {"sha": "a" * 40}, "base": {"repo": {"full_name": upstream}}}
     earlier = tmp_path / "pull-request/earlier"
     earlier.mkdir(parents=True)
     (earlier.parent / "pull-request.json").write_text(json.dumps(pull), encoding="utf-8")
@@ -526,7 +527,7 @@ def test_tests_come_back_as_the_agents_ran_them(
         report.save(tmp_path, context, tmp_path / "status")
         record = records.fit(json.loads((tmp_path / "status/status.json").read_text(encoding="utf-8")), records.RECORD)
         found = {path.parent.name: {path.stem: path.read_bytes()} for path in tmp_path.glob("status/tests/*/*.sh")}
-        data.Pull(earlier, "microsoft/azurelinux", 7).add(record, found)
+        data.Pull(earlier, upstream, 7).add(record, found)
         for directory in ("results", "status"):
             shutil.rmtree(tmp_path / directory)
         return repeated

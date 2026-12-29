@@ -76,7 +76,8 @@ def _ended(candidate: str, published: str, *, failed_since: bool = False) -> dic
 
 def _pull(artifacts: Path, title: str = "fix(foo): bar") -> None:
     """Describe the pull request the way GitHub's API does."""
-    _write(artifacts / "pull-request/pull-request.json", {"number": 7, "title": title, "head": {"sha": SHA}})
+    details = {"number": 7, "title": title, "head": {"sha": SHA}, "base": {"repo": {"full_name": "owner/fork"}}}
+    _write(artifacts / "pull-request/pull-request.json", details)
 
 
 @pytest.fixture
@@ -718,6 +719,14 @@ def test_open_problem_on_one_architecture_is_no_problem_on_the_other(artifacts: 
     assert [cell[:1] for cell in _row(comment, "crash").split(" | ")[1:3]] == ["❌", "⚠️"[:1]]
     assert "- ❌ Failed: `crash` (x86_64)\n" in comment
     assert "- ⚠️ Failed, but with the published packages too: `crash` (aarch64)\n" in comment
+
+
+def test_report_says_which_pull_request_it_is_about(artifacts: Path) -> None:
+    """Tell apart two with the same number."""
+    comment = _comment(artifacts)
+    commit = f"Commit [`{SHA[:10]}`](https://redirect.github.com/owner/fork/commit/{SHA})"
+    assert f"{commit} of [pull request 7](https://redirect.github.com/owner/fork/pull/7) of owner/fork, " in comment
+    assert _saved(artifacts)["repository"] == "owner/fork"
 
 
 def test_first_test_is_not_compared_with_a_compatibility_check(artifacts: Path) -> None:

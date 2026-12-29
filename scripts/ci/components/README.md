@@ -18,7 +18,7 @@ PR Control Tower check
 [`check-reenablement/`](check-reenablement/README.md) has the helpers for the daily
 workflow that re-enables disabled package tests.
 [`pull-request-tests/`](pull-request-tests/README.md) has those for the workflows that test
-the packages of an upstream pull request in VMs, and
+the packages of a pull request in VMs, and
 [`pull-request-status/`](pull-request-status/README.md) those for the issue that sums up all
 runs for a pull request.
 [`compatibility/`](compatibility/README.md) has those for the workflow that checks whether a

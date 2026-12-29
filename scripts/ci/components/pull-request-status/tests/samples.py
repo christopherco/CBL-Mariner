@@ -105,7 +105,7 @@ class FakeGitHub:
             return []
         if place.endswith("/artifacts"):
             return self.answers.get(path, {"artifacts": []})
-        return self.open_pulls(place) if place == "repos/microsoft/azurelinux/pulls" else self.answers[place]
+        return self.open_pulls(place) if place.endswith("/pulls") else self.answers[place]
 
     def open_pulls(self, place: str) -> list[dict[str, Any]]:
         """List pull requests. Unlike the answer about a single one, this does not say whether it was merged."""

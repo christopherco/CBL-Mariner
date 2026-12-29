@@ -22,6 +22,7 @@ import json
 import subprocess
 from typing import TYPE_CHECKING, Any
 
+from issue import UPSTREAM
 from problems import is_unchecked, version
 from records import ARCHITECTURES
 
@@ -59,6 +60,11 @@ class Pull:
         empty = {"repository": name, "number": number, "repeats": []}
         self.info: dict[str, Any] = empty | _read(directory / "pull.json")
         self.runs = sorted(map(_read, directory.glob("runs/*.json")), key=lambda run: run["finished"])
+
+    @property
+    def argument(self) -> str:
+        """What the workflows take as the name of the pull request."""
+        return str(self.number) if self.name == UPSTREAM else f"{self.name}#{self.number}"
 
     @property
     def tests(self) -> dict[str, dict[str, Any]]:

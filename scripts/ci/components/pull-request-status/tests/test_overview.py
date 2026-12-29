@@ -356,7 +356,7 @@ def test_person_has_to_start_what_is_not_trusted(tmp_path: Path, monkeypatch: py
     assert f"**look at {changes} first**, then start [Test Upstream Pull Request](" in text, "no test was saved"
     _save(tmp_path, "new")
     start = "[Repeat Pull Request Tests](https://redirect.github.com/owner/fork/actions/workflows/repeat.yml)"
-    order = f"**look at {changes} first**, then start {start} with the number 7."
+    order = f"**look at {changes} first**, then start {start} with `7`."
     text = _overview(tmp_path, run, trusted=False).body
     assert order in text
     assert "by themselves" not in text
