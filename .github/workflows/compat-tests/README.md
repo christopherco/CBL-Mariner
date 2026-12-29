@@ -16,7 +16,7 @@ gh workflow run compat-tests.yml --ref chrco-microsoft-compat-check-github-tests
 | `commit` | The commit or branch with the code to test. |
 | `compare_with` | Another one. Only `headers` and `metadata` use it. |
 | `parts` | Some of the parts below. The default is all except `libraries`. |
-| `sources` | The updates to replay, with version and release. Without any, there are four with known results. |
+| `sources` | The updates for `replays` and `libraries`, with version and release. Without any, `replays` takes four with known results, and `libraries` takes all 374 of its list. |
 
 | Part | What it does |
 | ---- | ------------ |

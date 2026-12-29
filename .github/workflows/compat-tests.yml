@@ -16,7 +16,7 @@ on:
         default: "replays headers unit metadata"
         type: string
       sources:
-        description: "Published updates to replay, such as bind-9.18.50-6. Without any, the four with known results"
+        description: "Published updates for replays and libraries, such as bind-9.18.50-6. Without any, their own lists"
         type: string
   # GitHub only offers to start a workflow by hand after it has run once. A push tries one small replay.
   push:

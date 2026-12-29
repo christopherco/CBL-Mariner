@@ -44,11 +44,12 @@ def source_name(text: str) -> str:
 
 
 def tasks_of(part: str, sources: list[str]) -> list[dict[str, Any]]:
-    """List the jobs of a part."""
+    """List the jobs of a part. Without any sources, it uses its own list."""
     if part in {"headers", "metadata"}:
         return [{"id": part, "name": part, "arch": "x86_64", "data": DATA.format(part=part)}]
     if part == "libraries":
         groups = (HERE / "libraries.txt").read_text(encoding="utf-8").splitlines()
+        groups = [" ".join(sources)] if sources else groups
         return [
             {"id": f"{part}-{number}", "name": f"{part} {number}", "arch": "x86_64", "sources": group.split()}
             for number, group in enumerate(groups)
@@ -56,6 +57,7 @@ def tasks_of(part: str, sources: list[str]) -> list[dict[str, Any]]:
     if part == "unit":
         return [{"id": f"{part}-{arch}", "name": f"{part} ({arch})", "arch": arch} for arch in RUNNERS]
     tasks = []
+    sources = sources or [*map(source_name, KNOWN.split())]
     groups = [sources[number::MAX_REPLAYS] for number in range(min(MAX_REPLAYS, len(sources)))]
     for number, group in enumerate(groups):
         name = group[0].removesuffix(".src.rpm").removesuffix(".azl4")
@@ -73,9 +75,9 @@ def plan() -> dict[str, str]:
     if unknown := [part for part in parts if part not in PARTS]:
         raise ValueError(f"there is no part {unknown[0]!r}, only {', '.join(PARTS)}")
     names = os.environ["SOURCES"].replace(",", " ").split()
-    if names and "replays" not in parts:
-        raise ValueError("there are updates to replay, but the parts do not include replays")
-    sources = list(dict.fromkeys(map(source_name, names or KNOWN.split())))
+    if names and not {"replays", "libraries"} & {*parts}:
+        raise ValueError("there is a list of updates, but only the parts replays and libraries use one")
+    sources = list(dict.fromkeys(map(source_name, names)))
     tasks = [
         {"part": part, "runner": RUNNERS[task["arch"]], "data": "", **task}
         for part in PARTS
