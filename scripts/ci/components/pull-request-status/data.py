@@ -124,9 +124,10 @@ class Pull:
         }
         _write(self.directory / "runs" / f"{record['run']}-{record['attempt']}.json", record)
         known = self.tests
-        # Runs can come in any order.
-        later = [run for run in self.runs if run["started"] > record["started"]]
-        replaced = known.keys() & {test["name"] for run in later for test in run["tests"]}
+        # Runs can come in any order. One that only repeated a test does not have a newer version of it.
+        later = [run for run in self.runs if run["started"] > record["started"] and not run["held_back"]]
+        written = {test["name"] for run in later for test in run["tests"] if test["origin"] in {"new", "changed"}}
+        replaced = known.keys() & written
         self.runs = sorted([*self.runs, record], key=lambda run: run["finished"])
         for test in record["tests"]:
             name = test["name"]

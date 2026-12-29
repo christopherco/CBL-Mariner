@@ -117,6 +117,16 @@ def test_first_tests_have_one_script_for_all_architectures(tmp_path: Path) -> No
     assert pull.runs[1]["tests"][0]["name"] == "a", "it is the same test"
 
 
+def test_repeat_that_overtakes_an_agent_does_not_undo_its_correction(tmp_path: Path) -> None:
+    """Keep the newer script, although the repeat of the old one started later."""
+    pull = Pull(tmp_path, NAME, 7)
+    pull.add(make_record(1, tests=[make_test("a", "failed")]), {"a": both(b"1")})
+    pull.add(make_record(3, mode="repeat", tests=[make_test("a", "failed", origin="repeated")]), {})
+    pull.add(make_record(4, held_back=True, tests=[make_test("a", "passed", origin="changed")]), {})
+    pull.add(make_record(2, tests=[make_test("a", "passed", origin="changed")]), {"a": both(b"2")})
+    assert _scripts(tmp_path) == {"a": b"2"}
+
+
 def test_name_of_a_test_that_was_never_saved_is_free(tmp_path: Path) -> None:
     """Let a later agent close what one that stopped early has found."""
     pull = Pull(tmp_path, NAME, 7)
