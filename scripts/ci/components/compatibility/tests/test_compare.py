@@ -16,7 +16,7 @@ import pytest
 import report
 import verdict
 from elf import Elf
-from libraries import Library, Outcome, Side
+from libraries import Library, Named, Outcome, Side
 from packages import File, Package
 from problems import UnfinishedError
 from rules import Change
@@ -218,6 +218,38 @@ def test_symbol_that_is_not_the_default(json_c: SimpleNamespace, monkeypatch: py
     [finding] = compare.run(json_c, "libraries")["findings"]
     assert finding["outdated"] == ([] if default == "JSONC_0.15" else ["json_new@JSONC_0.15"])
     assert finding["symbols"] == ["json_new"]
+
+
+@pytest.mark.parametrize(
+    ("default", "imported", "level"),
+    [
+        ("JSONC_0.15", "", "fail"),
+        ("JSONC_0.18", "", "review"),
+        # A package that uses the old version breaks. One that uses the new version does not.
+        ("JSONC_0.18", "json_new@JSONC_0.15", "fail"),
+        ("JSONC_0.18", "json_new@JSONC_0.18", "review"),
+    ],
+)
+def test_type_that_functions_and_variables_use(
+    json_c: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, default: str, imported: str, level: str
+) -> None:
+    """The report names them all, but has no details for some. If only old versions use it, a person has to judge."""
+    monkeypatch.setattr(users.rpms, "imports", lambda _: {imported: False})
+    [library] = json_c.pair("after")[0].libraries
+    names = ("json_level", "json_new")
+    symbols = frozenset(f"{name}@JSONC_0.15" for name in names)
+    kinds = {"json_level@JSONC_0.15": "variable", "json_new@JSONC_0.15": "function"}
+    object.__setattr__(library, "elf", Elf(JSONC, "", symbols, dict.fromkeys(names, default), kinds))
+    reached = {"abi-incompatible": [Named({"json_level@JSONC_0.15"})], "abi-changed": []}
+    monkeypatch.setattr(users.libraries, "affected_symbols", lambda *_: reached)
+    changed = Change("abi-incompatible", "json-c", JSONC, "function int json_new(json*)", "json grew")
+    monkeypatch.setitem(compare.CHECK_FUNCTIONS, "libraries", lambda *_: Outcome({changed}))
+    result = compare.run(json_c, "libraries")
+    assert result["unfinished"] == []
+    [raw] = result["findings"]
+    finding = verdict._finding(json.loads(json.dumps(raw)))  # noqa: SLF001 - This is how it gets there.
+    assert (finding.symbols, finding.variables, finding.described) == ([*names], ["json_level"], ["json_new"])
+    assert finding.level == level
 
 
 def test_failed_search_for_reached_functions(json_c: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -496,6 +528,24 @@ def test_packages_that_dnf_never_installs() -> None:
     plan = compare.plan_transactions(data)
     assert [(task["action"], task["names"]) for task in plan["tasks"]] == [("install", ["a"]), ("update", ["a", "b"])]
     assert plan["untried"] == ["b", "c"]
+
+
+def test_packages_for_dropped_features_are_not_updated() -> None:
+    """They need the old version of their crate. A package that is gone for another reason is still tried."""
+    names = ("rust-a+x-devel", "rust-a+y-devel", "rust-a-devel", "rust-b+z-devel")
+    published = Side([Package(name, "1", "1") for name in names])
+    build = Side([Package(name, "2", "1") for name in names[1:3]])
+    versions = dict.fromkeys(names, "1-1")
+    solver = SimpleNamespace(
+        heirs=lambda _: [], look_from=lambda *_: None, versions=lambda _: versions, groups=lambda n: [n] if n else []
+    )
+    data = SimpleNamespace(built={}, solver=solver, pair=lambda _: (published, build), shadowed={"after": []})
+    plan = compare.plan_transactions(data)
+    assert plan["dropped"] == ["rust-a+x-devel"]
+    [task] = [task for task in plan["tasks"] if task["action"] == "update"]
+    assert task["names"] == ["rust-a+y-devel", "rust-a-devel", "rust-b+z-devel"]
+    # Another package can bring it along.
+    assert task["dropped"] == plan["dropped"]
 
 
 def test_unfinished_control_is_no_result(monkeypatch: pytest.MonkeyPatch) -> None:

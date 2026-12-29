@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -188,13 +189,15 @@ def test_report_has_all_parts_in_order(tmp_path: Path) -> None:
         "An AI explains the cause and the smallest fix in a comment below, ",
         "A script decided this result, not an AI. It checked [PR 20048](",
         "`chore: update wget2`, on 20",
-        "This PR is already merged. Published today: `wget2` `2.3.0-8.azl4`.\n",
+        "This PR is already merged, and a later build, `wget2` `2.3.0-8.azl4`, is published.\n",
+        "| Component | Published at the merge | 4.0 without this PR | 4.0 with this PR |",
         "| `wget2` | `2.2.1-4.azl4` | no build | `2.3.0-7.azl4` |",
-        "2026-11-07 20:06 UTC, when this PR was merged",
+        "**Published at the merge:** the highest version of each package in the production repositories that was ",
+        "built before this PR was merged (2026-11-07 20:06 UTC).",
         "`wget2` does not build without this PR",
         "### 1. FAIL: ",
         "**Where:** `wget2-libs`, x86_64 and aarch64.",
-        "other published Azure Linux package that is linked to it. Customers' own programs may use it, and those ",
+        "**Used by:** No other published Azure Linux package is linked to it. Customers' own programs may use it, and ",
         "### 2. REVIEW: ",
         "## Differences that 4.0 already has without this PR",
         "`/usr/bin/wget`",
@@ -203,7 +206,8 @@ def test_report_has_all_parts_in_order(tmp_path: Path) -> None:
         "| Install, update, downgrade, remove | PASS<br>3 things | PASS<br>3 things |",
         "## What this does not cover",
         "<summary>Evidence</summary>",
-        f"{RUN}/artifacts/2",
+        f"[The result as JSON]({RUN}/artifacts/2) (until {datetime.now(UTC) + timedelta(days=90):%Y-%m-%d}), complete",
+        "the number of packages in it that were built before this PR was merged, with all their old versions:",
         "34  after/wget2.rpm",
     ]
     positions = [text.find(part) for part in parts]
@@ -226,7 +230,64 @@ def test_result_without_findings(tmp_path: Path) -> None:
     result["pull_request"]["state"] = "open"
     text = report.write(result, RUN, RUN)
     assert "An AI explains" not in text
-    assert "Published today" not in text
+    assert "already merged" not in text
+    assert "at the merge" not in text
+    assert "| Component | Published | 4.0 without this PR | 4.0 with this PR |" in text
+    assert "that was built before this check started (2026-11-07 20:06 UTC)." in text
+
+
+def test_report_without_an_explanation(tmp_path: Path) -> None:
+    """Whoever starts the workflow can do without the AI. The report says how to get an explanation later."""
+    result = decide(tmp_path, comparison(**GONE))
+    texts = [report.write(result, RUN, RUN, *place).splitlines() for place in ([""], [])]
+    assert [line for line in texts[0] if line not in texts[1]] == [
+        "No AI has explained these findings. To get that, start the check again with `explain` switched on."
+    ]
+    assert [line for line in texts[1] if line not in texts[0]] == [
+        "An AI explains the cause and the smallest fix in a comment below, usually a few minutes after this report."
+    ]
+    assert "No AI" not in report.write(result | {"findings": []}, RUN, RUN, "")
+
+
+BUILD = "`wget2` `2.3.0-7.azl4`"
+
+
+@pytest.mark.parametrize(
+    ("versions", "expected"),
+    [
+        ({"now": "2.3.0-7.azl4"}, f", and its build {BUILD} is published."),
+        ({"now": "2.3.0-8.azl4"}, ", and a later build, `wget2` `2.3.0-8.azl4`, is published."),
+        (
+            {"now": "2.2.1-4.azl4", "is_older": True},
+            ", but its build is not published yet. Customers still get `wget2` `2.2.1-4.azl4`.",
+        ),
+        ({"now": None}, ", but its build is not published yet."),
+        # The build failed, or the PR removes the component.
+        ({"now": "2.2.1-4.azl4", "after": None}, ", and customers get `wget2` `2.2.1-4.azl4` today."),
+        ({"now": None, "after": None}, "."),
+    ],
+)
+def test_builds_of_a_merged_pull_request(tmp_path: Path, versions: dict[str, Any], expected: str) -> None:
+    """Whether customers have its packages by now decides what helps them."""
+    known = {side: {"version": version} for side, version in (VERSIONS | versions).items() if side != "is_older"}
+    known["now"]["is_older"] = versions.get("is_older", False)
+    known = {side: entry for side, entry in known.items() if entry["version"]}
+    text = report.write(decide(tmp_path, comparison() | {"versions": {"wget2": known}}), RUN, RUN)
+    assert f"This PR is already merged{expected}\n" in text
+
+
+def test_builds_of_several_components(tmp_path: Path) -> None:
+    """Each of them has its own build, and these can be published at different times."""
+    states = {"a": ("2", "2"), "b": ("2", "2"), "c": ("2", "3"), "d": ("2", "1"), "e": ("2", None)}
+    result = decide(tmp_path, comparison())
+    result["components"] = {
+        name: {"change": "changed", "after": after, "now": now, "pending": now == "1"}
+        for name, (after, now) in states.items()
+    }
+    assert (
+        "This PR is already merged, and its builds `a` `2`, `b` `2` are published. A later build, `c` `3`, is "
+        "published. Its builds of `d`, `e` are not published yet. Customers still get `d` `1`.\n"
+    ) in report.write(result, RUN, RUN)
 
 
 MODULES = "- **Imported by modules that are not linked to it:**"
@@ -236,22 +297,23 @@ LOADED = "They get these from the program that loads them, and that usually has 
 @pytest.mark.parametrize(
     ("fields", "expected"),
     [
-        ({"users": {"curl": ["a_open"]}}, "`curl` (`a_open`)."),
+        ({"users": {"curl": ["a_open"]}}, "`curl` (`a_open`).\n"),
         ({"unknown": "a tool failed"}, "not known, because a tool failed. Customers' own programs may use "),
         ({"users": {"curl": ["a_open"]}, "unknown": "x"}, "`curl` (`a_open`), and maybe others, because x."),
         ({"users": {"curl": ["a_open"]}, "is_ambiguous": True}, "`curl` (`a_open`). But they may use other functions "),
-        ({"is_ambiguous": True}, "no other published Azure Linux package that is linked to it. Customers' own "),
+        # Others can be linked to the library, but use none of these functions.
+        ({"is_ambiguous": True}, "None of the other published Azure Linux packages that are linked to it. Customers' "),
         # Somebody looked for modules and plugins that use it without being linked to it.
-        ({"unlinked": []}, "no other published Azure Linux package. Customers' own programs may use "),
+        ({"unlinked": []}, "None of the other published Azure Linux packages. Customers' own programs may use "),
         (
             {"unlinked": ["b"], "users": {"b": ["a_open"]}},
-            f"no other published Azure Linux package that is linked to it.\n{MODULES} `b` (`a_open`). {LOADED}",
+            f"None of the other published Azure Linux packages that are linked to it.\n{MODULES} `b` (`a_open`). They ",
         ),
         (
             {"unlinked": ["b"], "users": {"b": ["a_open"], "curl": ["a_open"]}},
             f"`curl` (`a_open`).\n{MODULES} `b` (`a_open`). {LOADED}",
         ),
-        ({"unchecked": 600}, "no other published Azure Linux package that is linked to it. Customers' own programs "),
+        ({"unchecked": 600}, "None of the other published Azure Linux packages that are linked to it. Customers' "),
     ],
 )
 def test_users_that_are_not_known(tmp_path: Path, fields: dict[str, Any], expected: str) -> None:
@@ -260,7 +322,7 @@ def test_users_that_are_not_known(tmp_path: Path, fields: dict[str, Any], expect
     changed["symbols"] = ["a_open"]
     text = report.write(decide(tmp_path, comparison(libraries={"findings": [changed]})), RUN, RUN)
     assert f"- **Used by:** {expected}" in text
-    assert ("reaches:** at least `a_open`" in text) == ("unknown" in fields)
+    assert ("**Affected functions and variables:** at least `a_open`" in text) == ("unknown" in fields)
     not_known = f"{MODULES} not known. 600 packages need this component without being linked to the library, which "
     assert (not_known in text) == ("unchecked" in fields)
 
@@ -294,25 +356,164 @@ def test_modules_on_both_architectures(
 
 @pytest.mark.parametrize("other", [["a_open@LIBA_0"], []])
 def test_change_that_only_reaches_old_versions(tmp_path: Path, other: list[str]) -> None:
-    """Programs that were built with the published package use another one. It has to be so on both architectures."""
+    """Programs that were built with the published package use another one. It has to be so on both architectures.
+
+    Then a changed type is no proven break any more.
+    """
     changed = [
         finding("abi-incompatible", "function int a_open(int)", "x", symbols=["a_open"], outdated=outdated)
         for outdated in (["a_open@LIBA_0"], other)
     ]
     jobs = [comparison(libraries={"findings": [one]}) for one in changed]
-    text = report.write(decide(tmp_path, *jobs), RUN, RUN)
-    assert "### 1. FAIL: " in text
+    result = decide(tmp_path, *jobs)
+    text = report.write(result, RUN, RUN)
+    assert result["result"] == result["findings"][0]["level"].upper() == ("REVIEW" if other else "FAIL")
+    assert result["checks"]["libraries"]["x86_64"]["result"] == "REVIEW"
+    assert f"### 1. {result['result']}: The public library ` ` changed in an incompatible way" in text
+    assert ("way, but only for programs that were built with an older version" in text) == bool(other)
     assert ("Programs that were built with an older version of the library exchange wrong data" in text) == bool(other)
     assert ("Those that were built with the published package are not affected" in text) == bool(other)
     assert ("own programs only use it if they were built with an older version" in text) == bool(other)
     assert ("Programs that were built with the published headers exchange wrong data" in text) != bool(other)
-    assert ("**Exported symbols that this reaches:** `a_open@LIBA_0`." in text) == bool(other)
+    assert ("**Affected functions and variables:** `a_open@LIBA_0`." in text) == bool(other)
+
+
+@pytest.mark.parametrize(
+    ("fields", "level"),
+    [
+        ([{}, {}], "review"),
+        ([{"users": {"curl": ["a_open"]}}, {}], "fail"),
+        ([{}, {"users": {"curl": ["a_open"]}}], "fail"),
+        ([{"users": {"b": ["a_open"]}, "unlinked": ["b"]}] * 2, "fail"),
+    ],
+)
+def test_package_that_uses_an_old_version(tmp_path: Path, fields: list[dict[str, Any]], level: str) -> None:
+    """It was built with an older version of the library, so the PR breaks it, on whichever architecture that is."""
+    old = {"symbols": ["a_open"], "outdated": ["a_open@LIBA_0"], "subject": "liba.so.1"}
+    changed = [finding("abi-incompatible", "function int a_open(int)", "x", **old, **more) for more in fields]
+    result = decide(tmp_path, *(comparison(libraries={"findings": [one]}) for one in changed))
+    [found] = result["findings"]
+    assert (found["level"], result["result"]) == (level, level.upper())
+    title = "The public library `liba.so.1` changed in an incompatible way"
+    assert found["title"].removeprefix(title) == (
+        "" if level == "fail" else ", but only for programs that were built with an older version"
+    )
+    # Programs that were built with the published package are not affected in any case.
+    assert found["effect"].startswith("Programs that were built with an older version of the library exchange wrong ")
+    rows = [row["result"].lower() for row in result["checks"]["libraries"].values()]
+    assert rows == ["fail" if more else "review" for more in fields]
+
+
+def test_lost_symbol_with_an_old_version(tmp_path: Path) -> None:
+    """Older programs no longer start, so this stays a proven break."""
+    lost = finding("symbol-gone", "a_open@LIBA_0", symbols=["a_open"], outdated=["a_open@LIBA_0"])
+    result = decide(tmp_path, comparison(libraries={"findings": [lost]}))
+    assert (result["result"], result["findings"][0]["level"]) == ("FAIL", "fail")
+
+
+def test_worst_finding_comes_first(tmp_path: Path) -> None:
+    """The level of a changed type depends on what it reaches, and not only on its kind."""
+    old = finding("abi-incompatible", "function f()", "x", subject="liba.so.1", symbols=["f"], outdated=["f@A_0"])
+    gone = finding("package-gone")
+    result = decide(tmp_path, comparison(libraries={"findings": [old]}, metadata={"findings": [gone]}))
+    assert [entry["kind"] for entry in result["findings"]] == ["package-gone", "abi-incompatible"]
+    assert result["reason"].startswith("The package `wget2-libs` disappears from its channel")
+    assert result["reason"].endswith(" (and 1 more finding).")
+
+
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        ({"symbols": ["f", "g"]}, "2 functions of the public library `liba.so.1` use a type that changed: `f`, `g`"),
+        ({"symbols": ["f"]}, "1 function of the public library `liba.so.1` uses a type that changed: `f`"),
+        ({"symbols": ["v"], "variables": ["v"]}, "1 variable of the public library `liba.so.1` uses a type that "),
+        ({"symbols": ["f", "v"], "variables": ["v"]}, "1 function and 1 variable of the public library `liba.so.1` "),
+        (
+            {"symbols": [*"abcde"]},
+            "5 functions of the public library `liba.so.1` use a type that changed: `a`, `b`, `c` and 2 more",
+        ),
+        # Nobody can read these names.
+        ({"symbols": ["_ZN1a3getEv"]}, "1 function of the public library `liba.so.1` uses a type that changed (x"),
+        # Or nobody knows all of them for certain.
+        ({"symbols": ["f"], "unknown": "a tool failed"}, "The public library `liba.so.1` uses types that changed"),
+        ({"symbols": ["f"], "is_ambiguous": True}, "The public library `liba.so.1` uses types that changed"),
+        ({}, "The public library `liba.so.1` uses types that changed"),
+    ],
+)
+def test_title_of_a_changed_type(tmp_path: Path, fields: dict[str, Any], expected: str) -> None:
+    """It says what is affected, as far as that is known."""
+    changed = finding("abi-changed", "function int f()", "x", subject="liba.so.1", **fields)
+    result = decide(tmp_path, comparison(libraries={"findings": [changed]}))
+    [found] = result["findings"]
+    assert f"{found['title']} (x86_64 and aarch64)".startswith(expected)
+    assert result["reason"] == f"{found['title']}."
+    assert f"### 1. REVIEW: {found['title']}\n" in report.write(result, RUN, RUN)
+
+
+@pytest.mark.parametrize(
+    ("items", "described", "expected"),
+    [
+        (["f"], ["f"], "\nThe same change also affects `g`, `h`.\n"),
+        (["f", "g"], ["f", "g"], "\nEach change is only shown once. Some also affect `h`.\n"),
+        (["f", "g", "h"], ["f", "g", "h"], ""),
+        # libabigail does not say what this is about.
+        (["int level"], [], ""),
+    ],
+)
+def test_functions_without_details(tmp_path: Path, items: list[str], described: list[str], expected: str) -> None:
+    """The report of libabigail shows a changed type only at the first function that uses it."""
+    changed = finding("abi-changed", items=[[name, "parameter 1 changed"] for name in items], described=described)
+    changed["symbols"] = ["f", "g", "h"]
+    text = report.write(decide(tmp_path, comparison(libraries={"findings": [changed]})), RUN, RUN)
+    assert ("also affect" in text) == bool(expected)
+    assert expected in text.partition("Details:\n")[2]
+
+
+@pytest.mark.parametrize(
+    ("detail", "title", "has_details"),
+    [
+        (
+            "now libwget.so.5",
+            "`libwget.so.5` replaced the public library `libwget.so.4`, which no available package provides any more",
+            False,
+        ),
+        (
+            "now libwget.so.5, libwget.so.6",
+            "The public library `libwget.so.4` is gone, and no available package provides it",
+            True,
+        ),
+        (
+            "other new libraries: libget.so.1",
+            "The public library `libwget.so.4` is gone, and no available package provides it",
+            True,
+        ),
+    ],
+)
+def test_library_with_a_new_version(tmp_path: Path, detail: str, title: str, *, has_details: bool) -> None:
+    """The title names it if there is only one, and then the details have nothing to add."""
+    result = decide(tmp_path, comparison(libraries={"findings": [finding("library-gone", detail=detail)]}))
+    text = report.write(result, RUN, RUN)
+    assert result["reason"] == f"{title}."
+    assert f"### 1. FAIL: {title}\n" in text
+    assert (f"- `libwget.so.4`: `{detail}`\n" in text) == ("Details:" in text) == has_details
+
+
+def test_reason_for_a_pass(tmp_path: Path) -> None:
+    """There is nothing to do, unless a note asks for something."""
+    first, second = tmp_path / "1", tmp_path / "2"
+    first.mkdir()
+    second.mkdir()
+    text = report.write(decide(first, comparison()), RUN, RUN)
+    assert "> **PASS: no compatibility problem found.** All checks passed, so there is nothing to do.\n" in text
+    built = {"libpsl": {"status": "built"}, "wget2": {"status": "built", "needs": ["libpsl"]}}
+    result = decide(second, comparison(builds={"before": {}, "after": built}))
+    assert result["reason"] == "All checks passed, but read the notes in the report."
 
 
 @pytest.mark.parametrize(
     ("users", "expected"),
     [
-        ({}, "no other published Azure Linux package.\n"),
+        ({}, "None of the other published Azure Linux packages.\n"),
         ({"curl": [], "git": []}, "`curl`, `git`. Whether they use what changed is not checked.\n"),
     ],
 )
@@ -320,7 +521,7 @@ def test_packages_that_need_the_headers(tmp_path: Path, users: dict[str, list[st
     """Nobody looks into their source code."""
     changed = CHANGED["headers"]["findings"][0] | {"users": users}
     text = report.write(decide(tmp_path, comparison(headers={"findings": [changed]})), RUN, RUN)
-    assert f"- **Needed to build:** {expected}" in text
+    assert f"- **Packages that need `wget2-libs` to build:** {expected}" in text
     assert "Used by" not in text
 
 
@@ -402,6 +603,18 @@ def test_server_that_is_down(tmp_path: Path) -> None:
     sentence = "The packages that `wget2` needs to build could not be downloaded"
     assert result["reason"] == f"{sentence} on x86_64 and aarch64."
     assert result["notes"][0].startswith(f"{sentence}. So differences that 4.0 already has count")
+
+
+@pytest.mark.parametrize(("changes", "expected"), [({}, "PASS"), (CHANGED, "REVIEW"), (GONE, "FAIL")])
+def test_note_from_the_preparation(tmp_path: Path, changes: dict[str, Any], expected: str) -> None:
+    """It does not change the result. But after a PASS, somebody has to read it."""
+    built = {"libpsl": {"status": "built"}, "wget2": {"status": "built", "needs": ["libpsl"]}}
+    decide(tmp_path, comparison(builds={"before": {}, "after": built}, **changes))
+    result = verdict.decide(PLAN | {"notes": ["This PR changes files of `foo`, but nothing else."]}, tmp_path)
+    assert result["result"] == expected
+    assert ("read the notes in the report" in result["reason"]) == (expected == "PASS")
+    notes = re.findall(r"^- \*\*Note:\*\* (.*?)[.,]", report.write(result, RUN, RUN), re.MULTILINE)
+    assert notes == ["This PR changes files of `foo`", "`wget2` was built with the new packages of `libpsl`"]
 
 
 def test_build_order_is_a_note(tmp_path: Path) -> None:

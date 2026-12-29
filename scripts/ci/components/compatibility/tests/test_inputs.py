@@ -223,6 +223,26 @@ def test_what_customers_have(
     assert names(data.pair("before")[0]) == names(old) - {f"{rival.ours.name}-1" for rival in taken}
 
 
+@pytest.mark.parametrize(
+    ("later", "expected"),
+    [([], ("3-1", True)), (["3.5"], ("3.5-1", True)), (["4"], ("4-1", False)), (["4", "5"], ("5-1", False))],
+)
+def test_build_that_is_not_published_yet(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, later: list[str], expected: tuple[str, bool]
+) -> None:
+    """What customers get today can still be older than a merged PR, also if there was another build since."""
+    packages = [published(f"ruby/ruby-{version}") for version in ("3", *later)]
+    base = inputs.repositories.Repository("base", "", "", packages[:1], packages[1:])
+    empty = inputs.repositories.Repository("", "", "", [])
+    monkeypatch.setattr(inputs.Inputs, "load", lambda _, name, *_path, **_files: base if name == "base" else empty)
+    solver = SimpleNamespace(add=lambda *_: None, add_sources=lambda *_: None)
+    data = inputs.Inputs("x86_64", ["ruby"], 1, tmp_path, solver)
+    build = [Package("ruby", "4", "1", source="ruby-4-1.src.rpm")]
+    inputs._find_published(data, {"before": [], "after": build})  # noqa: SLF001 - The rest needs real packages.
+    now = data.versions["ruby"]["now"]
+    assert (now["version"], now["is_older"]) == expected
+
+
 def test_packages_from_other_components_are_named() -> None:
     """The report says where customers have them from, without those that were not built."""
 

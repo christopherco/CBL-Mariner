@@ -206,8 +206,12 @@ def _find_published(inputs: Inputs, builds: dict[str, list[Package]]) -> list[tu
         for package in newest[:1]:
             entry = {"version": version_of(package.rpm_sourcerpm), "built": package.time_build}
             inputs.versions.setdefault(name, {})[PUBLISHED] = entry
-        for _, package in repositories.newest_build(name, inputs.channels, today=True)[:1]:
-            inputs.versions.setdefault(name, {})["now"] = {"version": version_of(package.rpm_sourcerpm)}
+        today = {package.name: package for _, package in repositories.newest_build(name, inputs.channels, today=True)}
+        for package in [*today.values()][:1]:
+            ours = [p for p in builds["after"] if p.component == name and p.name in today]
+            is_older = any(rpms.is_newer(p, today[p.name]) for p in ours)
+            entry = {"version": version_of(package.rpm_sourcerpm), "is_older": is_older}
+            inputs.versions.setdefault(name, {})["now"] = entry
     inputs.add_repositories(inputs.solver, inputs.work / PUBLISHED)
     published = _newest_by_name(inputs, names)
     for side, packages in builds.items():

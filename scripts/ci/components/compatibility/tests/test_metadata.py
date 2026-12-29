@@ -362,6 +362,37 @@ def test_package_disappears() -> None:
     assert compare(new(repository="base"), old=in_builddeps) == {("listed", "package-promoted", "")}
 
 
+@pytest.mark.parametrize(
+    ("gone", "build", "kind"),
+    [
+        ("rust-tool+fast-devel", ["rust-tool-devel"], "feature-gone"),
+        ("rust-tool0.9+c++17-devel", ["rust-tool0.9-devel"], "feature-gone"),
+        ("rust-tool+fast-devel", [], "package-gone"),
+        ("rust-tool+fast-devel", ["rust-tool-ng-devel", "rust-tool0.9-devel", "rust-tool"], "package-gone"),
+        ("rust-tool-devel", ["rust-tool+fast-devel"], "package-gone"),
+        ("tool+fast-devel", ["tool-devel"], "package-gone"),
+        ("rust-tool+fast", ["rust-tool"], "package-gone"),
+    ],
+)
+def test_feature_of_a_rust_crate_disappears(gone: str, build: list[str], kind: str) -> None:
+    """That is no break as long as the package of the crate itself stays."""
+    level = "listed" if kind == "feature-gone" else "fail"
+    old = Package(gone, "1", "1")
+    packages = [Package(name, "2", "1") for name in build]
+    others = {entry for entry in compare(*packages, old=old) if entry[1] != "package-added"}
+    assert others == {(level, kind, gone if kind == "package-gone" else "")}
+
+
+def test_feature_of_a_rust_crate_in_another_channel() -> None:
+    """Who only has Base gets neither the package of the crate nor that of the feature there."""
+    old, crate = Package("rust-tool+fast-devel", "1", "1"), Package("rust-tool-devel", "2", "1")
+    elsewhere = {"repository": "builddeps"}
+    gone, added = ("fail", "package-gone", old.name), ("listed", "package-added", "")
+    assert compare(replace(crate, **elsewhere), old=old) == {gone, added}
+    assert compare(crate, replace(old, version="2", **elsewhere), old=old) == {gone, added}
+    assert compare(crate, old=replace(old, **elsewhere)) == {("listed", "feature-gone", ""), added}
+
+
 def test_package_gets_another_name() -> None:
     """If the new one obsoletes it, dnf replaces it. But others can still ask for the old name and for its files."""
     listed = {("listed", "package-added", ""), ("listed", "package-renamed", "tool-ng")}

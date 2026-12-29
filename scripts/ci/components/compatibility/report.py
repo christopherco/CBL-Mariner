@@ -4,12 +4,12 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from markup import cell, code, code_block
 from packages import counted, some_of
-from rules import KINDS
+from rules import KINDS, LIBRARY_KINDS, REPLACED
 from verdict import ARCHITECTURES, SKIPPED, TITLES
 
 # GitHub allows 256 characters in the title of an issue, and 65,536 in its text. If a report is
@@ -21,13 +21,15 @@ FOLD = 12
 # With more differences of one kind that need no attention, they become one entry.
 SIMILAR = 5
 MAX_UNFINISHED = 3
+# How many days the workflow keeps the JSON result.
+KEPT = 90
 # A link to a pull request or an issue on github.com would show up there as a mention.
 LINKS = "https://redirect.github.com"
 MEANING = {
     "FAIL": ("CAUTION", "FAIL: proven incompatibility."),
     "INCONCLUSIVE": ("WARNING", "INCONCLUSIVE: the check could not finish."),
     "REVIEW": ("IMPORTANT", "REVIEW: a person has to judge this change."),
-    "PASS": ("TIP", "PASS: nothing found."),
+    "PASS": ("TIP", "PASS: no compatibility problem found."),
 }
 NOT_COVERED = {
     "Behavior.": "This compares names, types and package metadata. A function that keeps its name and types, but does "
@@ -38,11 +40,12 @@ NOT_COVERED = {
     "counts even if no Azure Linux package uses the broken part.",
     "Headers in full.": "They are compared by their words, without compiling them. A change in a template or macro is "
     "found, but its consequences are not computed. If a condition is too complicated, or depends on another package, "
-    "the parts behind it count as visible. It goes unnoticed if a header no longer includes another one, sets a macro "
-    "in another way before it does that, or has a new `#error`, for example because it needs a newer C++ standard.",
-    "Some functions without type information.": "If the compiler finds two functions with the same code, it often "
-    "describes only one of them. For the other one, only the declaration in the headers is compared. The same applies "
-    "if libabigail says something about a method that is impossible, such as a static destructor.",
+    "the parts behind it count as visible. Three changes go unnoticed: a header no longer includes another one, it "
+    "defines a macro differently before it includes another one, or it has a new `#error`, for example because it "
+    "needs a newer C++ standard.",
+    "Types of some functions.": "For some functions, only the declaration in the headers is compared, not the compiled "
+    "type. This happens if two functions have the same code, because the debug information often describes only one of "
+    "them, or if libabigail reports something impossible about a C++ method, such as a static destructor.",
 }
 
 
@@ -86,6 +89,43 @@ def _time(text: str) -> str:
     return f"{datetime.fromisoformat(text):%Y-%m-%d %H:%M} UTC"
 
 
+def _event(result: dict[str, Any]) -> str:
+    """Say what happened at the time that decides which packages count as published."""
+    return "this PR was merged" if result["pull_request"]["state"] == "merged" else "this check started"
+
+
+def _availability(components: dict[str, dict[str, Any]]) -> str:
+    """Say which builds customers can get by now of the components that a merged PR changes, as far as that is known."""
+    groups: dict[str, list[str]] = {"own": [], "later": [], "pending": [], "other": []}
+    for name, component in components.items():
+        new, now = component.get("after"), component.get("now")
+        state = "pending" if component.get("pending") or not now else "own" if now == new else "later"
+        # Without a new build, the PR removes the component, or its build failed.
+        groups[state if new else "other"].append(name)
+
+    def builds(names: list[str]) -> str:
+        return ", ".join(f"{code(name)} {code(now)}" for name in names if (now := components[name].get("now")))
+
+    own, later, pending, other = groups.values()
+    texts = []
+    if own:
+        texts.append(f"and its {f'build {builds(own)} is' if len(own) == 1 else f'builds {builds(own)} are'} published")
+    if later:
+        one, many = f"a later build, {builds(later)}, is", f"later builds, {builds(later)}, are"
+        texts.append(f"and {one if len(later) == 1 else many} published")
+    if pending:
+        which = f" of {', '.join(map(code, pending))}" if len(components) > 1 else ""
+        texts.append(f"but its {f'build{which} is' if len(pending) == 1 else f'builds{which} are'} not published yet")
+        texts[-1] += f". Customers still get {builds(pending)}" if builds(pending) else ""
+    if builds(other):
+        texts.append(f"and customers get {builds(other)} today")
+    sentences = [f"This PR is already merged{', ' if texts else ''}{''.join(texts[:1])}."]
+    for text in texts[1:]:
+        clause = text.partition(" ")[2]
+        sentences.append(f"{clause[0].upper()}{clause[1:]}.")
+    return " ".join(sentences)
+
+
 def _introduction(result: dict[str, Any], comment: str) -> list[str]:
     """Say what the result is, what comes next, and what this is about."""
     alert, meaning = MEANING[result["result"]]
@@ -93,19 +133,15 @@ def _introduction(result: dict[str, Any], comment: str) -> list[str]:
     checked = link(result, "pull", str(pull["number"]), pull_request_name(result))
     subject = f", {code(pull['title'])}," if pull["title"] else ""
     lines = [f"> [!{alert}]", f"> **{meaning}** {result['reason']}", ""]
-    if result["findings"]:
-        lines += [
-            f"An AI explains the cause and the smallest fix {comment}, usually a few minutes after this report.",
-            "",
-        ]
+    explanation = "No AI has explained these findings. To get that, start the check again with `explain` switched on."
+    if comment:
+        explanation = (
+            f"An AI explains the cause and the smallest fix {comment}, usually a few minutes after this report."
+        )
+    lines += [explanation, ""] if result["findings"] else []
     about = f"A script decided this result, not an AI. It checked {checked}{subject} on {_time(result['checked_at'])}."
     if pull["state"] == "merged":
-        now = [
-            f"{code(name)} {code(component['now'])}"
-            for name, component in result["components"].items()
-            if component.get("now")
-        ]
-        about += " This PR is already merged." + (f" Published today: {', '.join(now)}." if now else "")
+        about += f" {_availability(result['components'])}"
     return [*lines, about, ""]
 
 
@@ -113,9 +149,10 @@ def _compared(result: dict[str, Any]) -> list[str]:
     """Say what the two sides of the comparison are."""
     pull, commits = result["pull_request"], result["commits"]
     merged = pull["state"] == "merged"
+    published = "Published at the merge" if merged else "Published"
     lines = ["## What was compared", ""]
     if result["components"]:
-        lines += ["| Component | Published | 4.0 without this PR | 4.0 with this PR |", "|---|---|---|---|"]
+        lines += [f"| Component | {published} | 4.0 without this PR | 4.0 with this PR |", "|---|---|---|---|"]
     else:
         lines.append("Nothing. The check ended before it could build anything.")
     # If no comparison could read the repositories, nobody knows what is there.
@@ -134,9 +171,8 @@ def _compared(result: dict[str, Any]) -> list[str]:
     if result["components"] and not is_known:
         lines.append("- **Versions:** they are not known, because the packages could not be read.")
     if result["components"]:
-        event = "this PR was merged" if merged else "this check started"
-        published = "the highest version of each package in the production repositories"
-        lines.append(f"- **Published:** {published} on {_time(result['published_as_of'])}, when {event}.")
+        which = f"that was built before {_event(result)} ({_time(result['published_as_of'])})"
+        lines.append(f"- **{published}:** the highest version of each package in the production repositories {which}.")
     if commits["before"]:
         shown = link(result, "commit", commits["before"], commits["before"][:10])
         lines.append(f"- **Without this PR:** commit {shown}.")
@@ -153,6 +189,11 @@ def _items(finding: dict[str, Any], limit: int) -> list[str]:
     everywhere = finding["architectures"]
     if all(not item["detail"] and item["architectures"] == everywhere for item in items):
         return [] if len(names) == 1 and code(names[0]) in finding["title"] else [_enumerate(names, limit * 4)]
+    if len(items) == 1 and code(names[0]) in finding["title"]:
+        # The title can also name the library that took the place of a lost one.
+        detail = items[0]["detail"]
+        if detail.startswith(REPLACED) and code(detail.removeprefix(REPLACED)) in finding["title"]:
+            return []
     lines = []
     for item in items[:limit]:
         only = "" if item["architectures"] == everywhere else f" ({' and '.join(item['architectures'])} only)"
@@ -175,9 +216,12 @@ def _users(finding: dict[str, Any], limit: int) -> list[str]:
     modules = [texts.pop(name) for name in finding["unlinked"] or ()]
     if not users and finding["unknown"]:
         text = f"not known, because {finding['unknown']}"
+    elif not texts and finding["kind"] in LIBRARY_KINDS:
+        text = "No other published Azure Linux package is linked to it"
     elif not texts:
+        # Others can be linked to the library without using what changed.
         is_complete = is_header or (finding["unlinked"] == [] and not finding["unchecked"])
-        text = f"no other published Azure Linux package{'' if is_complete else ' that is linked to it'}"
+        text = f"None of the other published Azure Linux packages{'' if is_complete else ' that are linked to it'}"
     elif is_header:
         text = f"{_enumerate(list(users), limit)}. Whether they use what changed is not checked"
     else:
@@ -187,7 +231,7 @@ def _users(finding: dict[str, Any], limit: int) -> list[str]:
         text += (
             ". But they may use other functions with the same names, because libabigail does not say which ones changed"
         )
-    label = "Needed to build" if is_header else "Used by"
+    label = f"Packages that need {code(finding['package'])} to build" if is_header else "Used by"
     lines = [f"- **{label}:** {text}." + (f" {customers}" if customers and not users else "")]
     if modules:
         text = "They get these from the program that loads them, and that usually has the library."
@@ -216,6 +260,16 @@ def _today(finding: dict[str, Any], limit: int) -> list[str]:
     return [f"- **Today:** {'. '.join(texts)}."] if finding["today"] else []
 
 
+def _not_described(finding: dict[str, Any], limit: int) -> list[str]:
+    """Say what else changed types affect. The details only show each of them at the first function that uses it."""
+    others = [symbol for symbol in finding["symbols"] if symbol not in finding["described"]]
+    if not finding["described"] or not others:
+        return []
+    several = len({item["name"] for item in finding["items"]}) > 1
+    text = "Each change is only shown once. Some also affect" if several else "The same change also affects"
+    return ["", f"{text} {_enumerate(others, min(limit, 10))}."]
+
+
 def _finding(heading: str, finding: dict[str, Any], limit: int, *, is_caused: bool = True) -> list[str]:
     """Describe a finding: what changed, what that means, where, and who is affected if the PR causes it."""
     where = [code(finding["package"])] if finding["package"] else []
@@ -224,10 +278,10 @@ def _finding(heading: str, finding: dict[str, Any], limit: int, *, is_caused: bo
     lines.append(f"- **Where:** {', '.join(where)}.")
     if symbols := finding["outdated"] or finding["symbols"]:
         at_least = "at least " if finding["unknown"] else ""
-        lines.append(f"- **Exported symbols that this reaches:** {at_least}{_enumerate(symbols, limit)}.")
+        lines.append(f"- **Affected functions and variables:** {at_least}{_enumerate(symbols, limit)}.")
     items = _items(finding, limit)
     affected = _users(finding, limit) + _today(finding, limit) if is_caused else []
-    return [*lines, *affected, "", *(["Details:", "", *items] if items else []), ""]
+    return [*lines, *affected, "", *(["Details:", "", *items, *_not_described(finding, limit)] if items else []), ""]
 
 
 def _in_short(findings: list[dict[str, Any]], space: int) -> list[str]:
@@ -310,7 +364,10 @@ def _checks(result: dict[str, Any], limit: int) -> list[str]:
 
 def _evidence(result: dict[str, Any], run_url: str, result_url: str, limit: int) -> list[str]:
     """List everything that is needed to repeat the comparison."""
-    lines = [f"- [This run]({run_url})", f"- [The result as JSON]({result_url}), complete and with all checksums"]
+    end = datetime.fromisoformat(result["checked_at"]) + timedelta(days=KEPT)
+    lines = [f"- [This run]({run_url})"]
+    lines.append(f"- [The result as JSON]({result_url}) (until {end:%Y-%m-%d}), complete and with all checksums")
+    counts = f"the number of packages in it that were built before {_event(result)}, with all their old versions"
     for arch, evidence in result["evidence"].items():
         if not evidence:
             continue
@@ -318,14 +375,14 @@ def _evidence(result: dict[str, Any], run_url: str, result_url: str, limit: int)
         repositories = [f"{e['sha256']}  {e['url']}  {e['packages']} packages" for e in evidence["repositories"]]
         packages = [f"{e['sha256']}  {e['side']}/{e['file']}" for e in evidence["packages"]]
         lines += ["", f"**{arch}**", "", f"Tools: {', '.join(map(code, tools))}", ""]
-        lines += ["SHA-256 of each `repomd.xml`, and the number of packages that count as published:", ""]
+        lines += [f"SHA-256 of each `repomd.xml`, and {counts}:", ""]
         lines += [*code_block("\n".join(repositories)), "", "SHA-256 of the packages:", ""]
         lines += code_block("\n".join(packages), limit=limit * 4)
     return _fold("Evidence", lines)
 
 
 def write(result: dict[str, Any], run_url: str, result_url: str, comment: str = "in a comment below") -> str:
-    """Write the report, as detailed as fits into an issue, given where the explanation will be."""
+    """Write the report, as detailed as fits into an issue, given where the explanation will be, if there is one."""
 
     def attempt(limit: int, space: int = 0) -> str:
         lines = _introduction(result, comment) + _compared(result)

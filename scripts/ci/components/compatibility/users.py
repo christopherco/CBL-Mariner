@@ -21,6 +21,7 @@ import rpms
 from dependencies import PUBLISHED
 from markup import code
 from problems import UnfinishedError, describe
+from rules import LIBRARY_KINDS
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -29,7 +30,6 @@ if TYPE_CHECKING:
     from rules import Change, Finding
 
 SYMBOL_KINDS = {"symbol-gone", "symbol-not-default", "abi-incompatible", "abi-changed"}
-LIBRARY_KINDS = {"library-gone", "library-hidden", "library-elsewhere"}
 BATCH = 24
 # How many packages are too many to look for modules and plugins in them.
 MAX_UNLINKED = 500
@@ -140,11 +140,14 @@ class Users:
                 found = libraries.symbols_in(library, finding.items)
                 # If the next step fails, at least these are certain.
                 finding.symbols = sorted(set(map(elf.plain, set().union(*(named.symbols for named in found)))))
+                finding.described = finding.symbols
                 found += self._reached_by(finding.kind, key)
                 finding.unknown = "" if all(named.symbols for named in found) else UNNAMED
                 finding.is_ambiguous = not all(named.is_certain for named in found)
                 symbols = set().union(*(named.symbols for named in found))
             finding.symbols = sorted(set(map(elf.plain, symbols)))
+            kinds = library.elf.kinds
+            finding.variables = sorted({elf.plain(s) for s in symbols if kinds.get(s, "").endswith("variable")})
             if not finding.unknown and all(map(library.elf.is_outdated, symbols)):
                 finding.outdated = sorted(symbols)
             users = self._importers(finding.subject, symbols)

@@ -19,7 +19,7 @@ import pytest
 from markup import sentence
 from packages import File, Package, version_of
 from problems import UnfinishedError
-from rules import KINDS
+from rules import KINDS, Change
 
 cr = pytest.importorskip("createrepo_c")
 dependencies = pytest.importorskip("dependencies")
@@ -279,6 +279,61 @@ def test_other_package_with_the_same_file(
     solver = solve({"base": [OLD_LIBRARY, other, entry("b")]}, {"base": [entry("lib-libs", "2", needs=ours)]})
     expected = {("lib-libs", "other")} if is_conflict else set()
     assert conflicts(monkeypatch, solver, ["lib-libs"], other) == expected
+
+
+@pytest.mark.parametrize("is_new", [False, True])
+@pytest.mark.parametrize(
+    ("files", "expected"),
+    [
+        (({"/usr/bin/a": "1"}, {"/usr/sbin/a": "2"}), {"/usr/bin/a"}),
+        (({"/usr/sbin/a": "1"}, {"/bin/a": "2"}), {"/usr/bin/a"}),
+        (({"/lib64/a": "1"}, {"/usr/lib64/a": "2", "/usr/lib/a": "3"}), {"/usr/lib64/a"}),
+        (({"/usr/bin/a": "1"}, {"/usr/sbin/a": "1"}), set()),
+        (({"/usr/bin/a": "1"}, {"/opt/bin/a": "2"}), set()),
+        # A package can name the same place twice, and only have the file at one of them.
+        (({"/usr/bin/a": "1", "/usr/sbin/a": ""}, {"/usr/sbin/a": "2"}), {"/usr/bin/a"}),
+        (({"/usr/bin/a": "1"}, {"/usr/sbin/a": "", "/usr/bin/a": "2"}), {"/usr/bin/a"}),
+        (({"/usr/sbin/a": ""}, {"/usr/bin/a": "2"}), set()),
+        (({"/usr/bin/a": "1"}, {"/usr/sbin/a": ""}), set()),
+    ],
+)
+def test_directories_that_are_links(
+    solve: Any,  # noqa: ANN401 - See the fixture.
+    monkeypatch: pytest.MonkeyPatch,
+    files: tuple[dict[str, str], dict[str, str]],
+    expected: set[str],
+    *,
+    is_new: bool,
+) -> None:
+    """What counts is where a file ends up. One that a package only names (%ghost) conflicts with nothing."""
+    ours, theirs = files
+
+    def entries(content_of: dict[str, str]) -> dict[str, Any]:
+        return {
+            path: SimpleNamespace(
+                content=content,
+                matches=lambda other, content=content: not content or other.content in {"", content},
+            )
+            for path, content in content_of.items()
+        }
+
+    def package(name: str, content_of: dict[str, str]) -> Package:
+        content = {path: File(0o100755, ghost=not text) for path, text in content_of.items()}
+        return Package(name, "2", "1", files=content, path=Path(name))
+
+    other = entry("lib-other" if is_new else "other")
+    other.files = [(None, f"{path.rpartition('/')[0]}/", path.rpartition("/")[2]) for path in theirs]
+    new = [entry("lib-libs", "2"), *([other] if is_new else [])]
+    solver = solve({"base": [OLD_LIBRARY, *([] if is_new else [other])]}, {"base": new})
+    listed = {"lib-libs": entries(ours), other.name: entries(theirs)}
+    monkeypatch.setattr(compare.rpms, "file_entries", lambda path: listed[str(path)])
+    monkeypatch.setattr(
+        compare.repositories, "file_entries", lambda packages, _: {p.name: listed[p.name] for p in packages}
+    )
+    build = Side([package("lib-libs", ours), *([package("lib-other", theirs)] if is_new else [])])
+    data: Any = SimpleNamespace(solver=solver, others=[] if is_new else [other], work=Path())
+    found, _ = compare._conflicts(data, build, "after")  # noqa: SLF001 - This needs no real packages.
+    assert found == {Change("file-conflict", "lib-libs", other.name, place) for place in expected}
 
 
 def test_new_packages_with_the_same_file(solve: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ANN401

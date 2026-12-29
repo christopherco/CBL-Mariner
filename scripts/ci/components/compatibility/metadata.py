@@ -63,6 +63,8 @@ LINKER_NAME = re.compile(r"/lib[^/]+\.so$")
 # The top-level directories and /usr/sbin are links in Azure Linux.
 MERGED = re.compile(r"^/(?=s?bin/|lib(64)?/)")
 IGNORED = re.compile(r"/\.build-id(/|$)")
+# A package for an optional feature of a Rust crate, with the name of the package of the crate in front.
+FEATURE = re.compile(r"(rust-[^+]+)\+.+(-devel)")
 # How many lines of a scriptlet the report shows around a change.
 CONTEXT = 2
 # The number in the name of such a file changes often, and the library check looks at what matters.
@@ -107,14 +109,14 @@ class Names:
         return [name for name, key in self.keys.items() if other.find(name, key) is None]
 
 
-def _location(path: str) -> str:
+def location(path: str) -> str:
     """Give files that are reachable by several names only one."""
     return MERGED.sub("/usr/", path).replace("/usr/sbin/", "/usr/bin/", 1)
 
 
 def _files(package: Package) -> dict[str, tuple[str, File]]:
     """List the paths and files of a package by the place where they are."""
-    return {_location(path): (path, file) for path, file in package.files.items() if not IGNORED.search(path)}
+    return {location(path): (path, file) for path, file in package.files.items() if not IGNORED.search(path)}
 
 
 def _access(file: File) -> dict[str, str]:
@@ -175,7 +177,7 @@ def _compare_file(old: Package, before: tuple[str, File], new: Package, after: t
     """Compare a published file with the one that takes its place, given with their paths."""
     (path, file), (new_path, new_file) = before, after
     changes = set()
-    if _location(new_path) != _location(path) and not LIBRARY.search(path):
+    if location(new_path) != location(path) and not LIBRARY.search(path):
         changes.add(Change("file-renamed", old.name, "", path, f"now {new_path}"))
     if file.ghost:
         return changes
@@ -260,6 +262,18 @@ def lost_commands(old: Package, heirs: list[Package]) -> set[Change]:
     return changes
 
 
+def dropped_features(published: list[Package], build: list[Package], surroundings: Surroundings) -> set[str]:
+    """List the packages that are gone, but were for an optional feature of a Rust crate, which is still there."""
+    new = {package.name: package for package in build}
+    result = set()
+    for old in published:
+        match = FEATURE.fullmatch(old.name) if old.name not in new else None
+        crate = new.get("".join(match.groups())) if match else None
+        if crate and crate.repository in {old.repository, "base"} and not surroundings.heirs(old):
+            result.add(old.name)
+    return result
+
+
 def compare(
     published: list[Package],
     build: list[Package],
@@ -269,7 +283,11 @@ def compare(
     """Compare the published packages of the changed components with a build of them."""
     new = {package.name: package for package in build}
     changes = {Change("package-added", name) for name in new.keys() - {package.name for package in published}}
+    dropped = dropped_features(published, build, surroundings)
+    changes |= {Change("feature-gone", name) for name in dropped}
     for old in published:
+        if old.name in dropped:
+            continue
         successor = new.get(old.name)
         if successor is None or successor.repository not in {old.repository, "base"}:
             heirs = surroundings.heirs(old)

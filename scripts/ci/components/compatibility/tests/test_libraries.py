@@ -7,6 +7,8 @@ The samples in selftest.py have real libraries and tools, and every run of the c
 
 from __future__ import annotations
 
+import os
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass, field, replace
@@ -17,6 +19,7 @@ import libraries
 import pytest
 from libraries import Library, Outcome, Side
 from packages import File, Package
+from problems import UnfinishedError
 from rules import KINDS
 
 LINK, LIBRARY = 0o120777, 0o100755
@@ -162,6 +165,20 @@ def test_library_in_another_directory(
     changes = compare(builds[0], builds[1], Surroundings(needed="liba.so.1"))
     assert changes == (set() if found else {("fail", "library-hidden", "liba.so.1")})
     assert libraries.is_wanted(Package("a-config", "1", "1"))(config)
+
+
+@pytest.mark.usefixtures("_same_types")
+@pytest.mark.parametrize("name", ["a.conf.example", "a.conf.d/a.conf", ".a.conf", "README"])
+def test_configuration_that_the_loader_does_not_read(tmp_path: Path, name: str) -> None:
+    """The main configuration only includes the files that are directly in that directory and end in .conf."""
+    new = replace(side(), root=tmp_path)
+    new.libraries = [replace(new.libraries[0], path="/usr/lib64/a/liba.so.1.0")]
+    config = f"/etc/ld.so.conf.d/{name}"
+    new.packages.append(Package("a-config", "1", "1", files={config: File(LIBRARY)}))
+    file = new.file(new.packages[-1], config)
+    file.parent.mkdir(parents=True)
+    file.write_text("/usr/lib64/a\n", encoding="utf-8")
+    assert ("fail", "library-hidden", "liba.so.1") in compare(side(), new, Surroundings(needed="liba.so.1"))
 
 
 @pytest.mark.usefixtures("_same_types")
@@ -340,6 +357,62 @@ def test_symbols_that_get_a_version(
     assert {entry for entry in found if entry[0] != "listed"} == expected
 
 
+ONE_VERSION = "int api({} x) {{ return (int) x; }}"
+TWO_VERSIONS = """
+__attribute__((symver("api@A_1"))) int api_1({} x) {{ return (int) x; }}
+__attribute__((symver("api@@A_2"))) int api_2({} x) {{ return (int) x + 1; }}
+"""
+FIRST = "A_1 { global: api; local: *; };"
+BOTH = f"{FIRST} A_2 {{ global: api; }};"
+
+
+@pytest.mark.skipif(not shutil.which("abidw"), reason="needs libabigail")
+@pytest.mark.parametrize(
+    ("before", "after", "expected"),
+    [
+        ((ONE_VERSION.format("int"), FIRST), (TWO_VERSIONS.format("int", "int"), BOTH), None),
+        # No existing program uses the new version.
+        ((ONE_VERSION.format("int"), FIRST), (TWO_VERSIONS.format("int", "double"), BOTH), None),
+        # All of them use the old one, whatever the linker chooses from now on.
+        ((ONE_VERSION.format("int"), FIRST), (TWO_VERSIONS.format("double", "int"), BOTH), "function int api(int)"),
+        # The other way round: the old version is the default again.
+        (
+            (TWO_VERSIONS.format("int", "int"), BOTH),
+            (TWO_VERSIONS.format("int", "int").replace("@@", "@").replace("@A_1", "@@A_1"), BOTH),
+            None,
+        ),
+        (
+            (TWO_VERSIONS.format("int", "int"), BOTH),
+            (TWO_VERSIONS.format("double", "int").replace("@@", "@").replace("@A_1", "@@A_1"), BOTH),
+            "function int api_1(int)",
+        ),
+    ],
+)
+def test_version_that_is_the_default_on_one_side(
+    tmp_path: Path, before: tuple[str, str], after: tuple[str, str], expected: str | None
+) -> None:
+    """Existing programs keep using it, so its type matters. libabigail alone would take it for another symbol."""
+    sides = []
+    for name, (source, versions) in (("old", before), ("new", after)):
+        directory = tmp_path / name
+        directory.mkdir()
+        (directory / "a.map").write_text(versions, encoding="utf-8")
+        file = compile_library(directory, source, options=(f"-Wl,--version-script={directory / 'a.map'}",))
+        interface = elf.read(file)
+        assert interface
+        build = side()
+        build.libraries = [Library("a-libs", "/usr/lib64/liba.so.1.0", interface, file)]
+        sides.append(build)
+    assert "api@A_1" in sides[0].libraries[0].elf.symbols & sides[1].libraries[0].elf.symbols
+    assert [build.libraries[0].elf.is_outdated("api@A_1") for build in sides] in ([False, True], [True, False])
+    outcome = run(*sides)
+    assert outcome.unfinished == []
+    found = {(KINDS[change.kind].level, change.kind, change.item) for change in outcome.changes}
+    assert {entry for entry in found if entry[0] != "listed"} == (
+        {("fail", "abi-incompatible", expected)} if expected else set()
+    )
+
+
 @pytest.mark.parametrize(
     ("status", "reason"),
     [(1, "exit code 1, `no memory`"), (4, "exit code 3, `no memory`"), (-1, "it took too long")],
@@ -393,6 +466,47 @@ def test_what_a_static_library_needs(tmp_path: Path) -> None:
     assert elf.static_imports(tmp_path / "liba.a") == {"api", "level"}
 
 
+@pytest.mark.parametrize("tool", ["nm", "readelf"])
+@pytest.mark.parametrize(
+    ("script", "reason"),
+    [
+        ("echo ' U api'; kill -KILL $$", "it probably needed too much memory"),
+        ("echo ' U api'; kill -SEGV $$", "exit code -11"),
+        ("echo ' U api'; echo 'memory exhausted' >&2; exit 1", "exit code 1, `memory exhausted`"),
+        ("echo 'a: no symbols' >&2; exit 1", ""),
+        ("echo 'a: file format not recognized' >&2; exit 1", ""),
+        ("exit 0", ""),
+    ],
+)
+def test_tool_that_fails(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tool: str, script: str, reason: str) -> None:
+    """Then a list of symbols is too short, and nobody would see who uses a lost one."""
+    for name in ("nm", "readelf"):
+        (tmp_path / name).write_text(f"#!/bin/sh\n{script if name == tool else ''}\n", encoding="utf-8")
+        (tmp_path / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    program = tmp_path / "program"
+    program.write_bytes(elf.MAGIC)
+    if reason:
+        with pytest.raises(UnfinishedError, match=re.escape(f"`{tool}` could not read `program`: {reason}")):
+            elf.imports([program])
+    else:
+        assert elf.imports([program]) == set()
+
+
+@pytest.mark.skipif(not shutil.which("gcc"), reason="needs a compiler")
+def test_files_that_use_no_library(tmp_path: Path) -> None:
+    """The real tools complain about them, or even fail."""
+    (tmp_path / "a.c").write_text("void _start(void) {}", encoding="utf-8")
+    static = ["gcc", "-static", "-nostdlib", "-o", tmp_path / "static", tmp_path / "a.c"]
+    subprocess.run(static, check=True)
+    files = {"empty": b"", "broken": elf.MAGIC + b"garbage", "script": b"INPUT(-lm)\n"}
+    for name, content in files.items():
+        (tmp_path / name).write_bytes(content)
+    paths = [tmp_path / name for name in ("static", *files)]
+    assert elf.imports(paths) == elf.exports(paths) == set()
+    assert {name: elf.static_imports(tmp_path / name) for name in files} == {name: set() for name in files}
+
+
 @pytest.mark.parametrize(
     "line",
     [
@@ -400,11 +514,12 @@ def test_what_a_static_library_needs(tmp_path: Path) -> None:
         "000000020010  000300000400 R_AARCH64_COPY    0000000000020010 level@A_1 + 0",
     ],
 )
-def test_copy_of_a_variable_on_both_architectures(monkeypatch: pytest.MonkeyPatch, line: str) -> None:
+def test_copy_of_a_variable_on_both_architectures(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, line: str) -> None:
     """The tests only have a compiler for one of them."""
     output = {"nm": [], "readelf": [line, line.replace("COPY", "GLOB_DAT").replace("level", "other")]}
     monkeypatch.setattr(elf, "_lines", lambda tool, *_: output[tool])
-    assert elf.imports([Path("a")]) == {"level@A_1"}
+    (tmp_path / "a").write_bytes(elf.MAGIC)
+    assert elf.imports([tmp_path / "a"]) == {"level@A_1"}
 
 
 @pytest.mark.skipif(not shutil.which("gcc"), reason="needs a compiler")

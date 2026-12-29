@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from markup import code
+from packages import counted, some_of
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -44,8 +45,14 @@ class Kind:
     effect: str = ""
     # What happens to programs that nobody here knows.
     customers: str = ""
-    # The effect if a change only reaches old versions of symbols.
+    # The effect if a change only reaches old versions of symbols. The level and title are others if nobody uses these.
     outdated: str = ""
+    outdated_level: str = ""
+    outdated_title: str = ""
+    # The title if it is known which functions and variables a change reaches.
+    reached: str = ""
+    # The title if another library took the place of the only lost one.
+    replaced: str = ""
 
 
 KINDS = {
@@ -56,6 +63,7 @@ KINDS = {
         "{count} public libraries of {package} are gone, and no available package provides them",
         "Programs that are linked to such a library do not start without it.",
         "Customers' own programs may use it, and those would no longer start.",
+        replaced="{new} replaced the public library {item}, which no available package provides any more",
     ),
     "symbol-gone": Kind(
         "libraries",
@@ -76,6 +84,9 @@ KINDS = {
         "until they are rebuilt.",
         outdated="Programs that were built with an older version of the library exchange wrong data with it until they "
         "are rebuilt.",
+        outdated_level=REVIEW,
+        outdated_title="The public library {subject} changed in an incompatible way, but only for programs that were "
+        "built with an older version",
     ),
     "symbol-not-default": Kind(
         "libraries",
@@ -108,10 +119,10 @@ KINDS = {
         "The public library {subject} uses types that changed",
         effect="Programs that were built with the published headers still use the old types until they are rebuilt. "
         "Whether that goes wrong depends on how they use them.",
-        customers="Customers' own programs may use what changed, and those would work with the old types until "
-        "they are rebuilt.",
+        customers="Customers' own programs may use what changed. Those can go wrong until they are rebuilt.",
         outdated="Programs that were built with an older version of the library still use the old types until they are "
         "rebuilt. Whether that goes wrong depends on how they use them.",
+        reached="{who} of the public library {subject} {use} a type that changed{names}",
     ),
     "internal-changed": Kind(
         "libraries",
@@ -272,6 +283,12 @@ KINDS = {
         "{package} is gone, but a new package obsoletes it",
         "{count} packages are gone, but new packages obsolete them",
     ),
+    "feature-gone": Kind(
+        "metadata",
+        LISTED,
+        "The package {package} is gone, which was for an optional feature of a Rust crate",
+        "{count} packages are gone, which were for optional features of Rust crates",
+    ),
     "package-promoted": Kind(
         "metadata",
         LISTED,
@@ -367,6 +384,12 @@ NOT_DEFAULT = (
     "Those that were built with the published package are not affected, because the linker gives them other versions."
 )
 OUTDATED_CUSTOMERS = "Customers' own programs only use it if they were built with an older version of the library."
+# The findings about whole libraries, and what their details say in front of the name of the library that replaces one.
+LIBRARY_KINDS = {"library-gone", "library-hidden", "library-elsewhere"}
+REPLACED = "now "
+# How many functions and variables a title names. Those of C++ and Rust have names that nobody can read.
+MAX_NAMES = 3
+MANGLED = ("_Z", "_R")
 
 
 @dataclass(frozen=True, order=True)
@@ -419,11 +442,28 @@ class Finding:
     outdated: list[str] = field(default_factory=list)
     # The broken packages, each with whether it works again with everything that is published today, if that is known.
     today: dict[str, bool] = field(default_factory=dict)
+    # Those of the symbols that are variables, and those that the items are about. libabigail shows a changed type only
+    # at the first function that uses it.
+    variables: list[str] = field(default_factory=list)
+    described: list[str] = field(default_factory=list)
 
     @property
     def rule(self) -> Kind:
         """The rule that the changes fall under."""
         return KINDS[self.kind]
+
+    @property
+    def is_unused(self) -> bool:
+        """Whether the changes only reach old versions of symbols that no published package uses.
+
+        A package that does was built with an older version of the library, so the PR breaks it.
+        """
+        return bool(self.outdated) and not self.users
+
+    @property
+    def level(self) -> str:
+        """How serious the changes are."""
+        return self.rule.outdated_level if self.is_unused and self.rule.outdated_level else self.rule.level
 
     @property
     def effect(self) -> str:
@@ -439,10 +479,32 @@ class Finding:
     def title(self) -> str:
         """What changed, as Markdown, in one sentence without a period."""
         names = {item for item, _ in self.items}
-        several = len(names) > 1 and self.rule.level != LISTED and self.rule.many
-        texts = {"package": self.package, "subject": self.subject, "item": min(names, default="")}
+        # Several libraries can take the place of one. Then only the details name them.
+        details = [detail for _, detail in self.items if detail.startswith(REPLACED) and "," not in detail]
+        new = details[0].removeprefix(REPLACED) if len(self.items) == len(details) == 1 else ""
+        texts = {"package": self.package, "subject": self.subject, "item": min(names, default=""), "new": new}
+        title = self.rule.title
+        if self.rule.replaced and new:
+            title = self.rule.replaced
+        elif self.rule.reached and self.symbols and not self.unknown and not self.is_ambiguous:
+            title = self.rule.reached
+        elif self.rule.outdated_title and self.is_unused:
+            title = self.rule.outdated_title
+        elif self.rule.many and self.rule.level != LISTED and len(names) > 1:
+            title = self.rule.many
         marked = {name: code(text) for name, text in texts.items()}
-        return (several or self.rule.title).format(**marked, count=len(names))
+        return title.format(**marked, **self._reach(), count=len(names))
+
+    def _reach(self) -> dict[str, str]:
+        """Say how many functions and variables a change reaches, and name some if a person can read that."""
+        variables = len({*self.variables} & {*self.symbols})
+        numbers = ((len(self.symbols) - variables, "function"), (variables, "variable"))
+        names = some_of(list(map(code, self.symbols)), MAX_NAMES)
+        return {
+            "who": " and ".join(counted(number, noun) for number, noun in numbers if number),
+            "use": "uses" if len(self.symbols) == 1 else "use",
+            "names": "" if any(symbol.startswith(MANGLED) for symbol in self.symbols) else f": {names}",
+        }
 
 
 def group(changes: Iterable[Change]) -> list[Finding]:

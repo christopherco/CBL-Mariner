@@ -21,7 +21,7 @@ import elf
 from markup import code
 from packages import counted, some_of
 from problems import UnfinishedError
-from rules import Change
+from rules import REPLACED, Change
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterable, Iterator
@@ -73,8 +73,8 @@ ABI_TAG = re.compile(r"\[abi:\w+\]")
 # How abidw refers to the symbol of a function or variable whose type it knows.
 KNOWN = re.compile(r" elf-symbol-id='([^'@]+)")
 # How it writes the version of a symbol, in the entry of the symbol and where something refers to that.
-VERSIONED_ENTRY = re.compile(r"(<elf-symbol name='([^']+)'.*?) version='[^']*' is-default-version='yes'")
-VERSIONED_NAME = re.compile(r"([^\s',@]+)@@[^\s',@]+")
+VERSIONED_ENTRY = re.compile(r"(<elf-symbol name='([^']+)'.*?) version='([^']*)' is-default-version='yes'")
+VERSIONED_NAME = re.compile(r"([^\s',@]+)@@([^\s',@]+)")
 # A -devel package can have links in any library directory. A library that is next to public headers
 # can be there too. Without either, such a file is often a plugin, so only the place where the linker
 # looks counts.
@@ -92,6 +92,8 @@ HASKELL = "libHS"
 # The loader looks here without being told to. The files in the other directory name more places.
 LOADER_PLACES = {"/lib64", "/usr/lib64"}
 LOADER_CONFIG = "/etc/ld.so.conf.d/"
+# glibc includes *.conf from there, so it reads no samples, no hidden files and nothing further below.
+LOADER_FILE = re.compile(re.escape(LOADER_CONFIG) + r"[^/.][^/]*\.conf")
 MAX_NAMES = 5
 REMOVED = re.compile(r"^\d+ Removed ", re.MULTILINE)
 
@@ -189,7 +191,7 @@ def is_wanted(package: Package) -> Callable[[str], bool]:
     """Return a function that tells whether a check reads the content of a file in a package."""
     is_near = near_headers(package)
     return lambda path: bool(
-        LINKER_NAME.search(path) or PKG_CONFIG.search(path) or path.startswith(LOADER_CONFIG) or is_near(path)
+        LINKER_NAME.search(path) or PKG_CONFIG.search(path) or LOADER_FILE.fullmatch(path) or is_near(path)
     )
 
 
@@ -303,8 +305,21 @@ def _debug_directory(library: Library, side: Side) -> str:
 
 
 @functools.cache
-def _without_versions(file: Path, debug: str, names: frozenset[str]) -> tuple[int, str]:
-    """Describe a library as if some symbols had no version. Return the exit code, and the file or the complaints."""
+def _describe(file: Path, debug: str, bare: frozenset[str], former: frozenset[str]) -> tuple[int, str]:
+    """Describe a library as if some symbols had no version, and some versions were not the default ones.
+
+    Return the exit code, and the file or the complaints.
+    """
+
+    def entry(match: re.Match[str]) -> str:
+        if f"{match[2]}@{match[3]}" in former:
+            return match[0].replace("is-default-version='yes'", "is-default-version='no'")
+        return match[1] if match[2] in bare else match[0]
+
+    def name(match: re.Match[str]) -> str:
+        symbol = f"{match[1]}@{match[2]}"
+        return match[1] if match[1] in bare else symbol if symbol in former else match[0]
+
     with (
         tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as output,
         tempfile.NamedTemporaryFile("w", dir=file.parent, suffix=".abi", encoding="utf-8", delete=False) as result,
@@ -314,8 +329,7 @@ def _without_versions(file: Path, debug: str, names: frozenset[str]) -> tuple[in
             return status, complaints
         output.seek(0)
         for line in output:
-            entry = VERSIONED_ENTRY.sub(lambda match: match[match[2] in names], line)
-            result.write(VERSIONED_NAME.sub(lambda match: match[match[1] in names], entry))
+            result.write(VERSIONED_NAME.sub(name, VERSIONED_ENTRY.sub(entry, line)))
     return 0, result.name
 
 
@@ -327,9 +341,14 @@ def _run_abidiff(
     command = ["abidiff", "--no-default-suppression", "--no-added-syms", *options]
     files = [str(library.file) for library, _ in (old, new)]
     # Programs still find a symbol that gets a version for the first time, but abidiff takes it for another one.
-    if names := frozenset(old[0].elf.symbols - new[0].elf.symbols & new[0].elf.defaults.keys()):
+    before, after = old[0].elf, new[0].elf
+    bare = frozenset(before.symbols - after.symbols & after.defaults.keys())
+    # The same applies to a version that is no longer the default, or that is the default now.
+    both = before.symbols & after.symbols
+    former = frozenset(symbol for symbol in both if before.is_outdated(symbol) != after.is_outdated(symbol))
+    if bare or former:
         described = [
-            _without_versions(library.file, _debug_directory(library, side), names) for library, side in (old, new)
+            _describe(library.file, _debug_directory(library, side), bare, former) for library, side in (old, new)
         ]
         for status, text in described:
             if status:
@@ -594,7 +613,7 @@ def _loader_places(side: Side) -> set[str]:
     for package in side.packages:
         for path in package.files:
             file = side.file(package, path)
-            if path.startswith(LOADER_CONFIG) and file.is_file():
+            if LOADER_FILE.fullmatch(path) and file.is_file():
                 lines = (
                     line.partition("#")[0].strip() for line in file.read_text("utf-8", errors="replace").splitlines()
                 )
@@ -693,7 +712,7 @@ def _instead(library: Library, published: Side, build: Side) -> str:
     new = {other.name for other in build.libraries if other.component == library.component} - known
     same = {name for name in new if plain(name) == plain(library.name)}
     names = some_of(sorted(same or new), MAX_NAMES)
-    return f"now {names}" if same else f"other new libraries: {names}" if new else ""
+    return f"{REPLACED}{names}" if same else f"other new libraries: {names}" if new else ""
 
 
 def compare(published: Side, build: Side, surroundings: Surroundings, only: set[str] | None = None) -> Outcome:

@@ -5,13 +5,18 @@
 from __future__ import annotations
 
 import re
+import signal
 import subprocess
+import tempfile
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING
+
+from markup import code
+from problems import UnfinishedError
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
-    from pathlib import Path
 
 MAGIC = b"\x7fELF"
 BUILD_IDS = "usr/lib/debug/.build-id"
@@ -22,6 +27,10 @@ KINDS = {"FUNC": "function", "OBJECT": "variable", "TLS": "thread-local variable
 PRIVATE = re.compile(r"private|internal", re.IGNORECASE)
 # How readelf shows that a program has a copy of a variable.
 COPY = re.compile(r" R_(?:X86_64|AARCH64)_COPY +[\da-f]+ (\S+)")
+# What nm and readelf say about a file that uses no shared library, or that the loader could not read either.
+NO_PROGRAM = re.compile(
+    r"no symbols|file format not recognized|file in wrong format|file format is ambiguous|Failed to read file header"
+)
 
 
 @dataclass(frozen=True)
@@ -123,8 +132,7 @@ def imports(paths: Iterable[Path]) -> set[str]:
     A program that uses a variable usually has a copy of it, which the loader fills. So the symbol is not undefined.
     """
     symbols = set()
-    for path in paths:
-        # nm fails on files that use no shared library, which therefore need no symbols.
+    for path in filter(is_elf, paths):
         symbols |= {line.split()[-1] for line in _lines("nm", "--dynamic", "--undefined-only", str(path))}
         symbols |= {match[1] for match in map(COPY.search, _lines("readelf", "--wide", "--relocs", str(path))) if match}
     return {symbol.replace("@@", "@") for symbol in symbols}
@@ -132,7 +140,7 @@ def imports(paths: Iterable[Path]) -> set[str]:
 
 def exports(paths: Iterable[Path]) -> set[str]:
     """List the names that ELF files have for others, without versions."""
-    lines = (line for path in paths for line in _lines("nm", "--dynamic", "--defined-only", str(path)))
+    lines = (line for path in filter(is_elf, paths) for line in _lines("nm", "--dynamic", "--defined-only", str(path)))
     return {plain(line.split()[-1]) for line in lines}
 
 
@@ -147,11 +155,26 @@ def static_imports(library: Path) -> set[str]:
 
 
 def _lines(*command: str) -> Iterator[str]:
-    """Run a command and go through its output, which can be very long. If the command fails, there is less of it."""
-    with subprocess.Popen(
-        command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf-8", errors="replace"
-    ) as process:
-        yield from process.stdout or ()
+    """Run a tool on a file, which comes last, and go through its output, which can be very long.
+
+    A file that is no program needs and has nothing. Any other failure would leave out symbols, so it ends the check.
+    """
+    file = Path(command[-1])
+    if not file.stat().st_size:
+        return
+    with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as complaints:
+        with subprocess.Popen(
+            command, stdout=subprocess.PIPE, stderr=complaints, encoding="utf-8", errors="replace"
+        ) as process:
+            yield from process.stdout or ()
+        complaints.seek(0)
+        text = complaints.read().strip()
+    status = process.returncode
+    if status < 0 or (status and not NO_PROGRAM.search(text)):
+        reason = f"exit code {status}" + (f", {code(text[-300:])}" if text else "")
+        if status == -signal.SIGKILL:
+            reason = "it probably needed too much memory"
+        raise UnfinishedError(f"{code(command[0])} could not read {code(file.name)}: {reason}")
 
 
 def demangle(symbols: Iterable[str], language: str = "auto") -> dict[str, str]:

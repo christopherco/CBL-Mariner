@@ -27,6 +27,7 @@ TASK = {
         "after": {"tool": "2-1", "tool-libs": "2-1"},
     },
     "hidden": ["tool", "tool-libs"],
+    "dropped": [],
 }
 
 
@@ -61,6 +62,11 @@ class System(transactions.System):
             if failed not in {"%pre", "%preun"} and not is_kept:
                 self.packages |= {name: "" if action == "remove" else TASK["versions"][side][name]}
         return output
+
+    def erase(self, names: Iterable[str]) -> None:
+        """Remove packages."""
+        for name in names:
+            del self.packages[name]
 
     def versions(self, names: Iterable[str]) -> dict[str, str]:
         """List what is installed."""
@@ -338,6 +344,54 @@ def test_package_stays_at_its_old_version(monkeypatch: pytest.MonkeyPatch) -> No
     assert {(KINDS[change.kind].level, change.kind, change.item) for change in changes} == {
         ("fail", "stays-old", "tool-libs")
     }
+
+
+class Crate(System):
+    """A system on which another package brings one along that needs exactly the old version of its crate."""
+
+    def dnf(self, command: str, packages: list[str], *sides: str, hide: bool = False) -> str:
+        """Hold back everything for as long as that package is there. Without the PR, it has a new version too."""
+        if command == "upgrade" and self.packages.pop("tool-feature", "") and sides[-1] == "after":
+            return ""
+        output = super().dnf(command, packages, *sides, hide=hide)
+        if sides == ("published",):
+            self.packages["tool-feature"] = "1-1"
+        return output
+
+
+@pytest.mark.parametrize(("dropped", "is_held_back"), [([], True), (["tool-feature", "tool-other"], False)])
+def test_package_for_a_dropped_feature(
+    monkeypatch: pytest.MonkeyPatch, dropped: list[str], *, is_held_back: bool
+) -> None:
+    """It is left out, also if another package needs it. Everything else is still updated."""
+    monkeypatch.setattr(System, "problems", set())
+    monkeypatch.setattr(transactions, "System", Crate)
+    caused, existing, unfinished = transactions.run(Path(), Path(), TASK | {"action": "update", "dropped": dropped})
+    assert {(change.kind, change.item) for change in caused} == (
+        {("stays-old", "tool"), ("stays-old", "tool-libs")} if is_held_back else set()
+    )
+    assert (existing, unfinished) == (set(), [])
+
+
+def test_package_that_rpm_cannot_remove(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Then the update says nothing."""
+    answers = [subprocess.CompletedProcess([], *answer) for answer in ((0, ""), (1, "error: it is broken\n"))]
+    monkeypatch.setattr(transactions.subprocess, "run", lambda *_, **__: answers.pop(0))
+    system = transactions.System(tmp_path, tmp_path, [], [])
+    system.erase(["a"])
+    with pytest.raises(UnfinishedError, match="rpm could not remove a package, `error: it is broken`"):
+        system.erase(["a"])
+
+
+def test_report_says_what_was_left_out() -> None:
+    """Otherwise, nobody would know that the check did not try everything."""
+    works = [("update", 1, 1)]
+    assert transactions.describe(works, [], ["a"]).endswith(
+        "downgraded; 1 package left out, because it is for a feature that a Rust crate dropped"
+    )
+    assert transactions.describe(works, [], ["a", "b"]).endswith(
+        "; 2 packages left out, because they are for features that a Rust crate dropped"
+    )
 
 
 def test_report_says_how_many_packages_worked() -> None:

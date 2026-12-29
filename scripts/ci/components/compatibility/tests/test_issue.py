@@ -110,15 +110,19 @@ RESULT = {
 
 def test_explanations_follow_the_findings() -> None:
     """The short version is the first thing to read. The titles are from the result, and what is missing is named."""
-    items = [item("3"), item("1", in_short="It broke. Rebuild `a`."), item("9"), {"type": "noop"}]
+    short = {"in_short": "It broke.", "next_step": "rebuild `a`."}
+    items = [item("3"), item("1", **short), item("9"), {"type": "noop"}]
     text = explain.write(RESULT, items, RUN)
-    parts = ["**In short:** It broke. Rebuild `a`.\n", "An AI wrote this", "A script decided the result above, and "]
-    parts += ["### 1. Finding `a`", "- **Smallest fix:** Nothing.", "### 3. Finding `c`", "Not explained: finding 2."]
+    parts = ["**In short:** It broke.\n\n**Next step:** rebuild `a`.\n", "An AI wrote this"]
+    parts += ["A script decided the result above, and ", "### Finding 1: Finding `a`", "- **Smallest fix:** Nothing."]
+    parts += ["### Finding 3: Finding `c`", "Not explained: finding 2."]
     positions = [text.find(part) for part in parts]
     assert positions[0] == 0
     assert positions == sorted(positions)
     assert explain.write(RESULT, [item("9", in_short="It broke.")], RUN) == ""
-    assert "In short" not in explain.write(RESULT, [item("1")], RUN)
+    without = explain.write(RESULT, [item("1")], RUN)
+    assert "In short" not in without
+    assert "Next step" not in without
 
 
 def test_explanation_of_an_unfinished_check() -> None:
@@ -199,7 +203,36 @@ def test_commits_become_links() -> None:
 def test_reason_is_all_that_a_run_shows(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path, outcome: str, expected: str
 ) -> None:
-    """A red run gets it from its last step. The page of the run has the report too, but not the comment."""
+    """A red run gets it from its last step."""
+    outputs, _ = publish_result(monkeypatch, tmp_path, RESULT | {"result": outcome})
+    sentence = f"{outcome}: The library a is gone. Report: https://x/60"
+    assert capsys.readouterr().out == (f"{expected}{sentence}\n" if expected else "")
+    assert ("failure" in outputs) == (not expected)
+    assert outputs.get("failure", sentence) == sentence
+
+
+@pytest.mark.parametrize(
+    ("wanted", "findings", "expected"),
+    [
+        ("true", RESULT["findings"], ("true", ["in a comment on the report issue", "in a comment below"])),
+        ("true", [], ("false", ["in a comment on the report issue", "in a comment below"])),
+        # Then no AI runs, and no text says that an explanation follows.
+        ("false", RESULT["findings"], ("false", ["", ""])),
+    ],
+)
+def test_explanation_is_optional(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, wanted: str, findings: list[Any], expected: tuple[str, list[str]]
+) -> None:
+    """The page of the run has the report too, but not the comment."""
+    monkeypatch.setenv("EXPLAIN", wanted)
+    outputs, texts = publish_result(monkeypatch, tmp_path, RESULT | {"findings": findings})
+    assert (outputs["explain"], texts) == expected
+
+
+def publish_result(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, result: dict[str, Any]
+) -> tuple[dict[str, str], list[str]]:
+    """Publish a report. Return the outputs, and where the run page and the issue say that the explanation will be."""
     texts = {}
     monkeypatch.setattr(publishing.report, "write", lambda *arguments: arguments[-1])
     monkeypatch.setattr(publishing.report, "title", lambda _: "Title")
@@ -210,14 +243,10 @@ def test_reason_is_all_that_a_run_shows(
     for name, value in environment.items():
         monkeypatch.setenv(f"GITHUB_{name}", value)
     monkeypatch.setenv("RESULT_URL", RUN)
-    publishing.publish(RESULT | {"result": outcome})
-    sentence = f"{outcome}: The library a is gone. Report: https://x/60"
-    output = capsys.readouterr().out
-    assert output == (f"{expected}{sentence}\n" if expected else "")
-    failure = "" if expected else f"failure={sentence}\n"
-    assert (tmp_path / "GITHUB_OUTPUT").read_text(encoding="utf-8") == f"explain=true\n{failure}"
-    assert (tmp_path / "GITHUB_STEP_SUMMARY").read_text(encoding="utf-8") == "in a comment on the report issue\n"
-    assert texts["issue"] == RUN
+    publishing.publish(result)
+    lines = (tmp_path / "GITHUB_OUTPUT").read_text(encoding="utf-8").splitlines()
+    page = (tmp_path / "GITHUB_STEP_SUMMARY").read_text(encoding="utf-8").removesuffix("\n")
+    return dict(line.split("=", 1) for line in lines), [page, texts["issue"]]
 
 
 ENTRY = {"html_url": "https://x/60"}
