@@ -15,7 +15,10 @@ Only runs from the branch that this runs from itself count. Name others by their
 them too. From another branch than the default one, this is a trial, with data and issues of
 its own.
 
-GH_TOKEN needs `actions: write`, `contents: write` and `issues: write`.
+It also writes the pages of the dashboard into the directory `dashboard`. The output `dashboard`
+is `true` if GitHub Pages has to show them.
+
+GH_TOKEN needs `actions: write`, `contents: write`, `issues: write` and `pages: read`.
 """
 
 from __future__ import annotations
@@ -31,6 +34,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
 
+import dashboard
 import records
 from data import Data, Pull
 from github import NotFoundError, api, is_trial, pages, repository
@@ -39,7 +43,7 @@ from markup import QUIET_HOST, one_line
 from overview import LABELS, Overview
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
+    from collections.abc import Callable, Iterable, Iterator
 
 RECENT = timedelta(days=7)
 MAX_ATTEMPTS = 2
@@ -274,6 +278,30 @@ def publish(overview: Overview, entries: list[dict[str, Any]]) -> None:
         raise RuntimeError(f"Its text would show up elsewhere, so most of it is left out: {', '.join(targets)}")
 
 
+def show(data: Data, sum_up: Callable[[Name], Overview], website: str, trouble: Trouble, *, trial: bool) -> None:
+    """Write the pages of the dashboard, unless nobody would see them.
+
+    GitHub Pages shows them once somebody has turned that on. Until then, only whoever starts
+    this by hand gets them.
+    """
+    if not website and os.environ["GITHUB_EVENT_NAME"] != "workflow_dispatch":
+        return
+    if not website:
+        # Nobody relies on the pages, so a mistake in them is no reason to fail.
+        trouble = Trouble()
+    with trouble.about("The dashboard stays as it is"):
+        found = []
+        for name, pull in data.pulls.items():
+            with trouble.about(f"The dashboard leaves out {pull.name}#{pull.number}"):
+                # Nothing is known about one that GitHub has never shown.
+                if "head" in pull.info:
+                    found.append(dashboard.Page(sum_up(name)))
+        version = dashboard.write(Path("dashboard"), found, trial=trial)
+        if website and version != dashboard.published(website):
+            with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+                output.write("dashboard=true\n")
+
+
 def create_labels() -> None:
     """Create the labels that do not exist yet."""
     path = f"repos/{repository()}/labels"
@@ -332,12 +360,22 @@ def main() -> None:
             data.pull(*found)
     active = unfinished(recent, trouble)
     current = update(data, about, active, trouble)
+    website = ""
+    if not trial:
+        with trouble.about("Nobody knows whether GitHub Pages is on"):
+            website = dashboard.website()
+
+    def sum_up(name: Name) -> Overview:
+        """Give the issue and the page about a pull request the same facts."""
+        pull = data.pulls[name]
+        page = f"{website}{dashboard.path(pull)}" if website else ""
+        return Overview(pull, active.get(name, []), without_result(pull, recent), trial=trial, dashboard=page)
 
     create_labels()
     for name in current.keys() & about.keys():
         with trouble.about(f"The issue about {name[0]}#{name[1]}", is_fatal=True):
-            pull = current[name]
-            publish(Overview(pull, active[name], without_result(pull, recent), trial=trial), about[name])
+            publish(sum_up(name), about[name])
+    show(data, sum_up, website, trouble, trial=trial)
     sys.exit(trouble.is_fatal)
 
 

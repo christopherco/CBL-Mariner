@@ -1,0 +1,94 @@
+:root {
+  color-scheme: light dark;
+  --back: light-dark(#ffffff, #0d1117);
+  --soft: light-dark(#f6f8fa, #151b23);
+  --line: light-dark(#d1d9e0, #3d444d);
+  --text: light-dark(#1f2328, #f0f6fc);
+  --muted: light-dark(#59636e, #9198a1);
+  --link: light-dark(#0969da, #4493f8);
+}
+* { box-sizing: border-box; }
+body {
+  background: var(--back);
+  color: var(--text);
+  font: 14px/1.5 system-ui, sans-serif;
+  margin: 0 auto;
+  max-width: 1100px;
+  padding: 24px 20px 48px;
+}
+h1 { font-size: 22px; line-height: 1.3; margin: 0; overflow-wrap: anywhere; }
+h2 { font-size: 16px; margin: 32px 0 8px; }
+p { margin: 4px 0; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+code { background: var(--soft); border-radius: 4px; font: 12px/1.4 ui-monospace, Consolas, monospace; padding: 2px 5px; }
+small { color: var(--muted); font-size: 12px; }
+nav { margin-bottom: 12px; }
+footer { color: var(--muted); font-size: 12px; margin-top: 32px; }
+.muted { color: var(--muted); }
+
+/* States */
+.problems, .failed { background: light-dark(#ffebe9, #3c1618); color: light-dark(#b3202b, #ff7b72); }
+.unclear, .known, .unconfirmed, .unknown {
+  background: light-dark(#fff8c5, #2e2a1f);
+  color: light-dark(#7d5500, #d29922);
+}
+.passed { background: light-dark(#dafbe1, #12261e); color: light-dark(#116329, #3fb950); }
+.running { background: light-dark(#ddf4ff, #121d2f); color: light-dark(#0550ae, #6cb6ff); }
+.outdated, .skipped { background: light-dark(#eaeef2, #2a313c); color: light-dark(#424a53, #b7bdc8); }
+.pill, .mark { display: inline-block; font-size: 12px; margin-bottom: 2px; }
+.pill { border-radius: 999px; font-weight: 500; padding: 1px 10px; }
+.mark { border-radius: 4px; min-width: 66px; padding: 0 8px; text-align: center; }
+.pill, .run { white-space: nowrap; }
+.results { display: flex; flex-wrap: wrap; gap: 6px 24px; margin-top: 12px; }
+.banner { border-radius: 6px; margin: 12px 0; padding: 10px 14px; }
+.banner a { color: inherit; text-decoration: underline; }
+.banner code { background: none; padding: 0; }
+
+/* Tables */
+table { border-collapse: collapse; width: 100%; }
+th, td { border-bottom: 1px solid var(--line); padding: 8px 16px 8px 0; text-align: left; vertical-align: top; }
+th { font-weight: 500; }
+thead th { color: var(--muted); font-size: 12px; }
+tr:target, .matrix tr:target th { background: light-dark(#ddf4ff, #121d2f); }
+.scroll { overflow-x: auto; }
+/* The columns with foreign text. A long word in it must not make the table wider. */
+[data-name="Pull request"], [data-name="Problem"], [data-name="Result"], .matrix td:last-child {
+  overflow-wrap: anywhere;
+}
+.matrix td { white-space: nowrap; }
+.matrix td:last-child { min-width: 400px; white-space: normal; }
+.matrix th:first-child { background: var(--back); left: 0; position: sticky; }
+
+/* The list of all pull requests */
+fieldset { border: 0; display: flex; flex-wrap: wrap; margin: 20px 0 8px; padding: 0 0 0 1px; }
+legend { height: 1px; overflow: hidden; position: absolute; width: 1px; }
+label { border: 1px solid var(--line); cursor: pointer; margin: 0 0 -1px -1px; padding: 5px 12px; }
+label:has(:checked) { background: var(--soft); font-weight: 600; }
+label:has(:focus-visible) { outline: 2px solid var(--link); }
+label input { appearance: none; margin: 0; position: absolute; }
+:root:has(#attention:checked) tbody:not(.attention),
+:root:has(#merged:checked) tbody:not(.merged),
+:root:has(#rest:checked) tbody:not(.rest) { display: none; }
+.pulls a { font-weight: 600; }
+.pulls tbody th { font-size: 16px; font-weight: 600; padding-top: 24px; }
+
+@media (max-width: 700px) {
+  .stacked thead { display: none; }
+  .stacked :is(tr, th, td) { display: block; }
+  .stacked tr { border-bottom: 1px solid var(--line); padding: 8px 0; }
+  .stacked :is(th, td) { border: 0; padding: 2px 0; }
+  .stacked td:empty { display: none; }
+  .stacked td:not(:first-child) { padding-left: 112px; position: relative; }
+  .stacked td:not(:first-child)::before {
+    color: var(--muted);
+    content: attr(data-name);
+    left: 0;
+    position: absolute;
+  }
+  .matrix th:first-child { min-width: 120px; }
+}
+@media (min-width: 701px) {
+  .matrix th code { white-space: nowrap; }
+}

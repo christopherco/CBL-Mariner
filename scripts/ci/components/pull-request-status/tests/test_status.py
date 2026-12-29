@@ -5,10 +5,14 @@
 from __future__ import annotations
 
 import json
+import re
+import shutil
 import subprocess
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import dashboard
 import pytest
 import status
 from data import Data, Pull
@@ -16,8 +20,6 @@ from overview import Overview
 from samples import HEAD, OLDER, make_record, make_test
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from samples import FakeGitHub
 
 NAME = "microsoft/azurelinux"
@@ -25,6 +27,7 @@ LINE = f"<!-- pull-request-status {NAME} 7 -->"
 TRIAL_LINE = f"<!-- pull-request-status-trial {NAME} 7 -->"
 ISSUES = "repos/owner/fork/issues"
 WORKFLOWS = "repos/owner/fork/actions/workflows"
+WEBSITE = {"html_url": "https://owner.github.io/fork/", "build_type": "workflow"}
 TEST, REPEAT = "test-upstream-pull-request.lock.yml", "repeat-pull-request-tests.yml"
 
 
@@ -332,8 +335,8 @@ def test_mistake_in_this_program_stops_nothing_else(
     fake.add_issue(6, LINE.replace(" 7 ", " 8 "))
     fake.answers["repos/microsoft/azurelinux/pulls/8"] = fake.answers["repos/microsoft/azurelinux/pulls/7"]
 
-    def fail(pull: Pull, *_: object, trial: bool) -> Overview:
-        return {}["Foreign text"] if pull.number == 8 else Overview(pull, [], trial=trial)  # noqa: PLR2004 - as above
+    def fail(pull: Pull, *_: object, **options: Any) -> Overview:  # noqa: ANN401 - like the real one
+        return {}["Foreign text"] if pull.number == 8 else Overview(pull, [], **options)  # noqa: PLR2004 - as above
 
     monkeypatch.setattr(status, "Overview", fail)
     code, changes = _call(fake)
@@ -375,3 +378,113 @@ def test_text_that_would_reach_others_is_not_written(fake: FakeGitHub) -> None:
     assert written["title"].startswith("✅ nothing new found: ")
     assert "The rest is left out" in written["body"]
     assert _call(fake) == (1, []), "nothing has changed"
+
+
+@pytest.fixture
+def pages(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Work in a directory of its own, where the pages of the dashboard end up."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GITHUB_OUTPUT", "output")
+    # Nobody has published anything yet.
+    monkeypatch.setattr(dashboard, "published", {WEBSITE["html_url"]: ""}.__getitem__)
+    return tmp_path / "dashboard"
+
+
+def _published(pages: Path) -> bool:
+    """Tell whether the last call wants to publish the pages, and forget about them."""
+    shutil.rmtree(pages, ignore_errors=True)
+    output = Path("output")
+    wanted = output.exists() and output.read_text(encoding="utf-8") == "dashboard=true\n"
+    output.unlink(missing_ok=True)
+    return wanted
+
+
+@pytest.mark.parametrize(
+    ("website", "start", "written", "published"),
+    [
+        (None, ("schedule", "main"), False, False),
+        (None, ("workflow_run", "main"), False, False),
+        (None, ("workflow_dispatch", "main"), True, False),
+        (WEBSITE, ("schedule", "main"), True, True),
+        (WEBSITE, ("workflow_dispatch", "feature"), True, False),
+        (WEBSITE | {"build_type": "legacy"}, ("schedule", "main"), False, False),
+    ],
+)
+@pytest.mark.usefixtures("remote")
+def test_dashboard_is_only_for_those_who_want_it(  # noqa: PLR0913 - what decides, and what happens
+    fake: FakeGitHub,
+    monkeypatch: pytest.MonkeyPatch,
+    pages: Path,
+    website: dict[str, str] | None,
+    start: tuple[str, str],
+    *,
+    written: bool,
+    published: bool,
+) -> None:
+    """Do nothing without GitHub Pages unless somebody asks. Publish no trial, and replace no other website."""
+    if website:
+        fake.answers["repos/owner/fork/pages"] = website
+    fake.add_issue(5, LINE if start[1] == "main" else TRIAL_LINE)
+    monkeypatch.setenv("GITHUB_EVENT_NAME", start[0])
+    monkeypatch.setenv("GITHUB_REF_NAME", start[1])
+    code, [(_, issue)] = _call(fake)
+    assert (code, (pages / "index.html").exists()) == (0, written)
+    links = re.findall(r"\]\((https://owner\.github\.io/[^)]*)\)", issue["body"])
+    assert links == ([f"{WEBSITE['html_url']}{NAME}/7.html"] if published else [])
+    assert all((pages / link.removeprefix(WEBSITE["html_url"])).exists() for link in links)
+    assert _published(pages) == published
+
+
+@pytest.mark.usefixtures("remote")
+def test_dashboard_is_published_when_the_issue_changes(
+    fake: FakeGitHub, monkeypatch: pytest.MonkeyPatch, pages: Path
+) -> None:
+    """Show what the issue shows, also about runs that have not finished, but publish nothing twice."""
+    fake.answers["repos/owner/fork/pages"] = WEBSITE
+    fake.add_issue(5, LINE)
+    runs = fake.answers[f"{WORKFLOWS}/{TEST}/runs"]["workflow_runs"]
+    for is_running in (False, True):
+        if is_running:
+            runs.append(_run(4, "in_progress"))
+        code, [(_, written)] = _call(fake)
+        assert (code, "running" in written["labels"]) == (0, is_running)
+        page = (pages / NAME / "7.html").read_text(encoding="utf-8")
+        assert ('<span class="pill running">' in page) == is_running
+        version = (pages / "version.txt").read_text(encoding="utf-8")
+        assert _published(pages)
+
+        monkeypatch.setattr(dashboard, "published", {WEBSITE["html_url"]: version}.__getitem__)
+        assert _call(fake) == (0, []), "nothing has changed"
+        assert not _published(pages)
+
+
+@pytest.mark.parametrize("has_website", [True, False])
+@pytest.mark.usefixtures("remote")
+def test_mistake_in_a_page_stops_nothing_else(
+    fake: FakeGitHub,
+    monkeypatch: pytest.MonkeyPatch,
+    pages: Path,
+    capsys: pytest.CaptureFixture[str],
+    *,
+    has_website: bool,
+) -> None:
+    """Keep the issues and all other pages up to date. At the end, only fail if somebody relies on the pages."""
+    if has_website:
+        fake.answers["repos/owner/fork/pages"] = WEBSITE
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    fake.add_issue(5, LINE)
+    fake.add_issue(6, LINE.replace(" 7 ", " 8 "))
+    fake.answers["repos/microsoft/azurelinux/pulls/8"] = fake.answers["repos/microsoft/azurelinux/pulls/7"]
+    page = dashboard.Page
+
+    def fail(overview: Overview) -> dashboard.Page:
+        return {}["Foreign text"] if overview.pull.number == 8 else page(overview)  # noqa: PLR2004 - as above
+
+    monkeypatch.setattr(dashboard, "Page", fail)
+    code, changes = _call(fake)
+    assert (code, {path for path, _ in changes}) == (has_website, {f"{ISSUES}/5", f"{ISSUES}/6"})
+    assert [file.name for file in (pages / NAME).iterdir()] == ["7.html"]
+    assert _published(pages) == has_website
+    output = capsys.readouterr().out
+    assert "::error::The dashboard leaves out microsoft/azurelinux#8: KeyError in test_status.py:" in output
+    assert "Foreign" not in output, "the runner obeys commands in the log"
