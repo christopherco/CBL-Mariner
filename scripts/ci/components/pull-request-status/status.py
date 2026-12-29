@@ -42,8 +42,6 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
 
 RECENT = timedelta(days=7)
-# This version of the repository may not have the workflow yet.
-REPEAT = Path(__file__).resolve().parents[4] / ".github/workflows/repeat-pull-request-tests.yml"
 MAX_ATTEMPTS = 2
 MAX_STARTS = 3
 # Whatever made an attempt fail may last for a while.
@@ -231,7 +229,7 @@ def repeat(pull: Pull, running: list[dict[str, Any]]) -> None:
     """Start to repeat the tests of a pull request."""
     inputs = {"pull_request": str(pull.number)}
     order = {"ref": os.environ["GITHUB_REF_NAME"], "inputs": inputs, "return_run_details": True}
-    started = api(f"repos/{repository()}/actions/workflows/{REPEAT.name}/dispatches", body=order)
+    started = api(f"repos/{repository()}/actions/workflows/{records.REPEAT.name}/dispatches", body=order)
     for entry in pull.info["repeats"]:
         # The new one cancels a repeat for an older commit, which could become the newest one again.
         entry["conclusion"] = entry["conclusion"] or "replaced"
@@ -299,7 +297,7 @@ def update(
             pull.info["issue"] = min((entry["number"] for entry in about.get(name, [])), default=None)
             pull.save()
             current[name] = pull
-            if REPEAT.exists() and needs_repeat(pull, active[name]):
+            if records.REPEAT.exists() and needs_repeat(pull, active[name]):
                 wanted.append(name)
 
     # A repeat reads the data as soon as it starts.
