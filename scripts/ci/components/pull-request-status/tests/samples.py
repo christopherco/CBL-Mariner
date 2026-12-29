@@ -54,6 +54,11 @@ def make_test(name: str, *levels: str, **changes: Any) -> dict[str, Any]:  # noq
     return {"name": name, **details, **how, "results": results} | changes
 
 
+def both(script: bytes) -> dict[str, bytes]:
+    """Use the same script on both architectures."""
+    return {"x86_64": script, "aarch64": script}
+
+
 class FakeGitHub:
     """Answer requests from a table, and note every request and change."""
 

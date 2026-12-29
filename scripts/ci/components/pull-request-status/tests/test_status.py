@@ -13,7 +13,7 @@ import pytest
 import status
 from data import Data, Pull
 from overview import Overview
-from samples import HEAD, OLDER, make_record, make_test
+from samples import HEAD, OLDER, both, make_record, make_test
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -65,7 +65,7 @@ def test_tests_repeat_only_when_that_makes_sense(
     """Test each new commit once, and give up if that fails twice or somebody does not want it."""
     pull = Pull(tmp_path, NAME, 7)
     pull.info |= {"state": "open", "head": HEAD, **info}
-    pull.add(make_record(1, commit=tested), {"new": b"echo"})
+    pull.add(make_record(1, commit=tested), {"new": both(b"echo")})
     assert status.needs_repeat(pull, active) == expected
 
 
@@ -74,13 +74,13 @@ def test_tests_that_come_later_run_with_the_newest_commit_too(tmp_path: Path) ->
     pull = Pull(tmp_path, NAME, 7)
     first = {"run": 1, "commit": HEAD, "started": "2026-01-01T00:00:00Z", "conclusion": "success"}
     pull.info |= {"state": "open", "head": HEAD, "repeats": [first]}
-    pull.add(make_record(1, mode="repeat"), {"new": b"echo"})
+    pull.add(make_record(1, mode="repeat"), {"new": both(b"echo")})
     assert not status.needs_repeat(pull, [])
     pull.add(make_record(2, commit=OLDER, held_back=True), {})
     assert not status.needs_repeat(pull, []), "its tests were not saved"
-    pull.add(make_record(3), {"new": b"echo"})
+    pull.add(make_record(3), {"new": both(b"echo")})
     assert not status.needs_repeat(pull, []), "that was about the newest commit itself"
-    pull.add(make_record(4, commit=OLDER, tests=[make_test("other", "failed")]), {"other": b"echo"})
+    pull.add(make_record(4, commit=OLDER, tests=[make_test("other", "failed")]), {"other": both(b"echo")})
     assert status.needs_repeat(pull, [])
     failed = {"commit": HEAD, "started": "2026-01-04T01:00:00Z", "ended": status.now(), "conclusion": "failure"}
     pull.info["repeats"].append(failed | {"run": 8})
@@ -122,7 +122,7 @@ def remote(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: FakeGitHub) ->
     }
     fake.answers["repos/microsoft/azurelinux/pulls/7"] = pull
     fake.answers[f"{WORKFLOWS}/{TEST}/runs"] = {"workflow_runs": [_run(3)]}
-    fake.add_artifact(3, "status", {"status.json": json.dumps(make_record(3)), "tests/new/script.sh": "echo"})
+    fake.add_artifact(3, "status", {"status.json": json.dumps(make_record(3)), "tests/new/x86_64.sh": "echo"})
     return path
 
 
@@ -239,7 +239,7 @@ def test_repeat_finds_the_tests_that_were_just_added(
     saved = []
 
     def start(pull: Pull, _running: object) -> None:
-        file = f"pull-request-data:pulls/{pull.name}/{pull.number}/tests/new/script.sh"
+        file = f"pull-request-data:pulls/{pull.name}/{pull.number}/tests/new/x86_64.sh"
         command = ["git", f"--git-dir={remote}", "show", file]
         saved.append(subprocess.run(command, check=True, capture_output=True, text=True).stdout)
 

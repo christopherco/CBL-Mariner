@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 from data import Data, Pull
-from samples import make_record, make_test
+from samples import both, make_record, make_test
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -30,7 +30,7 @@ def test_branch_keeps_everything(tmp_path: Path, remote: str) -> None:
     first = Data(tmp_path / "first", remote, "data")
     assert first.pulls == {}, "the branch does not exist yet"
     pull = first.pull(NAME, 7)
-    pull.add(make_record(2), {"new": b"echo 1\r\n"})
+    pull.add(make_record(2), {"new": both(b"echo 1\r\n")})
     pull.info["title"] = "fix(foo): bär"
     pull.save()
     first.push()
@@ -38,7 +38,7 @@ def test_branch_keeps_everything(tmp_path: Path, remote: str) -> None:
     second = Data(tmp_path / "second", remote, "data")
     found = second.pull(NAME, 7)
     assert (found.info, found.runs, found.tests) == (pull.info, [make_record(2)], pull.tests)
-    assert (found.directory / "tests/new/script.sh").read_bytes() == b"echo 1\r\n", "scripts stay as they are"
+    assert (found.directory / "tests/new/x86_64.sh").read_bytes() == b"echo 1\r\n", "scripts stay as they are"
     found.add(make_record(1), {})
     assert [run["run"] for run in found.runs] == [1, 2], "in the order in which they finished"
     second.push()
@@ -52,21 +52,21 @@ def test_branch_keeps_everything(tmp_path: Path, remote: str) -> None:
     assert log.stdout == "github-actions[bot]\n" * 2, "no change of somebody else gets lost"
 
 
+def _scripts(directory: Path, arch: str = "x86_64") -> dict[str, bytes]:
+    """Read the saved scripts for an architecture."""
+    return {file.parent.name: file.read_bytes() for file in directory.glob(f"tests/*/{arch}.sh")}
+
+
 def test_different_tests_of_the_same_name_are_kept_apart(tmp_path: Path) -> None:
     """Do not let a pass of one agent's test close a problem that another agent's test has found."""
     pull = Pull(tmp_path, NAME, 7)
-    pull.add(make_record(1, tests=[make_test("a", "failed")]), {"a": b"1"})
+    pull.add(make_record(1, tests=[make_test("a", "failed")]), {"a": both(b"1")})
     problem = {"title": "Crash", "url": "", "tests": ["a", "b"]}
     tests = [make_test("a", "passed"), make_test("a-2", "passed"), make_test("b", "failed")]
-    pull.add(make_record(2, problems=[problem], tests=tests), {"a": b"2", "a-2": b"3", "b": b"4"})
+    pull.add(make_record(2, problems=[problem], tests=tests), {"a": both(b"2"), "a-2": both(b"3"), "b": both(b"4")})
     assert [test["name"] for test in pull.runs[1]["tests"]] == ["a-3", "a-2", "b"], "its own names stay free"
     assert pull.runs[1]["problems"][0]["tests"] == ["a-3", "b"]
-    assert {name: (tmp_path / f"tests/{name}/script.sh").read_bytes() for name in pull.tests} == {
-        "a": b"1",
-        "a-3": b"2",
-        "a-2": b"3",
-        "b": b"4",
-    }
+    assert _scripts(tmp_path) == {"a": b"1", "a-3": b"2", "a-2": b"3", "b": b"4"}
     assert Pull(tmp_path, NAME, 7).runs == pull.runs, "the files agree"
 
 
@@ -77,29 +77,51 @@ def test_different_tests_of_the_same_name_are_kept_apart(tmp_path: Path) -> None
 def test_same_test_keeps_its_name(tmp_path: Path, origin: str, script: bytes | None, name: str) -> None:
     """Follow a test across runs if it is the same, or if the agent has corrected it on purpose."""
     pull = Pull(tmp_path, NAME, 7)
-    pull.add(make_record(1, tests=[make_test("a", "failed")]), {"a": b"1"})
-    pull.add(make_record(2, tests=[make_test("a", "passed", origin=origin)]), {"a": script} if script else {})
+    pull.add(make_record(1, tests=[make_test("a", "failed")]), {"a": both(b"1")})
+    pull.add(make_record(2, tests=[make_test("a", "passed", origin=origin)]), {"a": both(script)} if script else {})
     assert pull.runs[1]["tests"][0]["name"] == name
+
+
+def test_each_architecture_keeps_its_own_script(tmp_path: Path) -> None:
+    """Repeat each script where it belongs. If an architecture could not be tested, a correction is for it too."""
+    pull = Pull(tmp_path, NAME, 7)
+    for origin, levels, scripts, expected in (
+        ("new", ("passed", "passed"), {"x86_64": b"x1", "aarch64": b"a1"}, (b"x1", b"a1")),
+        ("changed", ("passed", "passed"), {"aarch64": b"a2"}, (b"x1", b"a2")),
+        ("changed", ("passed",), {"x86_64": b"x3"}, (b"x3", b"x3")),
+    ):
+        record = make_record(len(pull.runs) + 1, tests=[make_test("a", *levels, origin=origin)])
+        pull.add(record, {"a": scripts})
+        assert (_scripts(tmp_path)["a"], _scripts(tmp_path, "aarch64")["a"]) == expected
 
 
 def test_same_results_count_once(tmp_path: Path) -> None:
     """Replace the first attempt of a run if only its last job ran again, but not if all tests did."""
     pull = Pull(tmp_path, NAME, 7)
-    pull.add(make_record(1, tests=[make_test("a", "failed")]), {"a": b"1"})
+    pull.add(make_record(1, tests=[make_test("a", "failed")]), {"a": both(b"1")})
     for attempt in (1, 2):
-        pull.add(make_record(2, attempt=attempt, tests=[make_test("a", "failed")]), {"a": b"2"})
-    pull.add(make_record(3, attempt=3, tests=[make_test("b", "passed")]) | {"run": 2}, {"b": b"3"})
+        pull.add(make_record(2, attempt=attempt, tests=[make_test("a", "failed")]), {"a": both(b"2")})
+    pull.add(make_record(3, attempt=3, tests=[make_test("b", "passed")]) | {"run": 2}, {"b": both(b"3")})
     names = [(run["run"], run["attempt"], run["tests"][0]["name"]) for run in pull.runs]
     assert names == [(1, 1, "a"), (2, 2, "a-2"), (2, 3, "b")]
     assert sorted(file.name for file in tmp_path.glob("runs/*")) == ["1-1.json", "2-2.json", "2-3.json"]
     assert pull.tests.keys() == {"a", "a-2", "b"}
 
 
+def test_first_tests_have_one_script_for_all_architectures(tmp_path: Path) -> None:
+    """Recognize those on the data branch from before each architecture got a script of its own."""
+    pull = Pull(tmp_path, NAME, 7)
+    pull.add(make_record(1, tests=[make_test("a", "failed")]), {"a": both(b"1")})
+    (tmp_path / "tests/a/x86_64.sh").rename(tmp_path / "tests/a/script.sh")
+    pull.add(make_record(2, tests=[make_test("a", "passed")]), {"a": {"aarch64": b"1"}})
+    assert pull.runs[1]["tests"][0]["name"] == "a", "it is the same test"
+
+
 def test_name_of_a_test_that_was_never_saved_is_free(tmp_path: Path) -> None:
     """Let a later agent close what one that stopped early has found."""
     pull = Pull(tmp_path, NAME, 7)
     pull.add(make_record(1, held_back=True, tests=[make_test("a", "failed")]), {})
-    pull.add(make_record(2, tests=[make_test("a", "passed")]), {"a": b"2"})
+    pull.add(make_record(2, tests=[make_test("a", "passed")]), {"a": both(b"2")})
     assert pull.runs[1]["tests"][0]["name"] == "a"
 
 
@@ -122,13 +144,13 @@ def test_tests_are_kept_for_a_repeat(tmp_path: Path) -> None:
     """Keep the newest version of each test in the old order, and forget no architecture."""
     pull = Pull(tmp_path, NAME, 7)
     tests = [make_test("boot", "passed", fixed=True), make_test("b", "passed", "failed"), make_test("a", "passed")]
-    pull.add(make_record(1, tests=tests), {"boot": b"x", "b": b"b1", "a": b"a1"})
+    pull.add(make_record(1, tests=tests), {"boot": both(b"x"), "b": both(b"b1"), "a": both(b"a1")})
     tests = [
         make_test("c", "passed"),
         make_test("b", "passed", origin="changed", minutes=20, reboot=True),
         make_test("a", "passed", origin="repeated", reason=""),
     ]
-    pull.add(make_record(2, tests=tests), {"c": b"c2", "b": b"b2"})
+    pull.add(make_record(2, tests=tests), {"c": both(b"c2"), "b": both(b"b2")})
     assert sorted(pull.tests, key=lambda name: pull.tests[name]["position"]) == ["b", "a", "c"], "no fixed checks"
     assert pull.tests["b"] == {
         "position": 1,
@@ -139,10 +161,10 @@ def test_tests_are_kept_for_a_repeat(tmp_path: Path) -> None:
         "architectures": ["x86_64", "aarch64"],
     }, "aarch64 may have been broken this time"
     assert pull.tests["a"]["reason"] == "Reason of a", "what was held back replaces nothing"
-    assert (tmp_path / "tests/b/script.sh").read_bytes() == b"b2"
+    assert _scripts(tmp_path)["b"] == b"b2"
 
     tests = [make_test("b", "passed", origin="changed", minutes=5), make_test("d", "passed")]
-    pull.add(make_record(9, started="2026-01-01T12:00:00Z", tests=tests), {"b": b"b9", "d": b"d9"})
+    pull.add(make_record(9, started="2026-01-01T12:00:00Z", tests=tests), {"b": both(b"b9"), "d": both(b"d9")})
     assert pull.tests["b"]["minutes"] == 20, "an older run that comes later replaces nothing"  # noqa: PLR2004 - as above
-    assert (tmp_path / "tests/b/script.sh").read_bytes() == b"b2"
+    assert _scripts(tmp_path)["b"] == b"b2"
     assert pull.tests["d"]["position"] == 4, "but it can add tests"  # noqa: PLR2004 - after the other three
