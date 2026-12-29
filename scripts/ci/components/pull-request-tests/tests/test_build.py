@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -13,12 +14,18 @@ import pytest
 
 HELPERS = Path(__file__).resolve().parents[1]
 PRIVATE = "for nobody else"
+# Makes GitHub's runner suppress every output of the job that contains "foo". The encoded line
+# break separates it from what git adds to the line.
+MASK = "::add-mask::foo%0A"
 # Leaves behind what a build does, and symlinks to files outside of the checkout.
-DOCKER = """#!/usr/bin/env bash
+DOCKER = f"""#!/usr/bin/env bash
 set -euo pipefail
 echo "$*" >> "$WORK/calls"
+echo '{MASK}'
+echo '{MASK}' >&2
 if [[ "$1" == build ]]; then exit; fi
 cd "$WORK/checkout/base"
+rm --recursive --force build out
 mkdir --parents build/work/foo/1/rpm-build-1 out/rpms/rpm-base
 echo log > build/work/foo/1/rpm-build-1/build.log
 echo package > out/rpms/rpm-base/foo.rpm
@@ -58,6 +65,7 @@ def result(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
     (tmp_path / "checkout/base").mkdir(parents=True)
     (tmp_path / "checkout/.azldev-version").symlink_to(tmp_path / "outside/file.rpm")
+    (tmp_path / "checkout/.gitattributes").write_text(f"* {MASK}\n", encoding="utf-8")
     git = ("git", "-C", "checkout", "-c", "user.name=n", "-c", "user.email=e")
     for command in (("init", "--quiet"), ("add", "."), ("commit", "--quiet", "--message=m")):
         subprocess.run([*git, *command], check=True)
@@ -72,6 +80,23 @@ def test_result_contains_only_files_of_the_checkout(result: Path) -> None:
     assert files["packages/base/foo.rpm"] == "package\n", "the package"
     assert PRIVATE not in "".join(files.values()), "neither through a file nor through a directory"
     assert PRIVATE not in Path("calls").read_text(encoding="utf-8"), "nor as the version of azldev"
+
+
+@pytest.mark.usefixtures("result")
+@pytest.mark.parametrize("command", [("build.sh", "checkout", "result", "foo"), ("checkout.sh", "HEAD", "candidate")])
+def test_the_runner_obeys_no_command_of_the_pull_request(
+    command: tuple[str, ...], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Never let the pull request suppress the outputs of a job, for example."""
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{tmp_path / 'checkout'}.insteadOf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "https://github.com/microsoft/azurelinux")
+    run = subprocess.run(["bash", str(HELPERS / command[0]), *command[1:]], check=True, capture_output=True, text=True)
+    first, *lines, last = run.stdout.splitlines()
+    assert re.fullmatch("::stop-commands::[0-9a-f]{32}", first), "off before anything else is printed"
+    assert last == first.replace("stop-commands::", "") + "::", "and on again at the end"
+    assert any(line.startswith(MASK) for line in lines), "with a command in between"
+    assert not run.stderr, "nothing outside of that, because the runner reads both independently"
 
 
 @pytest.mark.parametrize(

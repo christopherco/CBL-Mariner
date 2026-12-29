@@ -6,6 +6,7 @@ set -euo pipefail
 
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 state=/var/lib/pull-request-tests
+. "$here/stop-commands.sh"
 
 docker build --tag localhost/pull-request-test-vm --build-arg UID="$(id -u)" --file "$here/vm.Dockerfile" "$here"
 docker network create --opt com.docker.network.bridge.name=test-vms pull-request-tests
