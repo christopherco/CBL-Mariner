@@ -74,7 +74,7 @@ jobs:
         with:
           sparse-checkout: |
             .github/workflows/containers
-            scripts/ci/components/pull-request-tests
+            scripts/ci/components
           persist-credentials: false
       - name: Look up the pull request
         id: pull
@@ -108,16 +108,23 @@ jobs:
         id: components
         env:
           BASE_SHA: ${{ steps.pull.outputs.base_sha }}
+          HEAD_SHA: ${{ steps.pull.outputs.head_sha }}
         run: |
           set -euo pipefail
           git -C candidate diff --no-ext-diff --no-textconv "$BASE_SHA" HEAD > context/pull-request.diff
+          # Files of the pull request can be symlinks that lead out of the checkout, so do
+          # not read them directly.
+          version="$(git -C candidate show HEAD:.azldev-version)"
           containers=.github/workflows/containers
-          docker build --build-arg UID="$(id -u)" --build-arg AZLDEV_VERSION="$(cat candidate/.azldev-version)" \
+          docker build --build-arg UID="$(id -u)" --build-arg AZLDEV_VERSION="$version" \
             --tag localhost/azldev-runner --file "$containers/azldev-runner.Dockerfile" "$containers"
-          docker run --rm --volume "$PWD/candidate:/workdir" localhost/azldev-runner \
-            azldev component changed -q -a --from "$BASE_SHA" -O json > context/changed.json
-          components="$(jq --compact-output \
-            '[.[] | select(.changeType == "added" or .changeType == "changed") | .component]' context/changed.json)"
+          # This also finds components of which only the rendered spec changes.
+          docker run --rm --volume "$PWD/candidate:/workdir" --volume "$PWD/scripts/ci/components:/scripts:ro" \
+            localhost/azldev-runner bash -euc '
+              bash /scripts/compute_change_set.sh --output-dir /tmp/changes --from-commit "$1" --to-commit "$2" >&2
+              cat /tmp/changes/render-set.txt
+            ' -- "$BASE_SHA" "$HEAD_SHA" > context/components.txt
+          components="$(jq --raw-input --null-input --compact-output '[inputs]' context/components.txt)"
           echo "components=$components" | tee -a "$GITHUB_OUTPUT"
           if ! jq --exit-status 'length > 0 and length <= 10' <<< "$components"; then
             echo '::error::Only pull requests that change 1 to 10 components can be tested.'
@@ -160,10 +167,12 @@ jobs:
       - name: Look for the packages of an earlier run
         id: reuse
         env:
+          COMPONENTS: ${{ needs.prepare.outputs.components }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if bash scripts/ci/components/pull-request-tests/reuse-build.sh "$ARTIFACT" result; then
+          mapfile -t components < <(jq --raw-output '.[]' <<< "$COMPONENTS")
+          if bash scripts/ci/components/pull-request-tests/reuse-build.sh "$ARTIFACT" result "${components[@]}"; then
             echo 'found=true' >> "$GITHUB_OUTPUT"
           fi
       - name: Checkout the pull request

@@ -1,0 +1,95 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+"""Check what build.sh collects and when it is used again, with stand-ins for Docker and GitHub."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+HELPERS = Path(__file__).resolve().parents[1]
+PRIVATE = "for nobody else"
+# Leaves behind what a build does, and symlinks to files outside of the checkout.
+DOCKER = """#!/usr/bin/env bash
+set -euo pipefail
+echo "$*" >> "$WORK/calls"
+if [[ "$1" == build ]]; then exit; fi
+cd "$WORK/checkout/base"
+mkdir --parents build/work/foo/1/rpm-build-1 out/rpms/rpm-base
+echo log > build/work/foo/1/rpm-build-1/build.log
+echo package > out/rpms/rpm-base/foo.rpm
+ln --symbolic "$WORK/outside/file.rpm" build/work/foo/1/rpm-build-1/root.log
+ln --symbolic "$WORK/outside/file.rpm" out/rpms/rpm-base/bar.rpm
+ln --symbolic "$WORK/outside" out/rpms/rpm-nvidia
+"""
+GH = """#!/usr/bin/env bash
+set -euo pipefail
+case "$*" in
+  "api repos/owner/fork/actions/runs/1 --jq "*) echo '{"workflow_id": 3, "event": "e"}' ;;
+  "api repos/owner/fork/actions/artifacts?name=build&"*) echo 2 ;;
+  "api repos/owner/fork/actions/runs/2")
+    echo '{"workflow_id": 3, "event": "e", "repository": {"id": 4}, "head_repository": {"id": 4}}' ;;
+  "run download 2 --name build --dir reused") cp --recursive result reused ;;
+  *) exit 1 ;;
+esac
+"""
+
+pytestmark = pytest.mark.skipif(not shutil.which("jq"), reason="needs jq, which GitHub's runners have")
+
+
+@pytest.fixture
+def result(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Build a pull request that tries to get at files of the machine."""
+    for name, script in {"docker": DOCKER, "gh": GH}.items():
+        (tmp_path / "bin").mkdir(exist_ok=True)
+        (tmp_path / "bin" / name).write_text(script, encoding="utf-8")
+        (tmp_path / "bin" / name).chmod(0o755)
+    (tmp_path / "outside").mkdir()
+    (tmp_path / "outside/file.rpm").write_text(PRIVATE, encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("WORK", str(tmp_path))
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/fork")
+    monkeypatch.setenv("GITHUB_RUN_ID", "1")
+
+    (tmp_path / "checkout/base").mkdir(parents=True)
+    (tmp_path / "checkout/.azldev-version").symlink_to(tmp_path / "outside/file.rpm")
+    git = ("git", "-C", "checkout", "-c", "user.name=n", "-c", "user.email=e")
+    for command in (("init", "--quiet"), ("add", "."), ("commit", "--quiet", "--message=m")):
+        subprocess.run([*git, *command], check=True)
+    subprocess.run(["bash", str(HELPERS / "build.sh"), "checkout", "result", "foo"], check=True)
+    return tmp_path / "result"
+
+
+def test_result_contains_only_files_of_the_checkout(result: Path) -> None:
+    """Never publish a file of the machine, whatever the pull request links to."""
+    files = {str(path.relative_to(result)): path.read_text(encoding="utf-8") for path in result.rglob("*.*")}
+    assert files["logs/foo-build.log"] == "log\n", "the log of the build"
+    assert files["packages/base/foo.rpm"] == "package\n", "the package"
+    assert PRIVATE not in "".join(files.values()), "neither through a file nor through a directory"
+    assert PRIVATE not in Path("calls").read_text(encoding="utf-8"), "nor as the version of azldev"
+
+
+@pytest.mark.parametrize(
+    ("components", "changes", "expected"),
+    [
+        ("foo", {}, 0),
+        ("foo bar", {}, 1),
+        ("foo", {"builder": f"{'0' * 64}  build.sh\n"}, 1),
+        ("foo", {"builder": ""}, 1),
+        ("foo", {"status": "1\n"}, 1),
+    ],
+)
+def test_packages_are_used_again_only_if_the_build_would_be_the_same(
+    result: Path, components: str, changes: dict[str, str], expected: int
+) -> None:
+    """Never leave out a component, or test a changed build.sh with the packages of the old one."""
+    for name, text in changes.items():
+        (result / name).write_text(text, encoding="utf-8")
+    command = ["bash", str(HELPERS / "reuse-build.sh"), "build", "reused", *components.split()]
+    assert subprocess.run(command, check=False).returncode == expected, "0 means that the packages are used"
+    assert Path("reused/packages/base/foo.rpm").exists() == (expected == 0), "nothing may stay behind otherwise"
