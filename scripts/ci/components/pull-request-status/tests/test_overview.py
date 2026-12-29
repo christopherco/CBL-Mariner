@@ -136,7 +136,8 @@ def test_newest_commit_is_accounted_for(tmp_path: Path) -> None:
     run = make_record(1, commit=OLDER)
     assert "and its tests are running." in _overview(tmp_path, run, running=(REPEATING,)).body
     assert "which nobody has tested yet." in _overview(tmp_path, run).body
-    attempts = [{"run": 6, "commit": OLDER}, {"run": 7, "commit": HEAD}, {"run": 8, "commit": HEAD}]
+    failed: dict[str, Any] = {"started": "2026-01-03T01:00:00Z", "conclusion": "failure"}
+    attempts = [failed | {"run": run, "commit": commit} for run, commit in ((6, OLDER), (7, HEAD), (8, HEAD))]
     broken = tuple(_broken(attempt["run"], "repeat") for attempt in attempts)
     text = _overview(tmp_path, run, repeats=attempts, broken=broken).body
     assert re.search(
