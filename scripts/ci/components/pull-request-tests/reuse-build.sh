@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Download the packages that an earlier run built from the same commit.
-#   reuse-build.sh ARTIFACT RESULT
+# Download the packages that an earlier run built from the same commit in the same way.
+#   reuse-build.sh ARTIFACT RESULT COMPONENT..
 # Exits with 1 if there are none. Needs GH_TOKEN.
 set -euo pipefail
 
+here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 artifact=$1
 result=$2
+shift 2
 api="repos/$GITHUB_REPOSITORY/actions"
 
 # Any workflow can upload an artifact with this name, also one that a pull request from
@@ -18,8 +20,9 @@ for run in $runs; do
     '({workflow_id, event} == $this) and .head_repository.id == .repository.id' > /dev/null || continue
   rm -rf -- "$result"
   gh run download "$run" --name "$artifact" --dir "$result"
-  # Older versions of build.sh did not sort the packages.
-  if [[ "$(cat -- "$result/status")" == 0 && -z "$(compgen -G "$result/packages/*.rpm")" ]]; then
+  # Which components are built, and how, may have changed since.
+  if [[ "$(cat -- "$result/status")" == 0 && "$(cat -- "$result/components")" == "$*" ]] &&
+    (cd -- "$here" && sha256sum --check --status) < "$result/builder"; then
     echo "Using the packages that run $run built."
     exit 0
   fi
