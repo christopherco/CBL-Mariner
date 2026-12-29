@@ -1,0 +1,11 @@
+{
+  "position": 1,
+  "reason": "ostree, CMake, CPack, rpmbuild and rpm2archive, which were built against the older library, still read and write correct archives with the new one.",
+  "minutes": 30,
+  "fresh": false,
+  "reboot": false,
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ]
+}

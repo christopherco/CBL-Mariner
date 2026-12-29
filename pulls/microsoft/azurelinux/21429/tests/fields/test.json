@@ -1,0 +1,11 @@
+{
+  "position": 1,
+  "reason": "The most common use of gawk.",
+  "minutes": 10,
+  "fresh": false,
+  "reboot": false,
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ]
+}

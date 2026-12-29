@@ -1,0 +1,11 @@
+{
+  "position": 2,
+  "reason": "Pretended to have failed, so that a repeat finds it fixed.",
+  "minutes": 10,
+  "fresh": false,
+  "reboot": false,
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ]
+}

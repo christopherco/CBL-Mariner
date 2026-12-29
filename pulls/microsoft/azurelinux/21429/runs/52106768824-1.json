@@ -1,0 +1,109 @@
+{
+  "version": 1,
+  "workflow": "tests",
+  "mode": "agent",
+  "stopped_early": false,
+  "held_back": false,
+  "repository": "microsoft/azurelinux",
+  "number": 21429,
+  "run": 52106768824,
+  "attempt": 1,
+  "commit": "8bbcbc676145636c433aec4b4bb17b7e7f4e5298",
+  "started": "2026-12-28T08:00:00Z",
+  "finished": "2026-12-28T09:00:00Z",
+  "result": "problems",
+  "verdict": "Failed",
+  "complete": true,
+  "headline": "2 of 3 tests failed",
+  "review": [],
+  "problems": [
+    {
+      "title": "gawk sorts arrays in the wrong order",
+      "url": "",
+      "tests": [
+        "sorted-array"
+      ]
+    },
+    {
+      "title": "gawk refuses an option that the pull request adds",
+      "url": "",
+      "tests": [
+        "missing-option"
+      ]
+    }
+  ],
+  "report": "",
+  "logs": "",
+  "credits": 0,
+  "tests": [
+    {
+      "name": "fields",
+      "fixed": false,
+      "origin": "new",
+      "reason": "The most common use of gawk.",
+      "minutes": 10,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": ""
+        },
+        "aarch64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": ""
+        }
+      }
+    },
+    {
+      "name": "sorted-array",
+      "fixed": false,
+      "origin": "new",
+      "reason": "Pretended to have failed, so that a repeat finds it fixed.",
+      "minutes": 10,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "failed",
+          "published": "passed",
+          "level": "failed",
+          "log": ""
+        },
+        "aarch64": {
+          "pull-request": "failed",
+          "published": "passed",
+          "level": "failed",
+          "log": ""
+        }
+      }
+    },
+    {
+      "name": "missing-option",
+      "fixed": false,
+      "origin": "new",
+      "reason": "Fails with every version, so that a repeat finds it still there.",
+      "minutes": 10,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "failed",
+          "published": "failed",
+          "level": "known",
+          "log": ""
+        },
+        "aarch64": {
+          "pull-request": "failed",
+          "published": "failed",
+          "level": "known",
+          "log": ""
+        }
+      }
+    }
+  ]
+}

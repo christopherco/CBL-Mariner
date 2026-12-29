@@ -1,0 +1,11 @@
+{
+  "position": 8,
+  "reason": "bsdtar, bsdcpio, bsdcat and bsdunzip exchange archives with GNU tar, cpio, zip and the compressors, because 3.8.9 changed most format readers and writers.",
+  "minutes": 30,
+  "fresh": false,
+  "reboot": false,
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ]
+}

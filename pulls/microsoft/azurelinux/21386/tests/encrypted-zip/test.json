@@ -1,0 +1,11 @@
+{
+  "position": 11,
+  "reason": "Extracts AES-256 encrypted ZIP files with bzip2, LZMA, PPMd, xz and zstd, which upstream made work between the two versions.",
+  "minutes": 15,
+  "fresh": false,
+  "reboot": false,
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ]
+}

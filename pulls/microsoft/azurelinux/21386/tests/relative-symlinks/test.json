@@ -1,0 +1,11 @@
+{
+  "position": 19,
+  "reason": "Extracts a ZIP with harmless relative links, as in packages and source trees, because the update changes which links bsdunzip accepts.",
+  "minutes": 15,
+  "fresh": false,
+  "reboot": false,
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ]
+}

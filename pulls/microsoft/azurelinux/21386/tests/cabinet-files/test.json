@@ -1,0 +1,11 @@
+{
+  "position": 15,
+  "reason": "Unpacks 155 real Microsoft cabinets and checks the content, because the update rewrote much of the LZX decoder.",
+  "minutes": 40,
+  "fresh": false,
+  "reboot": false,
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ]
+}

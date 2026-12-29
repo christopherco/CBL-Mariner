@@ -1,0 +1,11 @@
+{
+  "position": 17,
+  "reason": "Builds a program with libarchive-devel that writes and reads archives in memory, because developers get new headers and a new library.",
+  "minutes": 20,
+  "fresh": false,
+  "reboot": false,
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "position": 1,
+  "reason": "On aarch64 the pull request builds the LTC4286 power sensor driver as a module, which must load by itself and report correct values.",
+  "minutes": 10,
+  "fresh": false,
+  "reboot": false,
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ]
+}

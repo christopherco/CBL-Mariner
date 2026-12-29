@@ -1,0 +1,11 @@
+{
+  "position": 7,
+  "reason": "The NVIDIA, OFED and XPMEM modules are built for exactly one kernel, and users build their own modules with kernel-devel.",
+  "minutes": 60,
+  "fresh": false,
+  "reboot": false,
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ]
+}

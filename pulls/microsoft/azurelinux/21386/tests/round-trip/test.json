@@ -1,0 +1,11 @@
+{
+  "position": 20,
+  "reason": "Packs and unpacks real files with metadata in the common formats and compares with GNU tar, cpio, zip and unzip, because the update changes all of these readers and writers.",
+  "minutes": 40,
+  "fresh": false,
+  "reboot": false,
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ]
+}

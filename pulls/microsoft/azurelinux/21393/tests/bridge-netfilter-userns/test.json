@@ -1,0 +1,11 @@
+{
+  "position": 5,
+  "reason": "Rootless containers can filter bridged packets with iptables today, which upstream removes in this update.",
+  "minutes": 10,
+  "fresh": false,
+  "reboot": false,
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ]
+}

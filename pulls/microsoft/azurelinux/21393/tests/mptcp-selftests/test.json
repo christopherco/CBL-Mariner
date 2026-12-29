@@ -1,0 +1,11 @@
+{
+  "position": 10,
+  "reason": "Runs the kernel's own tests for MPTCP, TLS, TUN and packet sockets, as the update changes how these transfer data and close connections.",
+  "minutes": 60,
+  "fresh": false,
+  "reboot": false,
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ]
+}

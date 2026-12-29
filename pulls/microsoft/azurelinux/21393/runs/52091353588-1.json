@@ -1,0 +1,395 @@
+{
+  "version": 1,
+  "workflow": "tests",
+  "mode": "agent",
+  "stopped_early": false,
+  "held_back": false,
+  "repository": "microsoft/azurelinux",
+  "number": 21393,
+  "run": 52091353588,
+  "attempt": 1,
+  "commit": "50b82cd8e6dca0464fa96d9795cfe2b9ca1bf3a3",
+  "started": "2026-12-27T10:03:28Z",
+  "finished": "2026-12-27T11:59:07Z",
+  "result": "problems",
+  "verdict": "Failed",
+  "complete": true,
+  "headline": "1 of 15 tests failed",
+  "review": [],
+  "problems": [
+    {
+      "title": "iptables no longer filters bridged packets in user namespaces",
+      "url": "https://github.com/gregkh/linux/commit/0364c3ee1fbae0b38bc2d73bb712c5dd65707445",
+      "tests": [
+        "bridge-netfilter-userns"
+      ]
+    }
+  ],
+  "report": "https://github.com/christopherco/CBL-Mariner/issues/65#issuecomment-8119767096",
+  "logs": "https://github.com/christopherco/CBL-Mariner/actions/runs/52091353588/artifacts/17974427793",
+  "credits": 356,
+  "tests": [
+    {
+      "name": "build",
+      "fixed": true,
+      "origin": "fixed",
+      "reason": "All packages can be built.",
+      "minutes": 0,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "passed",
+          "published": null,
+          "level": "passed",
+          "log": ""
+        },
+        "aarch64": {
+          "pull-request": "passed",
+          "published": null,
+          "level": "passed",
+          "log": ""
+        }
+      }
+    },
+    {
+      "name": "upgrade",
+      "fixed": true,
+      "origin": "fixed",
+      "reason": "Users get the packages by upgrading from the published ones.",
+      "minutes": 60,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "passed",
+          "published": null,
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52091353588/artifacts/17974427793#x86_64-upgrade-1"
+        },
+        "aarch64": {
+          "pull-request": "passed",
+          "published": null,
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52091353588/artifacts/17974427793#aarch64-upgrade-1"
+        }
+      }
+    },
+    {
+      "name": "boot",
+      "fixed": true,
+      "origin": "fixed",
+      "reason": "The system still starts, with all its services.",
+      "minutes": 60,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52091353588/artifacts/17974427793#x86_64-boot-1"
+        },
+        "aarch64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52091353588/artifacts/17974427793#aarch64-boot-1"
+        }
+      }
+    },
+    {
+      "name": "kernel-log",
+      "fixed": true,
+      "origin": "fixed",
+      "reason": "Starting the system triggers no kernel warnings.",
+      "minutes": 60,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52091353588/artifacts/17974427793#x86_64-kernel-log-1"
+        },
+        "aarch64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52091353588/artifacts/17974427793#aarch64-kernel-log-1"
+        }
+      }
+    },
+    {
+      "name": "install",
+      "fixed": true,
+      "origin": "fixed",
+      "reason": "Every built package can be installed, not only the upgraded ones.",
+      "minutes": 60,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "passed",
+          "published": null,
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52091353588/artifacts/17974427793#x86_64-install-1"
+        },
+        "aarch64": {
+          "pull-request": "passed",
+          "published": null,
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52091353588/artifacts/17974427793#aarch64-install-1"
+        }
+      }
+    },
+    {
+      "name": "ltc4286-sensor",
+      "fixed": false,
+      "origin": "new",
+      "reason": "On aarch64 the pull request builds the LTC4286 power sensor driver as a module, which must load by itself and report correct values.",
+      "minutes": 10,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "skipped",
+          "published": "skipped",
+          "level": "unknown",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52091353588/artifacts/17974427793#x86_64-ltc4286-sensor-1"
+        },
+        "aarch64": {
+          "pull-request": "passed",
+          "published": "failed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52091353588/artifacts/17974427793#aarch64-ltc4286-sensor-1"
+        }
+      }
+    },
+    {
+      "name": "fixed-bugs",
+      "fixed": false,
+      "origin": "new",
+      "reason": "Four bugs in cgroups, TUN devices, trace filters and io_uring that the new stable releases say they fix.",
+      "minutes": 10,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "passed",
+          "published": "failed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52091353588/artifacts/17974427793#x86_64-fixed-bugs-1"
+        },
+        "aarch64": {
+          "pull-request": "passed",
+          "published": "failed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52091353588/artifacts/17974427793#aarch64-fixed-bugs-1"
+        }
+      }
+    },
+    {
+      "name": "smb-client",
+      "fixed": false,
+      "origin": "new",
+      "reason": "The update has 36 fixes for SMB, one of which lets normal users create read-only files on a mounted share.",
+      "minutes": 20,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "passed",
+          "published": "failed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52091353588/artifacts/17974427793#x86_64-smb-client-1"
+        },
+        "aarch64": {
+          "pull-request": "passed",
+          "published": "failed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52091353588/artifacts/17974427793#aarch64-smb-client-1"
+        }
+      }
+    },
+    {
+      "name": "bridge-netfilter",
+      "fixed": false,
+      "origin": "new",
+      "reason": "Container networks need iptables to filter bridged packets, and the update changes br_netfilter.",
+      "minutes": 10,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52091353588/artifacts/17974427793#x86_64-bridge-netfilter-1"
+        },
+        "aarch64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52091353588/artifacts/17974427793#aarch64-bridge-netfilter-1"
+        }
+      }
+    },
+    {
+      "name": "bridge-netfilter-userns",
+      "fixed": false,
+      "origin": "new",
+      "reason": "Rootless containers can filter bridged packets with iptables today, which upstream removes in this update.",
+      "minutes": 10,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "failed",
+          "published": "passed",
+          "level": "failed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52091353588/artifacts/17974427793#x86_64-bridge-netfilter-userns-1"
+        },
+        "aarch64": {
+          "pull-request": "failed",
+          "published": "passed",
+          "level": "failed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52091353588/artifacts/17974427793#aarch64-bridge-netfilter-userns-1"
+        }
+      }
+    },
+    {
+      "name": "filesystems-crash",
+      "fixed": false,
+      "origin": "new",
+      "reason": "The update has 47 fixes for ext4, many of them in crash recovery, and 31 for btrfs, so data must survive a crash.",
+      "minutes": 40,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52091353588/artifacts/17974427793#x86_64-filesystems-crash-1"
+        },
+        "aarch64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52091353588/artifacts/17974427793#aarch64-filesystems-crash-1"
+        }
+      }
+    },
+    {
+      "name": "out-of-tree-modules",
+      "fixed": false,
+      "origin": "new",
+      "reason": "The NVIDIA, OFED and XPMEM modules are built for exactly one kernel, and users build their own modules with kernel-devel.",
+      "minutes": 60,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52091353588/artifacts/17974427793#x86_64-out-of-tree-modules-2"
+        },
+        "aarch64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52091353588/artifacts/17974427793#aarch64-out-of-tree-modules-2"
+        }
+      }
+    },
+    {
+      "name": "containers",
+      "fixed": false,
+      "origin": "new",
+      "reason": "Containers depend on network filters, bridges, cgroups and overlayfs, which all have many fixes in this update.",
+      "minutes": 30,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52091353588/artifacts/17974427793#x86_64-containers-2"
+        },
+        "aarch64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52091353588/artifacts/17974427793#aarch64-containers-2"
+        }
+      }
+    },
+    {
+      "name": "kvm-guest-uki",
+      "fixed": false,
+      "origin": "new",
+      "reason": "The update has 43 fixes for KVM, many for its timers, and a new unified kernel image for VMs that nothing else has started.",
+      "minutes": 20,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52091353588/artifacts/17974427793#x86_64-kvm-guest-uki-3"
+        }
+      }
+    },
+    {
+      "name": "mptcp-selftests",
+      "fixed": false,
+      "origin": "new",
+      "reason": "Runs the kernel's own tests for MPTCP, TLS, TUN and packet sockets, as the update changes how these transfer data and close connections.",
+      "minutes": 60,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52091353588/artifacts/17974427793#x86_64-mptcp-selftests-2"
+        },
+        "aarch64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52091353588/artifacts/17974427793#aarch64-mptcp-selftests-2"
+        }
+      }
+    },
+    {
+      "name": "kprobes-and-perf",
+      "fixed": false,
+      "origin": "new",
+      "reason": "The update rewrites how optimized kernel probes are switched on and off, which perf, bpftrace and other monitoring tools use.",
+      "minutes": 30,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52091353588/artifacts/17974427793#x86_64-kprobes-and-perf-3"
+        },
+        "aarch64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52091353588/artifacts/17974427793#aarch64-kprobes-and-perf-3"
+        }
+      }
+    }
+  ]
+}

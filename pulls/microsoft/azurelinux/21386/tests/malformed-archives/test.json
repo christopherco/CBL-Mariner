@@ -1,0 +1,11 @@
+{
+  "position": 2,
+  "reason": "Archives that upstream fixed between the published 3.8.4 and 3.8.9 are handled safely. Must fail with the published packages, otherwise users would not get the fixes.",
+  "minutes": 30,
+  "fresh": false,
+  "reboot": false,
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ]
+}

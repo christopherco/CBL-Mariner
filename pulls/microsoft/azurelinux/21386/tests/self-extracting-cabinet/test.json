@@ -1,0 +1,11 @@
+{
+  "position": 16,
+  "reason": "Lists a self-extracting Microsoft installer, because the new version searches the start of such files differently.",
+  "minutes": 20,
+  "fresh": false,
+  "reboot": false,
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ]
+}

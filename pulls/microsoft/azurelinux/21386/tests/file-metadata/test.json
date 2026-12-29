@@ -1,0 +1,11 @@
+{
+  "position": 7,
+  "reason": "ACLs, extended attributes, devices, hard links, times and sparse files survive, and extraction stays in its directory. 3.8.9 changed the ACL, pax and sparse file code.",
+  "minutes": 30,
+  "fresh": false,
+  "reboot": false,
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ]
+}

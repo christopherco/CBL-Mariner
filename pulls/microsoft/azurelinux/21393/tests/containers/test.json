@@ -1,0 +1,11 @@
+{
+  "position": 8,
+  "reason": "Containers depend on network filters, bridges, cgroups and overlayfs, which all have many fixes in this update.",
+  "minutes": 30,
+  "fresh": false,
+  "reboot": false,
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ]
+}

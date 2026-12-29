@@ -1,0 +1,11 @@
+{
+  "position": 4,
+  "reason": "A directory with only a default ACL keeps its mode through bsdtar.",
+  "minutes": 30,
+  "fresh": false,
+  "reboot": false,
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ]
+}
