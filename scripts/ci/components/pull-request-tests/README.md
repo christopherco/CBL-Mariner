@@ -13,8 +13,8 @@ its packages, tests them in VMs and publishes a report in an issue of this repos
    that is upgraded to the pull request, and runs the fixed checks in them. Then the agent
    chooses further tests, runs them in both VMs and looks into failures.
 5. `publish_report` publishes the report. The outcomes are what `vm.py` recorded. The agent
-   only adds the reason for each of its tests and the text around the table. If it stopped
-   early, `publish-without-agent` publishes the recorded results without that text.
+   only adds the scripts and reasons of its tests and the text around the table. If it did not
+   start or stopped early, `publish-without-agent` publishes the outcomes without all of that.
 
 The packages are installed and run only in VMs, because the agent's job holds a Copilot
 token. The build jobs have a token that can only read.
@@ -43,7 +43,7 @@ token. The build jobs have a token that can only read.
   90 days.
 - The agent may spend 500 AI credits (`max-ai-credits`). In its first runs, for libarchive and
   the kernel, it used 160 to 350. Another model checks its text before it is published, and
-  adds about 20.
+  adds about 20, even if the agent never started.
 - GitHub's runners have no KVM for aarch64, so these VMs are emulated. They show whether
   something works, but not how fast.
 - If a job fails because of an outage, choose "Re-run failed jobs" on the page of the run.

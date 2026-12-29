@@ -144,12 +144,12 @@ def test_pass_is_reported_as_such(artifacts: Path) -> None:
         (
             lambda root: _write(root / "agent.json", {"items": []}),
             "⚠️ Incomplete: 2 of 2 tests passed",
-            "- ⚠️ agent: It stopped before it wrote its part",
+            "- ⚠️ agent: It did not finish, or nothing could check its text.",
         ),
         (
             lambda root: (root / "agent.json").unlink(),
             "⚠️ Incomplete: 2 of 2 tests passed",
-            "- ⚠️ agent: It stopped before it wrote its part",
+            "- ⚠️ agent: It did not finish, or nothing could check its text.",
         ),
     ],
 )
@@ -233,14 +233,27 @@ def test_console_is_shown_if_the_vm_did_not_start(artifacts: Path) -> None:
     assert "[1.0] waiting for the disk" in _comment(artifacts), "nothing else explains the failure"
 
 
-@pytest.mark.parametrize("conclusion", ["warning", "failure", "skipped", ""])
-def test_everything_from_the_agent_is_held_back_unless_its_text_was_cleared(artifacts: Path, conclusion: str) -> None:
+@pytest.mark.parametrize(
+    ("items", "conclusion", "note"),
+    [
+        ([AGENT], "warning", "Its text is held back"),
+        ([AGENT], "failure", "Its text is held back"),
+        ([AGENT], "skipped", "Its text is held back"),
+        ([AGENT], "", "Its text is held back"),
+        ([], "success", "It did not finish"),
+        ([], "", "It did not finish"),
+    ],
+)
+def test_everything_from_the_agent_is_held_back_unless_its_text_was_cleared(
+    artifacts: Path, items: list[dict[str, str]], conclusion: str, note: str
+) -> None:
     """Publish only what the agent cannot have written, and say where the rest is."""
+    _write(artifacts / "agent.json", {"items": items})
     _record(artifacts, "new", "passed", "passed", reason="Agent's reason", text="Agent's script")
     comment = _comment(artifacts, conclusion)
     assert "Agent's" not in comment, "neither its text nor what is behind its tests"
     assert comment.startswith("### ⚠️ Incomplete: 3 of 3 tests passed\n"), "nobody says what was not tested"
-    assert "- ⚠️ agent: Its text is held back" in comment, "the reader has to know"
+    assert f"- ⚠️ agent: {note}" in comment, "the reader has to know"
     recorded = r"✅ \[passed\]\(\S+#x86_64-new-1\) \| not run \| held back \|$"
     assert re.search(recorded, _row(comment, "new")), "outcomes and links stay"
     assert "| Why |" in _row(comment, "boot"), "the fixed checks do not come from the agent"
@@ -258,6 +271,8 @@ def test_everything_from_the_agent_is_held_back_unless_its_text_was_cleared(arti
 
 def test_report_does_without_the_page_if_that_was_not_uploaded(artifacts: Path) -> None:
     """Lose only the links, not the report."""
+    _record(artifacts, "new", "passed", "passed")
+    _record(artifacts, "new", "passed", "passed")
     comment = report.comment(artifacts, artifacts / "agent.json", "warning", RUN, "")
     assert "✅ passed | ✅ passed |" in _row(comment, "boot"), "outcomes without links"
     assert "They are in the artifacts of that run." in comment, "what was held back is still there"

@@ -18,7 +18,10 @@ mkdir --parents "$RUNNER_TEMP/gh-aw/pull-request-tests/console"
 pids=()
 for arch in x86_64 aarch64; do
   mv -- "system-$arch" "$state/$arch"
-  mv -- "build-$arch-"*/packages "$state/$arch/packages"
+  # Artifacts contain no empty directories, so this one is missing if nothing was built.
+  if compgen -G "build-$arch-*/packages" > /dev/null; then
+    mv -- "build-$arch-"*/packages "$state/$arch/packages"
+  fi
   chmod 0600 "$state/$arch/key"
   python3 -I "$here/vm.py" setup "$arch" &
   pids+=("$!")
