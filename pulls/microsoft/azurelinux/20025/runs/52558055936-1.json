@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "workflow": "compatibility",
+  "mode": "script",
+  "stopped_early": false,
+  "held_back": false,
+  "repository": "microsoft/azurelinux",
+  "number": 20025,
+  "run": 52558055936,
+  "attempt": 1,
+  "commit": "3ee866da1030a271509ced1f5dd144e53bb9b516",
+  "started": "2026-12-29T16:07:42Z",
+  "finished": "2026-12-29T16:07:42Z",
+  "result": "unclear",
+  "verdict": "REVIEW",
+  "complete": true,
+  "headline": "REVIEW: The public library `libkcapi.so.1` changed, but only for programs that were built with an older version.",
+  "review": [
+    {
+      "title": "The public library `libkcapi.so.1` changed, but only for programs that were built with an older version"
+    }
+  ],
+  "problems": [],
+  "report": "https://github.com/christopherco/CBL-Mariner/issues/101#issuecomment-8191642496",
+  "logs": "https://github.com/christopherco/CBL-Mariner/actions/runs/52558055936#artifacts",
+  "credits": 0,
+  "tests": []
+}
