@@ -1,0 +1,31 @@
+# Temporary, for the lab branch: see hostileflow.py.
+name: Hostile trial, summary
+run-name: 'Hostile trial of ${{ github.event.head_commit.message }}: summary of all scenarios'
+'on':
+  push:
+    branches:
+    - chrco-microsoft-compatibility-check-lab
+permissions: {}
+jobs:
+  summary:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        sparse-checkout: scripts/ci/components/compatibility-trial
+        persist-credentials: false
+    - name: Wait for the scenarios and judge them
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TESTED: ${{ github.event.head_commit.message }}
+      run: python3 scripts/ci/components/compatibility-trial/summary.py names version link output outputs nothing lfs unmerged newer stale hidden channel stopped single unreachable abc
+    - if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: summary
+        path: summary.json

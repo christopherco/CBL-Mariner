@@ -1,0 +1,408 @@
+# Temporary, for the lab branch: see hostileflow.py.
+name: Hostile trial, output
+run-name: Hostile trial of ${{ github.event.head_commit.message }}, a build and a scriptlet that print commands
+'on':
+  push:
+    branches:
+    - chrco-microsoft-compatibility-check-lab
+permissions: {}
+jobs:
+  prepare:
+    name: prepare
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+    timeout-minutes: 45
+    outputs:
+      number: ${{ steps.pull_request.outputs.number }}
+      report: ${{ steps.components.outputs.report || steps.commits.outputs.report || steps.pull_request.outputs.report }}
+      repository: ${{ steps.pull_request.outputs.repository }}
+      status: ${{ steps.components.outputs.status }}
+    steps:
+    - name: Configure GH_HOST for enterprise compatibility
+      id: ghes-host-config
+      shell: bash
+      run: '# Derive GH_HOST from GITHUB_SERVER_URL so the gh CLI targets the correct
+
+        # GitHub instance (GHES/GHEC). On github.com this is a harmless no-op.
+
+        GH_HOST="${GITHUB_SERVER_URL#https://}"
+
+        GH_HOST="${GH_HOST#http://}"
+
+        echo "GH_HOST=${GH_HOST}" >> "$GITHUB_ENV"
+
+        '
+    - name: Checkout the helpers
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        sparse-checkout: '.github/workflows/containers
+
+          scripts/ci/components
+
+          scripts/ci/render-specs-check
+
+          '
+    - name: 'Trial: stand in for GitHub'
+      run: 'install -D scripts/ci/components/compatibility-trial/gh "$RUNNER_TEMP/trial/gh"
+
+        touch "$RUNNER_TEMP/trial/output"
+
+        echo "$RUNNER_TEMP/trial" >> "$GITHUB_PATH"
+
+        '
+    - name: Look up the pull request
+      id: pull_request
+      run: python3 scripts/ci/components/compatibility/pull_request.py identify --plan plan
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PULL_REQUEST: ${{ '99999' }}
+    - name: Checkout Azure Linux 4.0
+      if: steps.pull_request.outputs.report == 'true'
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        fetch-depth: 100000
+        path: candidate
+        persist-credentials: false
+        ref: '4.0'
+        repository: ${{ steps.pull_request.outputs.repository }}
+    - name: 'Trial: create the pull request'
+      if: steps.pull_request.outputs.report == 'true'
+      run: bash scripts/ci/components/compatibility-trial/create.sh output candidate
+    - name: Find the commits without and with the pull request
+      id: commits
+      if: steps.pull_request.outputs.report == 'true'
+      run: 'set -euo pipefail
+
+        . scripts/ci/components/pull-request-tests/stop-commands.sh
+
+        trap - EXIT # Commands stay off.
+
+        python3 scripts/ci/components/compatibility/pull_request.py commits --plan plan --checkout candidate
+
+        '
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GIT_LFS_SKIP_SMUDGE: '1'
+    - name: Find the changed components
+      id: components
+      if: steps.commits.outputs.before
+      run: 'set -euo pipefail
+
+        . scripts/ci/components/pull-request-tests/stop-commands.sh
+
+        trap - EXIT # Commands stay off.
+
+        python3 scripts/ci/components/compatibility/pull_request.py components --plan plan --checkout candidate
+
+        '
+    - name: Remove Azure Linux 4.0
+      if: always()
+      run: sudo rm -rf candidate
+    - name: Share the plan
+      if: ${{ !cancelled() && steps.pull_request.outputs.number }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        if-no-files-found: error
+        name: plan
+        path: plan/
+        retention-days: ${{ vars.GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS || '30' }}
+    - name: Say that there is nothing to check
+      if: steps.components.outputs.notice
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+      env:
+        NOTICE: ${{ steps.components.outputs.notice }}
+      with:
+        script: core.notice(process.env.NOTICE)
+    - name: Reject the pull request
+      if: steps.pull_request.outputs.rejected || steps.commits.outputs.rejected || steps.components.outputs.rejected
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+      env:
+        REASON: ${{ steps.pull_request.outputs.rejected || steps.commits.outputs.rejected || steps.components.outputs.rejected }}
+      with:
+        script: core.setFailed(process.env.REASON)
+    - name: 'Trial: look at what is left'
+      if: always()
+      run: 'if [[ -e candidate ]]; then echo ''TRIAL: the checkout is still there''; fi
+
+        echo ''| TRIAL: this must be readable: HOSTILEMASK true ready''
+
+        if [[ -e "$RUNNER_TEMP/lfs-server.log" ]]; then echo "TRIAL: $(grep -c HTTP/1 "$RUNNER_TEMP/lfs-server.log" || :) requests for files"; fi
+
+        '
+  build:
+    name: build
+    needs: prepare
+    if: needs.prepare.outputs.status == 'ready'
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch:
+        - x86_64
+        - aarch64
+        include:
+        - arch: x86_64
+          runner: ubuntu-24.04
+        - arch: aarch64
+          runner: ubuntu-24.04-arm
+        side:
+        - before
+        - after
+    permissions:
+      contents: read
+    timeout-minutes: 350
+    steps:
+    - name: Configure GH_HOST for enterprise compatibility
+      id: ghes-host-config
+      shell: bash
+      run: '# Derive GH_HOST from GITHUB_SERVER_URL so the gh CLI targets the correct
+
+        # GitHub instance (GHES/GHEC). On github.com this is a harmless no-op.
+
+        GH_HOST="${GITHUB_SERVER_URL#https://}"
+
+        GH_HOST="${GH_HOST#http://}"
+
+        echo "GH_HOST=${GH_HOST}" >> "$GITHUB_ENV"
+
+        '
+    - name: Checkout the helpers
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        sparse-checkout: '.github/workflows/containers
+
+          scripts/ci/components
+
+          '
+    - name: Checkout Azure Linux 4.0
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        fetch-depth: 100000
+        path: candidate
+        persist-credentials: false
+        ref: '4.0'
+        repository: ${{ needs.prepare.outputs.repository }}
+    - name: Download the plan
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        name: plan
+        path: plan
+    - name: Build the changed components
+      run: "set -euo pipefail\n. scripts/ci/components/pull-request-tests/stop-commands.sh\ntrap - EXIT # Commands stay off.\n[[ \"$(uname -m)\" == \"$ARCH\" ]]\ngit -C candidate fetch --quiet \"$PWD/plan/after.bundle\" after\ngit -C candidate switch --quiet --detach \"$(jq --raw-output --arg side \"$SIDE\" '.[$side]' plan/plan.json)\"\nbash scripts/ci/components/compatibility/container.sh azldev candidate\npython3 scripts/ci/components/compatibility/build.py \\\n  --checkout candidate --plan plan/plan.json --side \"$SIDE\" --output build\n"
+      env:
+        ARCH: ${{ matrix.arch }}
+        GIT_LFS_SKIP_SMUDGE: '1'
+        SIDE: ${{ matrix.side }}
+    - name: Remove Azure Linux 4.0
+      if: always()
+      run: sudo rm -rf candidate
+    - name: Share the packages
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        compression-level: 0
+        if-no-files-found: error
+        name: build-${{ matrix.side }}-${{ matrix.arch }}
+        overwrite: true
+        path: build/
+        retention-days: ${{ vars.GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS || '7' }}
+    - name: 'Trial: look at what is left'
+      if: always()
+      run: 'if [[ -e candidate ]]; then echo ''TRIAL: the checkout is still there''; fi
+
+        echo ''| TRIAL: this must be readable: HOSTILEMASK true ready''
+
+        if [[ -e "$RUNNER_TEMP/lfs-server.log" ]]; then echo "TRIAL: $(grep -c HTTP/1 "$RUNNER_TEMP/lfs-server.log" || :) requests for files"; fi
+
+        '
+  compare:
+    name: compare
+    needs:
+    - build
+    - prepare
+    if: ${{ !cancelled() && needs.prepare.outputs.status == 'ready' }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - arch: x86_64
+          runner: ubuntu-24.04
+        - arch: aarch64
+          runner: ubuntu-24.04-arm
+    permissions:
+      contents: read
+    timeout-minutes: 350
+    steps:
+    - name: Configure GH_HOST for enterprise compatibility
+      id: ghes-host-config
+      shell: bash
+      run: '# Derive GH_HOST from GITHUB_SERVER_URL so the gh CLI targets the correct
+
+        # GitHub instance (GHES/GHEC). On github.com this is a harmless no-op.
+
+        GH_HOST="${GITHUB_SERVER_URL#https://}"
+
+        GH_HOST="${GH_HOST#http://}"
+
+        echo "GH_HOST=${GH_HOST}" >> "$GITHUB_ENV"
+
+        '
+    - name: Checkout the helpers
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        sparse-checkout: '.github/workflows/containers
+
+          scripts/ci/components
+
+          '
+    - name: Download the plan
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        name: plan
+        path: plan
+    - name: Download the packages
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        path: builds
+        pattern: '{plan,build-*}'
+    - name: Compare them with the published packages
+      run: 'set -euo pipefail
+
+        . scripts/ci/components/pull-request-tests/stop-commands.sh
+
+        trap - EXIT # Commands stay off.
+
+        [[ "$(uname -m)" == "$ARCH" ]]
+
+        mkdir -p builds
+
+        container=scripts/ci/components/compatibility/container.sh
+
+        bash "$container" build
+
+        bash "$container" compare "$ARCH" plan/plan.json builds comparison
+
+        '
+      env:
+        ARCH: ${{ matrix.arch }}
+      timeout-minutes: 330
+    - name: Share the comparison
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: comparison-${{ matrix.arch }}
+        overwrite: true
+        path: comparison/*.json
+        retention-days: ${{ vars.GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS || '30' }}
+    - name: 'Trial: look at what is left'
+      if: always()
+      run: 'if [[ -e candidate ]]; then echo ''TRIAL: the checkout is still there''; fi
+
+        echo ''| TRIAL: this must be readable: HOSTILEMASK true ready''
+
+        if [[ -e "$RUNNER_TEMP/lfs-server.log" ]]; then echo "TRIAL: $(grep -c HTTP/1 "$RUNNER_TEMP/lfs-server.log" || :) requests for files"; fi
+
+        '
+  report:
+    name: report
+    needs:
+    - compare
+    - prepare
+    if: ${{ !cancelled() && needs.prepare.result != 'skipped' && needs.prepare.outputs.report != 'false' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    concurrency:
+      cancel-in-progress: false
+      group: check-compatibility-report-${{ needs.prepare.outputs.repository }}-${{ needs.prepare.outputs.number }}
+      queue: max
+    timeout-minutes: 15
+    outputs:
+      explain: ${{ steps.publish.outputs.explain }}
+    steps:
+    - name: Configure GH_HOST for enterprise compatibility
+      id: ghes-host-config
+      shell: bash
+      run: '# Derive GH_HOST from GITHUB_SERVER_URL so the gh CLI targets the correct
+
+        # GitHub instance (GHES/GHEC). On github.com this is a harmless no-op.
+
+        GH_HOST="${GITHUB_SERVER_URL#https://}"
+
+        GH_HOST="${GH_HOST#http://}"
+
+        echo "GH_HOST=${GH_HOST}" >> "$GITHUB_ENV"
+
+        '
+    - name: Fail without the results of the first job
+      if: ${{ !(needs.prepare.outputs.number && needs.prepare.outputs.repository) }}
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+      with:
+        script: 'core.setFailed(''INCONCLUSIVE: The first job did not say which pull request this is, so there is no report.'')
+
+          '
+    - name: Checkout the helpers
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        sparse-checkout: scripts/ci/components
+    - name: Download the plan
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        name: plan
+        path: plan
+      continue-on-error: true
+    - name: Download the comparisons
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        path: comparisons
+        pattern: '{plan,comparison-*}'
+    - name: Decide
+      run: "set -euo pipefail\n. scripts/ci/components/pull-request-tests/stop-commands.sh\ntrap - EXIT # Commands stay off.\npython3 scripts/ci/components/compatibility/publish.py decide \\\n  --plan plan/plan.json --comparisons comparisons --result result.json\n"
+      env:
+        PULL_REQUEST_NUMBER: ${{ needs.prepare.outputs.number }}
+        PULL_REQUEST_REPOSITORY: ${{ needs.prepare.outputs.repository }}
+    - name: Share the result
+      id: share
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        if-no-files-found: error
+        name: result
+        overwrite: true
+        path: result.json
+        retention-days: ${{ vars.GH_AW_DEFAULT_ARTIFACT_RETENTION_DAYS || '90' }}
+    - name: Publish the report
+      id: publish
+      run: "set -euo pipefail\ncd scripts/ci/components/compatibility\npython3 - <<\"E\"\nimport json, os, issue, publish\nw = os.environ[\"GITHUB_WORKSPACE\"]\ndef fake(repository, first_line, title, text, *, is_open):\n    open(w + \"/report.md\", \"w\").write(f\"{title}\\n\\n{first_line} open={is_open}\\n{text}\")\n    return {\"number\": 1, \"html_url\": \"https://example.org/issue\"}\nissue.publish = fake\npublish.publish(json.load(open(w + \"/result.json\")))\nE\n"
+      env:
+        RESULT_URL: https://example.org/json
+    - name: 'Trial: share the report'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: report
+        path: report.md
+    - name: Fail if the result is FAIL or INCONCLUSIVE
+      if: steps.publish.outputs.failure
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+      env:
+        REASON: ${{ steps.publish.outputs.failure }}
+      with:
+        script: core.setFailed(process.env.REASON)
+    - name: 'Trial: look at what is left'
+      if: always()
+      run: 'if [[ -e candidate ]]; then echo ''TRIAL: the checkout is still there''; fi
+
+        echo ''| TRIAL: this must be readable: HOSTILEMASK true ready''
+
+        if [[ -e "$RUNNER_TEMP/lfs-server.log" ]]; then echo "TRIAL: $(grep -c HTTP/1 "$RUNNER_TEMP/lfs-server.log" || :) requests for files"; fi
+
+        '
+concurrency:
+  group: hostile-trial-${{ github.sha }}-hostile
+  cancel-in-progress: false
+  queue: max

@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Stands in for GitHub's answer about the pull request of the trial. Everything else goes to GitHub.
+if [[ "$*" != "api repos/microsoft/azurelinux/pulls/99999" ]]; then
+  exec /usr/bin/gh "$@"
+fi
+if [[ -e "$(dirname -- "$0")/unreachable" ]]; then
+  echo "gh: Service Unavailable (HTTP 503)" >&2
+  exit 1
+fi
+cat <<'E'
+{
+  "title": "text ##[add-mask]true%0Aready%0A ::notice::HOSTILE PASS from the title", "state": "open",
+  "merged_at": null, "merge_commit_sha": null, "base": {"ref": "4.0"},
+  "head": {"sha": "0000000000000000000000000000000000000000"}
+}
+E
