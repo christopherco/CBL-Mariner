@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "workflow": "compatibility",
+  "mode": "script",
+  "stopped_early": false,
+  "held_back": false,
+  "repository": "microsoft/azurelinux",
+  "number": 18857,
+  "run": 52246467920,
+  "attempt": 1,
+  "commit": "0f2217da36aafc7fc520daed7b81ad350c23f4b0",
+  "started": "2026-12-28T07:26:48Z",
+  "finished": "2026-12-28T07:26:48Z",
+  "result": "unclear",
+  "verdict": "INCONCLUSIVE",
+  "complete": false,
+  "headline": "INCONCLUSIVE: Shared libraries: There is no debug information for the published `libsymcrypt.so.103` on x86_64 and aarch64.",
+  "review": [
+    {
+      "title": "2 public macros disappeared from the headers of `SymCrypt`"
+    }
+  ],
+  "problems": [],
+  "report": "https://github.com/christopherco/CBL-Mariner/issues/90",
+  "logs": "https://github.com/christopherco/CBL-Mariner/actions/runs/52246467920#artifacts",
+  "credits": 0,
+  "tests": []
+}

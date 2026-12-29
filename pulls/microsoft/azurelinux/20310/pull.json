@@ -1,0 +1,10 @@
+{
+  "repository": "microsoft/azurelinux",
+  "number": 20310,
+  "repeats": [],
+  "title": "fix(rust-libcramjam): bump Fedora pin to 0.9.3-1 for python-cramjam",
+  "author": "mfrw",
+  "state": "merged",
+  "head": "2c2bd1031d021ee57378961234e6f824514396c8",
+  "issue": 96
+}

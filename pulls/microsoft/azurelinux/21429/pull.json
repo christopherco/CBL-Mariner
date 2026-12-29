@@ -1,0 +1,10 @@
+{
+  "repository": "microsoft/azurelinux",
+  "number": 21429,
+  "repeats": [],
+  "title": "[AutoPR- Security] Patch gawk for CVE-2026-40467 [HIGH]",
+  "author": "azurelinux-ci-jwt-app[bot]",
+  "state": "open",
+  "head": "b4b3cf6a8ce44b64b53abb860b628ea150641f94",
+  "issue": null
+}
