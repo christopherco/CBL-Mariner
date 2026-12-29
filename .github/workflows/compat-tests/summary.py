@@ -166,6 +166,18 @@ def summarize_data(tasks: list[dict[str, Any]]) -> dict[str, Any]:
     return result
 
 
+def summarize_questions(tasks: list[dict[str, Any]]) -> dict[str, Any]:
+    """Pass on what the scripts say."""
+    answers = {}
+    for task in tasks:
+        found = read(RESULTS / "tasks" / f"{task['id']}.json") or {"problems": ["The job did not finish."]}
+        problems = found["problems"] + ([] if found.get("numbers") else ["There is no answer."])
+        keys = ("numbers", "number_of_hits", "hits")
+        answers[task["question"]] = {"complete": not problems, "problems": problems}
+        answers[task["question"]] |= {key: found[key] for key in keys if key in found}
+    return {"complete": all(answer["complete"] for answer in answers.values()), "answers": answers}
+
+
 def summarize_libraries(tasks: list[dict[str, Any]]) -> dict[str, Any]:
     """Summarize what the check says about the libraries of many updates, and what only plain abidiff says."""
     problems, missing, results, unseen, failed = [], [], Counter(), {}, {}
@@ -200,6 +212,7 @@ SUMMARIES = {
     "unit": summarize_unit,
     "metadata": summarize_data,
     "libraries": summarize_libraries,
+    "questions": summarize_questions,
 }
 
 
@@ -289,12 +302,27 @@ def page_of_libraries(part: dict[str, Any]) -> list[str]:
     return lines
 
 
+def page_of_questions(part: dict[str, Any]) -> list[str]:
+    """List the answers of the scripts."""
+    lines = []
+    for name, answer in part["answers"].items():
+        lines += [f"### {name}{'' if answer['complete'] else ': NOT COMPLETE'}", "", *bullets(answer["problems"])]
+        lines += [f"- {key}: **{number}**" for key, number in answer.get("numbers", {}).items()]
+        lines += [
+            f"- {cell(hit if isinstance(hit, str) else ', '.join(f'{key}: {value}' for key, value in hit.items()))}"
+            for hit in answer.get("hits", [])
+        ]
+        lines.append("")
+    return lines
+
+
 PAGES = {
     "replays": page_of_replays,
     "headers": page_of_data,
     "unit": page_of_unit,
     "metadata": page_of_data,
     "libraries": page_of_libraries,
+    "questions": page_of_questions,
 }
 
 

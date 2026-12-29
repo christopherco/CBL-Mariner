@@ -12,7 +12,7 @@ on:
         description: "Commit or branch to compare the headers and the metadata with"
         type: string
       parts:
-        description: "What to run: replays, headers, unit, metadata, libraries"
+        description: "What to run: replays, headers, unit, metadata, libraries, question:NAME"
         default: "replays headers unit metadata"
         type: string
       sources:

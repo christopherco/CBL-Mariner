@@ -25,6 +25,13 @@ gh workflow run compat-tests.yml --ref chrco-microsoft-compat-check-github-tests
 | `unit` | Runs all unit tests on both architectures. |
 | `metadata` | Does the same as `headers` for the metadata check. |
 | `libraries` | Compares the libraries of 374 updates, with plain abidiff as a second opinion. Takes hours. |
+| `question:NAME` | Runs `questions/NAME.py` over the published headers or metadata, and shows its answer. |
+
+A new question only needs a script in `questions/`. It names the data that it needs in a line
+such as `DATA: headers`, reads that from `/data`, as `collect.py` describes it, and has the code to
+test in `/code`. It writes JSON with `numbers`, `hits` and `problems` to the file in its first argument. If
+there are problems, the run is red. Because the answer is often 0, each script first tries
+examples that have to lead to a hit.
 
 ## Reading the result
 

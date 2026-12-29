@@ -20,7 +20,9 @@ KNOWN = "bind-9.18.50-6 tree-sitter-0.26.7-3 varnish-7.7.3-6 python-alembic-1.20
 # With more updates than this, some share a job.
 MAX_REPLAYS = 60
 # Increase this if the data gets another form.
-DATA = "compat-data-{part}-v1"
+DATA = "compat-data-{kind}-v1"
+# How the parts name a script in questions/, such as question:links.
+QUESTION = "question:"
 
 
 def resolve(name: str, value: str) -> str:
@@ -46,7 +48,13 @@ def source_name(text: str) -> str:
 def tasks_of(part: str, sources: list[str]) -> list[dict[str, Any]]:
     """List the jobs of a part. Without any sources, it uses its own list."""
     if part in {"headers", "metadata"}:
-        return [{"id": part, "name": part, "arch": "x86_64", "data": DATA.format(part=part)}]
+        return [{"id": part, "name": part, "arch": "x86_64", "kind": part, "data": DATA.format(kind=part)}]
+    if part.startswith(QUESTION):
+        name = part.removeprefix(QUESTION)
+        text = (HERE / "questions" / f"{name}.py").read_text(encoding="utf-8")
+        kind = re.findall(r"^DATA: (headers|metadata)$", text, re.MULTILINE)[0]
+        task = {"id": f"question-{name}", "name": f"question {name}", "part": "questions", "question": name}
+        return [{**task, "arch": "x86_64", "kind": kind, "data": DATA.format(kind=kind)}]
     if part == "libraries":
         groups = (HERE / "libraries.txt").read_text(encoding="utf-8").splitlines()
         groups = [" ".join(sources)] if sources else groups
@@ -72,15 +80,16 @@ def tasks_of(part: str, sources: list[str]) -> list[dict[str, Any]]:
 def plan() -> dict[str, str]:
     """Turn the inputs into the outputs of this job."""
     parts = re.split(r"[\s,]+", os.environ["PARTS"].strip())
-    if unknown := [part for part in parts if part not in PARTS]:
-        raise ValueError(f"there is no part {unknown[0]!r}, only {', '.join(PARTS)}")
+    known = [*PARTS, *(f"{QUESTION}{path.stem}" for path in sorted((HERE / "questions").glob("*.py")))]
+    if unknown := [part for part in parts if part not in known]:
+        raise ValueError(f"there is no part {unknown[0]!r}, only {', '.join(known)}")
     names = os.environ["SOURCES"].replace(",", " ").split()
     if names and not {"replays", "libraries"} & {*parts}:
         raise ValueError("there is a list of updates, but only the parts replays and libraries use one")
     sources = list(dict.fromkeys(map(source_name, names)))
     tasks = [
         {"part": part, "runner": RUNNERS[task["arch"]], "data": "", **task}
-        for part in PARTS
+        for part in known
         if part in parts
         for task in tasks_of(part, sources)
     ]

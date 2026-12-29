@@ -43,6 +43,7 @@ PASSED = re.compile(r"^.*\b\d+ passed\b.*$", re.MULTILINE)
 TESTS = re.compile(r"(\d+) (passed|failed|errors?|skipped|xfailed|xpassed|warnings?)\b")
 MAX_DETAIL = 300
 KEEP_DAYS = 30
+MAX_HITS = 200
 
 
 def run_logged(command: list[str], log: Path, limit: float) -> int | str:
@@ -214,7 +215,7 @@ def collect(task: dict[str, Any]) -> None:
     (DATA / "recent").unlink(missing_ok=True)
     (DATA / "collected.json").unlink(missing_ok=True)
     volumes = {f"collector/{COMPATIBILITY}": "/code:ro", str(DATA): "/data"}
-    status = subprocess.run(python("collect.py", task["part"], volumes=volumes, network=True), check=False).returncode
+    status = subprocess.run(python("collect.py", task["kind"], volumes=volumes, network=True), check=False).returncode
     if status or not (DATA / "collected.json").is_file():
         print(f"::warning::Collecting the data stopped with exit code {status}")
         return
@@ -282,6 +283,29 @@ def run_data(task: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def run_question(task: dict[str, Any]) -> dict[str, Any]:
+    """Run a script over the published data. Its answer has numbers, hits and problems."""
+    target = RESULTS / "questions" / task["question"]
+    target.mkdir(parents=True)
+    if not (DATA / "collected.json").is_file():
+        return {"problems": ["The data could not be collected completely."]}
+    problems = json.loads((DATA / "collected.json").read_text(encoding="utf-8"))["problems"]
+    volumes = {f"code/{COMPATIBILITY}": "/code:ro", str(DATA): "/data:ro", str(target): "/output"}
+    log = target / "log.txt"
+    command = python(f"questions/{task['question']}.py", "/output/answer.json", volumes=volumes, network=True)
+    status = run_logged(command, log, LIMIT)
+    show(log)
+    if status or not (target / "answer.json").is_file():
+        return {"problems": [*problems, f"The script stopped early: {status}, {end_of(log)}"]}
+    answer = json.loads((target / "answer.json").read_text(encoding="utf-8"))
+    return {
+        "numbers": answer["numbers"],
+        "number_of_hits": len(answer["hits"]),
+        "hits": answer["hits"][:MAX_HITS],
+        "problems": problems + answer["problems"],
+    }
+
+
 def run_libraries(task: dict[str, Any]) -> dict[str, Any]:
     """Compare the libraries of some updates, with plain abidiff as a second opinion."""
     target = RESULTS / "libraries"
@@ -308,7 +332,7 @@ def main() -> int:
     elif action == "collect":
         collect(task)
     else:
-        parts = {"replays": run_replays, "unit": run_unit, "libraries": run_libraries}
+        parts = {"replays": run_replays, "unit": run_unit, "libraries": run_libraries, "questions": run_question}
         result = parts.get(task["part"], run_data)(task)
         result["seconds"] = round(time.time() - float(os.environ["STARTED"]))
         (RESULTS / "tasks").mkdir(parents=True)
