@@ -40,7 +40,9 @@ case "$*" in
   "api repos/owner/fork/actions/artifacts?name=build&"*) echo 2 ;;
   "api repos/owner/fork/actions/runs/2")
     echo '{"workflow_id": 3, "event": "e", "repository": {"id": 4}, "head_repository": {"id": 4}}' ;;
-  "run download 2 --name build --dir reused") cp --recursive result reused ;;
+  "run download 2 --name build --dir reused")
+    cp --recursive result reused
+    exit "${DOWNLOAD_STATUS:-0}" ;;
   *) exit 1 ;;
 esac
 """
@@ -118,3 +120,12 @@ def test_packages_are_used_again_only_if_the_build_would_be_the_same(
     command = ["bash", str(HELPERS / "reuse-build.sh"), "build", "reused", *components.split()]
     assert subprocess.run(command, check=False).returncode == expected, "0 means that the packages are used"
     assert Path("reused/packages/base/foo.rpm").exists() == (expected == 0), "nothing may stay behind otherwise"
+
+
+@pytest.mark.usefixtures("result")
+def test_a_download_that_breaks_off_leaves_nothing_behind(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never add files of an earlier build to a new one."""
+    monkeypatch.setenv("DOWNLOAD_STATUS", "1")
+    command = ["bash", str(HELPERS / "reuse-build.sh"), "build", "reused", "foo"]
+    assert subprocess.run(command, check=False).returncode == 1, "the packages have to be built"
+    assert not Path("reused").exists()
