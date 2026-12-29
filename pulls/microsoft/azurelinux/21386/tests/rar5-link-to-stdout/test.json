@@ -1,0 +1,11 @@
+{
+  "position": 26,
+  "reason": "Writes upstream's small RAR5 sample with a file and a hard link to standard output, because the update changed the function that writes entries there. The sample holds 5 bytes of data.",
+  "minutes": 20,
+  "fresh": false,
+  "reboot": false,
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ]
+}

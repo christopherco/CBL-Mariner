@@ -1,0 +1,11 @@
+{
+  "position": 23,
+  "reason": "Backs up a Samba share with smbclient -Tc and restores it with -Tx, because the Samba client uses libarchive for this and no other test covers it.",
+  "minutes": 25,
+  "fresh": false,
+  "reboot": false,
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ]
+}
