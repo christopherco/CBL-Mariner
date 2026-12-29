@@ -1,0 +1,11 @@
+{
+  "repository": "microsoft/azurelinux",
+  "number": 20926,
+  "repeats": [],
+  "title": "[AutoPR- Security] Patch python-jupytext for CVE-2026-139849, CVE-2026-141997, CVE-2026-138265, CVE-2026-149495, CVE-2026-151513, CVE-2026-155438, CVE-2026-141996 [HIGH]",
+  "author": "azurelinux-ci-jwt-app[bot]",
+  "state": "open",
+  "head": "af255cc31822eb8bd3c26fe34f25af5db271ffc0",
+  "trusted": true,
+  "issue": 112
+}
