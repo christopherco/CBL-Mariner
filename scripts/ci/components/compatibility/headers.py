@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 
 import declarations
 import preprocessor
-from declarations import ACCESS, CLOSE, FALSE, OFF, ON, OPEN, UNKNOWN, Condition, Definition, ends_member
+from declarations import ACCESS, CLOSE, FALSE, OFF, ON, OPEN, TYPE_WORDS, UNKNOWN, Condition, Definition, ends_member
 from metadata import normalizer
 from packages import counted
 from preprocessor import CAST, INT, RANKS, Macro, Number, constants, evaluate
@@ -222,6 +222,32 @@ def _enums(tokens: tuple[str, ...]) -> Iterator[tuple[int, int, tuple[str, ...]]
                 yield index, end, head
         if word in {"{", "}", ";"}:
             begin = index + 1
+
+
+def _is_reachable(tokens: tuple[str, ...], position: int) -> bool:
+    """Tell whether programs can use what is at a position in a type, and not only the class around it."""
+    hidden: list[bool] = []
+    begin = 0
+    for index, word in enumerate(tokens[:position]):
+        if word == "{":
+            # Without a word for the access, all of a class is private. A template can have that word in front too.
+            kinds = [word for word in tokens[begin:index] if word in TYPE_WORDS]
+            hidden.append(kinds[-1:] == ["class"])
+        elif word == "}" and hidden:
+            hidden.pop()
+        elif word == ":" and hidden and (access := ACCESS & {*tokens[max(begin, index - 2) : index]}):
+            hidden[-1] = "private" in access
+        if word in {"{", "}", ";"}:
+            begin = index + 1
+    return not any(hidden)
+
+
+def enumerators(tokens: tuple[str, ...]) -> set[str]:
+    """List all values of the enums in a type that programs can use, without the attributes behind their names."""
+    bodies = [tokens[start + 1 : end] for start, end, _ in _enums(tokens) if _is_reachable(tokens, start)]
+    members = (member.split(" ") for body in bodies for member in _members(("enum", "{", *body, "}"))[0])
+    # A macro can make several values, so all of it counts.
+    return {" ".join(words) if words[1:2] == ["("] else words[0] for words in members}
 
 
 # The macros in the headers of a package, by name.
@@ -561,6 +587,7 @@ class _Comparison:
             others = self.changed[entry.key[0]]
             if not entry.is_in(published[entry.item.undone]) and all(entry.key != other.key for other in others):
                 others.append(entry)
+        self.added: set[Change] = set()  # What is new in types that are otherwise the same.
         self.hidden: dict[Key, list[Entry]] = defaultdict(list)
         for entry in new.never + [entry for entry in new.everything if by_default and entry.item.hidden]:
             self.hidden[entry.key].append(entry)
@@ -575,7 +602,7 @@ class _Comparison:
             if entry.item.name and not names & {entry.key[0], entry.exact[0]} and not _is_private(entry.item)
         }
         changes |= {Change("header-added", self.packages[0].name, "", name) for name in added}
-        return changes | self._compare_linkage()
+        return changes | self.added | self._compare_linkage()
 
     def _compare_linkage(self) -> set[Change]:
         """Find functions that are no longer declared as C code. A library does not show that, only its users do."""
@@ -683,6 +710,9 @@ class _Comparison:
         variants = [variant for variant in variants if ("{" in variant.tokens) == ("{" in item.tokens)] or variants
         new = next((variant for variant in variants if not self._is_compatible(item, variant)), None)
         if new is None:
+            names = {name for variant in variants for name in enumerators(variant.tokens)} - enumerators(item.tokens)
+            text = f"a new value in {old.name}"
+            self.added |= {Change("header-added", self.packages[0].name, "", name, text) for name in names}
             return None
         detail = _describe(item, new)
         if behind:

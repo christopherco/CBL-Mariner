@@ -21,15 +21,16 @@ import rpms
 from dependencies import PUBLISHED
 from markup import code
 from problems import UnfinishedError, describe
+from rules import LIBRARY_KINDS
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
+    from pathlib import Path
 
     from inputs import Inputs
     from rules import Change, Finding
 
 SYMBOL_KINDS = {"symbol-gone", "symbol-not-default", "abi-incompatible", "abi-changed"}
-LIBRARY_KINDS = {"library-gone", "library-hidden", "library-elsewhere"}
 BATCH = 24
 # How many packages are too many to look for modules and plugins in them.
 MAX_UNLINKED = 500
@@ -41,6 +42,16 @@ UNNAMED = "libabigail does not say which of the exported symbols some of the cha
 Key = tuple[str, str]
 # The symbols that a change of types is about, for each kind of change.
 Reached = dict[str, list[libraries.Named]]
+# The packages that use some symbols, with these, and why others could not be read.
+Found = tuple[dict[str, set[str]], list[Exception]]
+
+
+def _imports(path: Path) -> dict[str, bool] | Exception:
+    """List the symbols that a package needs, or say why that did not work. The other packages count nevertheless."""
+    try:
+        return rpms.imports(path)
+    except Exception as error:  # noqa: BLE001 - The callers handle it.
+        return error
 
 
 def _has_modules(package: Any) -> bool:  # noqa: ANN401 - Such a package is from the metadata of a repository.
@@ -56,7 +67,7 @@ class Users:
         """Start without any packages, given what is different in 4.0 without the PR."""
         self.data = data
         self.packages = {package.name: package for package in data.others}
-        self.imports: dict[str, dict[str, bool]] = {}
+        self.imports: dict[str, dict[str, bool] | Exception] = {}
         self.reached: dict[tuple[str, Key], Reached | Exception] = {}
         # The libraries in which 4.0 already has other types than the published packages, and what is about these.
         self.older: dict[Key, dict[str, str]] = {}
@@ -140,15 +151,20 @@ class Users:
                 found = libraries.symbols_in(library, finding.items)
                 # If the next step fails, at least these are certain.
                 finding.symbols = sorted(set(map(elf.plain, set().union(*(named.symbols for named in found)))))
+                finding.described = finding.symbols
                 found += self._reached_by(finding.kind, key)
                 finding.unknown = "" if all(named.symbols for named in found) else UNNAMED
                 finding.is_ambiguous = not all(named.is_certain for named in found)
                 symbols = set().union(*(named.symbols for named in found))
             finding.symbols = sorted(set(map(elf.plain, symbols)))
+            kinds = library.elf.kinds
+            finding.variables = sorted({elf.plain(s) for s in symbols if kinds.get(s, "").endswith("variable")})
             if not finding.unknown and all(map(library.elf.is_outdated, symbols)):
                 finding.outdated = sorted(symbols)
-            users = self._importers(finding.subject, symbols)
+            users, errors = self._importers(finding.subject, symbols)
             finding.users = {name: sorted(set(map(elf.plain, used))) for name, used in users.items()}
+            for error in errors:
+                raise error
             if without_version := {symbol for symbol in symbols if not elf.version(symbol)}:
                 self._add_unlinked(finding, library, without_version)
 
@@ -165,7 +181,7 @@ class Users:
         if len(names) > MAX_UNLINKED:
             finding.unchecked = len(names)
         else:
-            found = self._find(sorted(names), symbols, is_linked=False)
+            found, errors = self._find(sorted(names), symbols, is_linked=False)
             published, _ = self.data.pair("after")
             for other in published.libraries:
                 if other.component == library.component and other.name != library.name:
@@ -173,6 +189,8 @@ class Users:
                         found[name] -= other.names
             finding.unlinked = sorted(name for name, used in found.items() if used)
             finding.users |= {name: sorted(found[name]) for name in finding.unlinked}
+            for error in errors:
+                raise error
 
     def _library(self, side: str, key: Key) -> libraries.Library:
         """Return a published library, or the one that a build has in its place."""
@@ -212,7 +230,7 @@ class Users:
             raise reached
         return reached
 
-    def _importers(self, library: str, symbols: set[str]) -> dict[str, set[str]]:
+    def _importers(self, library: str, symbols: set[str]) -> Found:
         """Look into the packages that need a library for the ones that import one of its symbols, and which.
 
         RPM knows which versions of symbols a package needs. For the private symbols of glibc,
@@ -227,22 +245,26 @@ class Users:
         ]
         return self._find(users, symbols, is_linked=True)
 
-    def _find(self, names: list[str], symbols: set[str], *, is_linked: bool) -> dict[str, set[str]]:
+    def _find(self, names: list[str], symbols: set[str], *, is_linked: bool) -> Found:
         """Look into packages for the ones that import one of the symbols, and which."""
         missing = [self.packages[name] for name in names if name not in self.imports]
         for start in range(0, len(missing), BATCH):
             batch = missing[start : start + BATCH]
             paths = repositories.download_packages(batch, self.data.work / "users")
             with ThreadPoolExecutor() as executor:
-                for package, imported in zip(batch, executor.map(rpms.imports, paths), strict=True):
+                for package, imported in zip(batch, executor.map(_imports, paths), strict=True):
                     self.imports[package.name] = imported
             for path in paths:
                 path.unlink()
-        found = {}
+        found, errors = {}, []
         for name in names:
-            imported = {symbol for symbol, is_loose in self.imports[name].items() if is_linked or is_loose}
+            known = self.imports[name]
+            if isinstance(known, Exception):
+                errors.append(known)
+                continue
+            imported = {symbol for symbol, is_loose in known.items() if is_linked or is_loose}
             found[name] = {symbol for symbol in symbols if imported & {symbol, elf.plain(symbol)}}
-        return {name: imported for name, imported in found.items() if imported}
+        return {name: imported for name, imported in found.items() if imported}, errors
 
     def promote(self, changes: set[Change]) -> set[Change]:
         """Count a lost private symbol like a public one if a package of another component imports it."""
@@ -253,13 +275,15 @@ class Users:
         result = set(changes)
         for library, private in sorted(lost.items()):
             try:
-                used = set().union(*self._importers(library, {change.item for change in private}).values())
+                users, errors = self._importers(library, {change.item for change in private})
             except Exception as error:  # noqa: BLE001 - The other libraries still have a result.
-                traceback.print_exc()
+                users, errors = {}, [error]
+            for error in errors:
+                traceback.print_exception(error)
                 self._add_problem(
                     f"Whether packages use the lost private symbols of {code(library)} is not clear", error
                 )
-                continue
+            used = set().union(*users.values())
             for change in private:
                 if change.item in used:
                     result.remove(change)

@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import repositories
 import rpms
 from dependencies import PUBLISHED, SOURCES, Dependencies
-from libraries import Side, find_libraries, is_wanted
+from libraries import Side, find_libraries, is_wanted, link_targets
 from packages import component_of, evr_of, version_of
 from repositories import CHANNELS
 
@@ -90,9 +90,10 @@ class Inputs:
     def add_side(self, side: str, packages: list[Package], debug: list[Path]) -> None:
         """Unpack the packages of a side."""
         result = Side(packages, self.work / "unpacked" / side, self.work / "debug" / side)
+        targets = link_targets(packages)
 
         def unpack(package: Package) -> None:
-            rpms.unpack(package.path, result.root / package.name, is_wanted(package))
+            rpms.unpack(package.path, result.root / package.name, is_wanted(package, targets))
 
         with ThreadPoolExecutor() as executor:
             list(executor.map(unpack, packages))
@@ -206,8 +207,12 @@ def _find_published(inputs: Inputs, builds: dict[str, list[Package]]) -> list[tu
         for package in newest[:1]:
             entry = {"version": version_of(package.rpm_sourcerpm), "built": package.time_build}
             inputs.versions.setdefault(name, {})[PUBLISHED] = entry
-        for _, package in repositories.newest_build(name, inputs.channels, today=True)[:1]:
-            inputs.versions.setdefault(name, {})["now"] = {"version": version_of(package.rpm_sourcerpm)}
+        today = {package.name: package for _, package in repositories.newest_build(name, inputs.channels, today=True)}
+        for package in [*today.values()][:1]:
+            ours = [p for p in builds["after"] if p.component == name and p.name in today]
+            is_older = any(rpms.is_newer(p, today[p.name]) for p in ours)
+            entry = {"version": version_of(package.rpm_sourcerpm), "is_older": is_older}
+            inputs.versions.setdefault(name, {})["now"] = entry
     inputs.add_repositories(inputs.solver, inputs.work / PUBLISHED)
     published = _newest_by_name(inputs, names)
     for side, packages in builds.items():

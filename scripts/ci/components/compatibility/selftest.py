@@ -141,6 +141,18 @@ SAMPLES = (
         before=NO_VERSIONS,
     ),
     Sample(
+        "a wider parameter in a version that is no longer the default",
+        {"symbol-added", "abi-incompatible"},
+        source=(
+            (
+                "long sum(int a, int b)",
+                """__attribute__((symver("sum@@SAMPLE_2"))) long sum_2(int a, int b) { return b + a; }
+__attribute__((symver("sum@SAMPLE_1"))) long sum_1(long a, int b)""",
+            ),
+        ),
+        versions=("SAMPLE_PRIVATE {", "SAMPLE_2 { global: sum; };\nSAMPLE_PRIVATE {"),
+    ),
+    Sample(
         "a narrower type from a system header",
         {"abi-incompatible"},
         (("widget_fill(size_t)", "widget_fill(uint32_t)"),),
