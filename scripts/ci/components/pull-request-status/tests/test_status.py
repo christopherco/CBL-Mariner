@@ -212,6 +212,17 @@ def test_repeats_that_people_start_count_too(fake: FakeGitHub, tmp_path: Path) -
     assert not status.needs_repeat(pull, []), "nobody wants it"
 
 
+@pytest.mark.parametrize(("overdue", "expected"), [("failure", "timed_out"), ("skipped", "cancelled")])
+def test_time_limit_is_nobodys_decision(fake: FakeGitHub, tmp_path: Path, overdue: str, expected: str) -> None:
+    """Try again if a job took too long, although GitHub says that the run was canceled."""
+    pull = _tested(tmp_path, repeats=[_attempt(3, conclusion=None)])
+    fake.answers["repos/owner/fork/actions/runs/8"] = _run(8, conclusion="cancelled")
+    fake.answers["repos/owner/fork/actions/runs/8/jobs"] = {"jobs": [{"name": "overdue", "conclusion": overdue}]}
+    status.follow(pull, [])
+    assert pull.info["repeats"][0]["conclusion"] == expected
+    assert status.needs_repeat(pull, []) == (expected == "timed_out")
+
+
 def test_nothing_repeats_without_tests(tmp_path: Path) -> None:
     """Do not build a pull request only to run the fixed checks."""
     pull = Pull(tmp_path, NAME, 7)
@@ -286,6 +297,25 @@ def test_issue_is_written_once(fake: FakeGitHub) -> None:
         assert _call(fake) == (0, []), "nothing has changed"
         assert pull not in fake.requests, "GitHub limits how many there can be in an hour"
     assert "The pull request is merged." in written["body"]
+
+
+@pytest.mark.parametrize("ends", [True, False])
+@pytest.mark.usefixtures("remote")
+def test_run_that_starts_this_counts_as_soon_as_it_ends(
+    fake: FakeGitHub, monkeypatch: pytest.MonkeyPatch, *, ends: bool
+) -> None:
+    """Wait for the end of a run whose last job has started this. GitHub's list can still show it as running."""
+    fake.add_issue(5, LINE)
+    path = "repos/owner/fork/actions/runs/3"
+    fake.answers[path] = _run(3, "in_progress")
+    fake.answers[f"{WORKFLOWS}/{TEST}/runs"] = {"workflow_runs": [fake.answers[path]]}
+    monkeypatch.setattr("sys.argv", ["status.py", "3"])
+    monkeypatch.setattr(status.time, "sleep", lambda _: fake.answers.update({path: _run(3)}))
+    if not ends:
+        monkeypatch.setattr(status, "END_LIMIT", 0)
+    code, [(_, written)] = _call(fake)
+    title = "✅ nothing new found: PR 7" if ends else "⚠️ not finished, running: PR 7"
+    assert (code, written["title"].startswith(title)) == (0, True)
 
 
 @pytest.mark.usefixtures("remote")
@@ -366,18 +396,23 @@ def test_repeat_finds_the_tests_that_were_just_added(
 
 
 @pytest.mark.parametrize(
-    ("changes", "is_named"),
+    ("changes", "overdue", "is_named"),
     [
-        ({"conclusion": "failure"}, True),
-        ({"conclusion": "cancelled"}, False),
-        ({"conclusion": "failure", "display_title": f"Test {NAME}#8"}, False),
-        ({"status": "in_progress"}, False),
+        ({"conclusion": "failure"}, "skipped", True),
+        ({"conclusion": "cancelled"}, "skipped", False),
+        # Nobody has canceled this one. A job took too long.
+        ({"conclusion": "cancelled"}, "failure", True),
+        ({"conclusion": "failure", "display_title": f"Test {NAME}#8"}, "skipped", False),
+        ({"status": "in_progress"}, "skipped", False),
     ],
 )
 @pytest.mark.usefixtures("remote")
-def test_broken_run_shows_on_its_issue(fake: FakeGitHub, changes: dict[str, str], *, is_named: bool) -> None:
+def test_broken_run_shows_on_its_issue(
+    fake: FakeGitHub, changes: dict[str, str], overdue: str, *, is_named: bool
+) -> None:
     """Say that a run broke off, but not that somebody canceled it."""
     fake.add_issue(5, LINE)
+    fake.answers["repos/owner/fork/actions/runs/4/jobs"] = {"jobs": [{"name": "overdue", "conclusion": overdue}]}
     fake.answers[f"{WORKFLOWS}/{TEST}/runs"]["workflow_runs"].insert(0, _run(4, **changes))
     code, [(_, written)] = _call(fake)
     assert (code, "/runs/4): started 2026-01-09 00:00 UTC, but ended" in written["body"]) == (0, is_named)
