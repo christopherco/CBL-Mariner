@@ -1,0 +1,11 @@
+{
+  "position": 10,
+  "reason": "Reads damaged archives that must be refused without a hang or crash, because the update brings many fixes for them.",
+  "minutes": 25,
+  "fresh": false,
+  "reboot": false,
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ]
+}

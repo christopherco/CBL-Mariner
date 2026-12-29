@@ -1,0 +1,11 @@
+{
+  "position": 5,
+  "reason": "bsdtar exits with an error if it leaves out a file whose name does not fit the ustar format.",
+  "minutes": 30,
+  "fresh": false,
+  "reboot": false,
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ]
+}

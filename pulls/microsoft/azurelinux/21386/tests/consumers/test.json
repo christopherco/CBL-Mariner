@@ -1,0 +1,11 @@
+{
+  "position": 18,
+  "reason": "Uses CMake, rpm2archive, ostree and osinfo-db-import, which were built with an older libarchive and load the new library.",
+  "minutes": 45,
+  "fresh": false,
+  "reboot": false,
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ]
+}

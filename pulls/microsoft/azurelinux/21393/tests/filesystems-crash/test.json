@@ -1,0 +1,11 @@
+{
+  "position": 6,
+  "reason": "The update has 47 fixes for ext4, many of them in crash recovery, and 31 for btrfs, so data must survive a crash.",
+  "minutes": 40,
+  "fresh": false,
+  "reboot": false,
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ]
+}

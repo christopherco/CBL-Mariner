@@ -1,0 +1,11 @@
+{
+  "position": 3,
+  "reason": "A program built with libarchive-devel extracts a sparse file that ends in a hole. This failed with a seek error in 3.8.8, which 3.8.9 fixed.",
+  "minutes": 30,
+  "fresh": false,
+  "reboot": false,
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ]
+}

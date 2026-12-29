@@ -1,0 +1,11 @@
+{
+  "position": 3,
+  "reason": "The update has 36 fixes for SMB, one of which lets normal users create read-only files on a mounted share.",
+  "minutes": 20,
+  "fresh": false,
+  "reboot": false,
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ]
+}

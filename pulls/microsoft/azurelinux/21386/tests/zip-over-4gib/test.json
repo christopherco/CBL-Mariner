@@ -1,0 +1,11 @@
+{
+  "position": 14,
+  "reason": "Reads a ZIP file with an entry over 4 GiB as macOS writes it, because the new version checks sizes more strictly.",
+  "minutes": 40,
+  "fresh": false,
+  "reboot": false,
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ]
+}

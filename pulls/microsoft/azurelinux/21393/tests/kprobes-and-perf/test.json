@@ -1,0 +1,11 @@
+{
+  "position": 11,
+  "reason": "The update rewrites how optimized kernel probes are switched on and off, which perf, bpftrace and other monitoring tools use.",
+  "minutes": 30,
+  "fresh": false,
+  "reboot": false,
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ]
+}

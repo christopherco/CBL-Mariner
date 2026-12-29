@@ -1,0 +1,10 @@
+{
+  "position": 9,
+  "reason": "The update has 43 fixes for KVM, many for its timers, and a new unified kernel image for VMs that nothing else has started.",
+  "minutes": 20,
+  "fresh": false,
+  "reboot": false,
+  "architectures": [
+    "x86_64"
+  ]
+}

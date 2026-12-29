@@ -1,0 +1,11 @@
+{
+  "position": 12,
+  "reason": "Checks that bsdunzip creates no symlinks to a parent directory, which the new version refuses for security.",
+  "minutes": 15,
+  "fresh": false,
+  "reboot": false,
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ]
+}

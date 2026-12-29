@@ -1,0 +1,11 @@
+{
+  "position": 2,
+  "reason": "Four bugs in cgroups, TUN devices, trace filters and io_uring that the new stable releases say they fix.",
+  "minutes": 10,
+  "fresh": false,
+  "reboot": false,
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ]
+}

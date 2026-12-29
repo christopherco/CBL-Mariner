@@ -1,0 +1,11 @@
+{
+  "position": 13,
+  "reason": "Reads a solid RAR5 archive whole and cut off, because upstream has a report of an endless loop in this version.",
+  "minutes": 15,
+  "fresh": false,
+  "reboot": false,
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ]
+}

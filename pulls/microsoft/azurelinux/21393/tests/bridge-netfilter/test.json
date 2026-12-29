@@ -1,0 +1,11 @@
+{
+  "position": 4,
+  "reason": "Container networks need iptables to filter bridged packets, and the update changes br_netfilter.",
+  "minutes": 10,
+  "fresh": false,
+  "reboot": false,
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ]
+}

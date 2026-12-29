@@ -1,0 +1,11 @@
+{
+  "position": 6,
+  "reason": "A time before 1970 with a fraction of a second survives from bsdtar to GNU tar.",
+  "minutes": 30,
+  "fresh": false,
+  "reboot": false,
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ]
+}
