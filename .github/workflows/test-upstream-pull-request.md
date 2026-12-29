@@ -505,7 +505,7 @@ Claim nothing about these, and name those that matter for this pull request as n
 Your tools run Bash scripts there as root:
 
 - `run-test` runs a script in both VMs and records the outcome for the report. If it fails
-  in both, the pull request is not the cause.
+  in both, compare why: only the same cause clears the pull request.
 - `run-command` runs a script in one VM, to look around or to investigate.
 
 A script does not stop at an error unless it says `set -e`. What it changes stays in the VM
@@ -564,8 +564,10 @@ know it, and read that file before you write the report.
      differ. `--version`, `--help` and `rpm -q` test nothing.
 
    Prefer a handful of tests that each answer a question over many shallow ones. If the change
-   fixes a bug, reproduce the bug: that test should fail with the published packages. Test
-   every component that the pull request changes, or name it as not tested.
+   fixes a bug, reproduce the bug: that test should fail with the published packages. For a
+   security fix, use upstream's own test or check the new, safe behavior. Never write an
+   exploit: the report is public, and users still have the published packages. Test every
+   component that the pull request changes, or name it as not tested.
 4. Run them on both architectures.
 5. Explain every failure, and whatever else you did not expect. Does the pull request cause
    it, do the published packages have the same problem, is the test wrong, or is it the VM?
