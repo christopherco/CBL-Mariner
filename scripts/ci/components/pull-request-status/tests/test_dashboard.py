@@ -65,6 +65,7 @@ def _table(page: dashboard.Page, title: str) -> list[list[str]]:
         ([make_record(1), CHECKED | {"commit": OLDER}], (), {}),
         ([make_record(1, commit=OLDER)], (), {"repeats": [ATTEMPT | {"conclusion": "failure"}]}),
         ([make_record(1, **STOPPED), CHECKED | {"review": [GONE]}], (), {}),
+        ([make_record(1, repository="owner/fork", number=9, commit=OLDER)], (), {}),
         ([make_record(1), CHECKED | {"review": [GONE]}], (), {"state": "merged"}),
         ([], (RUNNING,), {}),
     ],
@@ -295,6 +296,26 @@ def test_runs_are_side_by_side(tmp_path: Path) -> None:
         ["freez", "passed", dash, "FAILED", "Reason of freez Shows: It freezes"],
         ["only-arm", "skipped x86_64 passed aarch64", dash, dash, "Reason of only-arm"],
     ]
+
+
+def test_copied_run_says_what_it_was_about(tmp_path: Path) -> None:
+    """Do not show it as if it was for this pull request."""
+    copied = make_record(1, repository="owner/fork", number=9, commit=OLDER)
+    page = _page(tmp_path, copied, make_record(2, mode="repeat"))
+    agent = "Run 1 Tests chosen by an agent for pull request 9 of owner/fork"
+    assert [cells[0] for cells in _table(page, "Runs")[1:]] == ["Run 2 Repeated tests", agent]
+    assert '<a href="https://github.com/owner/fork/pull/9">' in page.text.split("<h2>Runs</h2>")[1]
+
+
+def test_compatibility_check_does_not_wait_for_tests(tmp_path: Path) -> None:
+    """Show its own result, although tests that somebody has copied have not run yet."""
+    (tmp_path / "tests/new").mkdir(parents=True)
+    (tmp_path / "tests/new/test.json").write_text('{"architectures": ["x86_64"]}', encoding="utf-8")
+    (tmp_path / "tests/new/x86_64.sh").write_text("true", encoding="utf-8")
+    page = _page(tmp_path, CHECKED)
+    assert re.findall(r'<span class="pill \w+">([^<]*)<', page.row) == ["nothing new found"]
+    assert "Not everything has finished" in _text(page.text)
+    assert "1 test has no result for this commit yet." in _text(page.text)
 
 
 class _Website(BaseHTTPRequestHandler):

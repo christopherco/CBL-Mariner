@@ -312,7 +312,8 @@ In `$RUNNER_TEMP/gh-aw/pull-request-tests/`:
 
 - `overview.md`: what is known before you start. It names the earlier runs with their commits
   and reports, builds and VMs that failed, open and fixed problems, and the outcome of the
-  fixed checks and of all repeated tests.
+  fixed checks and of all repeated tests. The first runs can be about another pull request,
+  such as an earlier update of the same package.
 - `results/<arch>/<test>/<run>/`: the script, `result.json` and complete logs of each run,
   also of the fixed checks and the repeated tests.
 - `commands/<arch>/<run>/`: the same for `run-command`.

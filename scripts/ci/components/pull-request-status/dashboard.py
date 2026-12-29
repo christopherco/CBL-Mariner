@@ -195,6 +195,9 @@ class Page:
         pull.runs = [run for run in pull.runs if run["workflow"] == subject]
         running = [run for run in self.overview.running if run["subject"] == subject]
         part = Overview(pull, running, trial=self.overview.trial)
+        if subject != "tests":
+            # It can finish before the saved tests have run.
+            part.waiting = 0
         pills = [pill(part.summary, part.result)] if part.newest else []
         pills += [pill(name, name) for name in ("outdated", "running") if name in part.labels]
         return join(pills, " ") or element("span", "not run", class_="muted")
@@ -335,7 +338,8 @@ class Page:
     def _history(self) -> Iterable[Html]:
         """List all runs, the newest first."""
         for run in reversed(self.runs):
-            kind = element("span", MODES[run["mode"]], class_="muted")
+            source = self.overview.source(run)
+            kind = element("span", MODES[run["mode"]], own(f" for {source}" if source else ""), class_="muted")
             links = [link(name, run[name.lower()]) for name in ("Report", "Logs") if run[name.lower()]]
             links.append(link("Run", f"{GITHUB}/{repository()}/actions/runs/{run['run']}"))
             cells = (

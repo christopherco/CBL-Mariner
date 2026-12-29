@@ -11,6 +11,8 @@
       tests/<name>/test.json        how to repeat it, and when: tests can depend on earlier ones
 
 Only Pull Request Status writes to this branch. The workflows that test pull requests read it.
+But a person can copy `runs/` and `tests/` of one pull request to another one, for example to
+test the next update of a package in the same way. Each run still says which one it was about.
 The texts in it are from pull requests, packages and an agent, so whoever shows them has to
 escape them.
 """

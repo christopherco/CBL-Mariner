@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 import records
 from github import repository
 from issue import TITLE_LIMIT, first_line, reference
-from markup import QUIET_HOST, inline, one_line, quiet
+from markup import QUIET_HOST, inline, one_line, pull_link, quiet
 from problems import ICONS, STATES, find, in_order, label, newest
 
 if TYPE_CHECKING:
@@ -98,8 +98,7 @@ class Overview:
         ]
         self.fixed += [(title, commit, None) for title, commit in self._fixed_breaks()]
         self.outdated = [subject for subject, run in self.newest.items() if run["commit"] != self.head]
-        # Without any run of the tests, none of them waits.
-        self.waiting = len(pull.waiting) if "tests" in self.newest else 0
+        self.waiting = len(pull.waiting)
         self._compare(fixed)
 
     def _fixed_breaks(self) -> list[tuple[str, str]]:
@@ -209,6 +208,11 @@ class Overview:
         """Link to the page of a run."""
         return f"[{text}]({QUIET_HOST}/{repository()}/actions/runs/{run})"
 
+    def source(self, run: dict[str, Any]) -> str:
+        """Link to the pull request that a run was about, if somebody has copied its results to this one."""
+        about = run["repository"], run["number"]
+        return "" if about == (self.pull.name, self.pull.number) else pull_link(*about)
+
     def _newest_commit(self) -> str:
         """Say what is known about the newest commit, if it is not the one that the results are about."""
         text = f"The pull request is now at {self._commit(self.head)}"
@@ -246,7 +250,11 @@ class Overview:
         elif about["commit"] == self.head:
             sentences = [f"{text} commit {self._commit(self.head)}, the newest one of {name}."]
         else:
-            sentences = [f"{text} commit {self._commit(about['commit'])} of {name}.", self._newest_commit()]
+            source = self.source(about)
+            where = f"{source}. This is about {name}" if source else name
+            sentences = [f"{text} commit {self._commit(about['commit'])} of {where}.", self._newest_commit()]
+        if sources := sorted({*map(self.source, self.pull.runs)} - {""}):
+            sentences.append(f"It started with the tests and results of {' and '.join(sources)}.")
         sentences += self.unfinished
         if about and about["commit"] == self.head and self.waiting:
             verb = "has" if self.waiting == 1 else "have"
@@ -357,10 +365,10 @@ class Overview:
         """List all runs, the newest first."""
         rows = [("Finished", "Run", "Commit", "Result"), ("---",) * 4]
         for run in self.pull.runs[: -LIST_LIMIT - 1 : -1]:
+            source = self.source(run)
+            what = f"{self._run(MODES[run['mode']], run['run'])}{f' for {source}' if source else ''}"
             result = self._link(f"{RESULTS[run['result']]} {inline(run['headline'], in_table=True)}", run["report"])
-            rows.append(
-                (when(run["finished"]), self._run(MODES[run["mode"]], run["run"]), self._commit(run["commit"]), result)
-            )
+            rows.append((when(run["finished"]), what, self._commit(run["commit"]), result))
         return "\n".join(f"| {' | '.join(row)} |" for row in rows)
 
     def _changes(self) -> str:
