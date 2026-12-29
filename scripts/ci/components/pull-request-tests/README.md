@@ -21,6 +21,8 @@ token. The build jobs have a token that can only read.
 
 | File | Purpose |
 | ---- | ------- |
+| `stop-commands.sh` | For scripts that print text of the pull request: keeps the runner from obeying commands in it. |
+| `checkout.sh` | Checks out a commit of the pull request. |
 | `build.sh` | Builds the components in the azldev container. A failed build is a result to report. |
 | `reuse-build.sh` | Downloads the packages that an earlier run built from the same commit in the same way. |
 | `guest-disk.sh`, `guest.Dockerfile` | Make the disk with the published packages. |

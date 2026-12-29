@@ -13,6 +13,7 @@ result="$(realpath -- "$2")"
 shift 2
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 containers=../../../../.github/workflows/containers
+. ./stop-commands.sh
 
 # reuse-build.sh compares both.
 echo "$*" > "$result/components"

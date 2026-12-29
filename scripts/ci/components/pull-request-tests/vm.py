@@ -403,7 +403,8 @@ def check(arch: str, name: str, reason: str, builds: tuple[str, ...], *, default
     details = {"name": name, "arch": arch, "reason": reason, "builds": builds, "minutes": 60, "fixed": True}
     directory = request("results", script, **details, defaults=defaults)
     results = execute(directory)
-    print(f"=== {name} on {arch}\n{summary(directory)}", flush=True)
+    outcomes = ", ".join(f"{build} {result['outcome']}" for build, result in results.items())
+    print(f"{name} on {arch}: {outcomes}", flush=True)
     return results["pull-request"]["outcome"]
 
 

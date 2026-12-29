@@ -97,13 +97,9 @@ jobs:
           base_sha="$(gh api "repos/microsoft/azurelinux/compare/4.0...$head_sha" --jq .merge_base_commit.sha)"
           printf '%s\n' "head_sha=$head_sha" "base_sha=$base_sha" | tee -a "$GITHUB_OUTPUT"
       - name: Checkout the pull request
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: microsoft/azurelinux
-          ref: ${{ steps.pull.outputs.head_sha }}
-          path: candidate
-          fetch-depth: 100000
-          persist-credentials: false
+        env:
+          HEAD_SHA: ${{ steps.pull.outputs.head_sha }}
+        run: bash scripts/ci/components/pull-request-tests/checkout.sh "$HEAD_SHA" candidate
       - name: Find the components that it changes
         id: components
         env:
@@ -111,26 +107,34 @@ jobs:
           HEAD_SHA: ${{ steps.pull.outputs.head_sha }}
         run: |
           set -euo pipefail
-          git -C candidate diff --no-ext-diff --no-textconv "$BASE_SHA" HEAD > context/pull-request.diff
-          # Files of the pull request can be symlinks that lead out of the checkout, so do
-          # not read them directly.
-          version="$(git -C candidate show HEAD:.azldev-version)"
-          containers=.github/workflows/containers
-          docker build --build-arg UID="$(id -u)" --build-arg AZLDEV_VERSION="$version" \
-            --tag localhost/azldev-runner --file "$containers/azldev-runner.Dockerfile" "$containers"
-          # This also finds components of which only the rendered spec changes.
-          docker run --rm --volume "$PWD/candidate:/workdir" --volume "$PWD/scripts/ci/components:/scripts:ro" \
-            localhost/azldev-runner bash -euc '
-              bash /scripts/compute_change_set.sh --output-dir /tmp/changes --from-commit "$1" --to-commit "$2" >&2
-              cat /tmp/changes/render-set.txt
-            ' -- "$BASE_SHA" "$HEAD_SHA" > context/components.txt
+          # The runner obeys no commands from inside these parentheses.
+          (
+            . scripts/ci/components/pull-request-tests/stop-commands.sh
+            git -C candidate diff --no-ext-diff --no-textconv "$BASE_SHA" HEAD > context/pull-request.diff
+            # Files of the pull request can be symlinks that lead out of the checkout, so do
+            # not read them directly.
+            version="$(git -C candidate show HEAD:.azldev-version)"
+            containers=.github/workflows/containers
+            docker build --build-arg UID="$(id -u)" --build-arg AZLDEV_VERSION="$version" \
+              --tag localhost/azldev-runner --file "$containers/azldev-runner.Dockerfile" "$containers"
+            # This also finds components of which only the rendered spec changes.
+            docker run --rm --volume "$PWD/candidate:/workdir" --volume "$PWD/scripts/ci/components:/scripts:ro" \
+              localhost/azldev-runner bash -euc '
+                bash /scripts/compute_change_set.sh --output-dir /tmp/changes --from-commit "$1" --to-commit "$2" >&2
+                cat /tmp/changes/render-set.txt
+              ' -- "$BASE_SHA" "$HEAD_SHA" > context/components.txt
+          )
           components="$(jq --raw-input --null-input --compact-output '[inputs]' context/components.txt)"
+          # Check the names before they get into the log.
+          if ! jq --exit-status 'all(test("^[A-Za-z0-9._+-]+$"))' <<< "$components" > /dev/null; then
+            echo '::error::A component has a name that cannot be used here.'
+            exit 1
+          fi
           echo "components=$components" | tee -a "$GITHUB_OUTPUT"
-          if ! jq --exit-status 'length > 0 and length <= 10' <<< "$components"; then
+          if ! jq --exit-status 'length > 0 and length <= 10' <<< "$components" > /dev/null; then
             echo '::error::Only pull requests that change 1 to 10 components can be tested.'
             exit 1
           fi
-          jq --exit-status 'all(test("^[A-Za-z0-9._+-]+$"))' <<< "$components"
       - name: Share the pull request
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -177,13 +181,9 @@ jobs:
           fi
       - name: Checkout the pull request
         if: steps.reuse.outputs.found != 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: microsoft/azurelinux
-          ref: ${{ needs.prepare.outputs.head_sha }}
-          path: candidate
-          fetch-depth: 100000
-          persist-credentials: false
+        env:
+          HEAD_SHA: ${{ needs.prepare.outputs.head_sha }}
+        run: bash scripts/ci/components/pull-request-tests/checkout.sh "$HEAD_SHA" candidate
       - name: Build the packages
         if: steps.reuse.outputs.found != 'true'
         env:
