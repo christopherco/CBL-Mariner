@@ -1,0 +1,11 @@
+{
+  "repository": "microsoft/azurelinux",
+  "number": 20082,
+  "repeats": [],
+  "title": "fix(python-jupytext): bump Fedora pin to 1.19.6-1 to address CVEs",
+  "author": "mfrw",
+  "state": "merged",
+  "head": "062d2c2ed57707ec93c2bee2cfb18b54c4e0ff41",
+  "trusted": true,
+  "issue": 109
+}
