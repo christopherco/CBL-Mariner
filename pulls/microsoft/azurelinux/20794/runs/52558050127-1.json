@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "workflow": "compatibility",
+  "mode": "script",
+  "stopped_early": false,
+  "held_back": false,
+  "repository": "microsoft/azurelinux",
+  "number": 20794,
+  "run": 52558050127,
+  "attempt": 1,
+  "commit": "d083c0655cdccde8d25f17e244febda109f45201",
+  "started": "2026-12-29T16:07:31Z",
+  "finished": "2026-12-29T16:07:31Z",
+  "result": "unclear",
+  "verdict": "REVIEW",
+  "complete": true,
+  "headline": "REVIEW: 2 functions of the public library `libcups.so.2` use a type that changed: `cupsUTF32ToUTF8`, `cupsUTF8ToUTF32` (and 1 more finding).",
+  "review": [
+    {
+      "title": "2 functions of the public library `libcups.so.2` use a type that changed: `cupsUTF32ToUTF8`, `cupsUTF8ToUTF32`"
+    },
+    {
+      "title": "5 public declarations changed in the headers of `cups-devel`"
+    }
+  ],
+  "problems": [],
+  "report": "https://github.com/christopherco/CBL-Mariner/issues/114#issuecomment-8191636713",
+  "logs": "https://github.com/christopherco/CBL-Mariner/actions/runs/52558050127#artifacts",
+  "credits": 0,
+  "tests": []
+}
