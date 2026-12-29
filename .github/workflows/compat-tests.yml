@@ -1,196 +1,65 @@
 name: Compatibility tests
-# Tests a commit of "Check Compatibility" on published packages. See compat-tests/README.md.
-run-name: "Compatibility tests: ${{ inputs.parts || 'push' }} for ${{ inputs.commit || github.sha }}"
+# An experiment, not for any other branch: does webkitgtk finish if the runner has a lot of swap?
+run-name: "Compatibility tests: swap experiment with webkitgtk"
 on:
   workflow_dispatch:
-    inputs:
-      commit:
-        description: "Commit or branch with the code to test"
-        required: true
-        type: string
-      compare_with:
-        description: "Commit or branch to compare the headers and the metadata with"
-        type: string
-      parts:
-        description: "What to run: replays, headers, unit, metadata, libraries, question:NAME"
-        default: "replays headers unit metadata"
-        type: string
-      sources:
-        description: "Published updates for replays and libraries, such as bind-9.18.50-6. Without any, their own lists"
-        type: string
-  # GitHub only offers to start a workflow by hand after it has run once. A push tries one small replay.
-  push:
-    branches: [chrco-microsoft-compat-check-github-tests]
-    paths: [".github/workflows/compat-tests.yml", ".github/workflows/compat-tests/**"]
-
 permissions:
   contents: read
-
-concurrency:
-  group: compat-tests-${{ github.run_id }}
-
 jobs:
-  plan:
-    name: Plan
+  swap:
+    name: ${{ matrix.variant }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    outputs:
-      commit: ${{ steps.plan.outputs.commit }}
-      compare_with: ${{ steps.plan.outputs.compare_with }}
-      problem: ${{ steps.plan.outputs.problem }}
-      tasks: ${{ steps.plan.outputs.tasks }}
-    steps:
-      - name: Checkout the tests
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: .github/workflows/compat-tests
-          persist-credentials: false
-      - name: Plan the jobs
-        id: plan
-        env:
-          COMMIT: ${{ inputs.commit || 'f9ed823062ade22147962b442b68cd897758be48' }}
-          COMPARE_WITH: ${{ inputs.compare_with }}
-          GH_TOKEN: ${{ github.token }}
-          PARTS: ${{ inputs.parts || 'replays' }}
-          SOURCES: ${{ github.event_name == 'push' && 'python-alembic-1.20.0-2' || inputs.sources }}
-        run: python3 .github/workflows/compat-tests/plan.py
-
-  # All parts share this job, because the limit for parallel jobs only applies to one matrix.
-  test:
-    name: ${{ matrix.name }}
-    needs: [plan]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 350
+    timeout-minutes: 355
     strategy:
       fail-fast: false
-      max-parallel: 7
       matrix:
-        include: ${{ fromJSON(needs.plan.outputs.tasks) }}
-    env:
-      TASK: ${{ toJSON(matrix) }}
+        variant: [swap-only, swap-without-time-limits, swap-one-library-at-a-time]
     steps:
-      - name: Take the time
-        run: echo "STARTED=$(date +%s)" >> "$GITHUB_ENV"
-      - name: Checkout the tests
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: .github/workflows/compat-tests
-          persist-credentials: false
-      - name: Checkout the code to test
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.plan.outputs.commit }}
-          path: code
+          ref: f9ed823062ade22147962b442b68cd897758be48
           sparse-checkout: |
             .github/workflows/containers
             scripts/ci/components
           persist-credentials: false
-      - name: Checkout the code to compare it with
-        if: matrix.data && needs.plan.outputs.compare_with
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.plan.outputs.compare_with }}
-          path: other
-          sparse-checkout: scripts/ci/components/compatibility
-          persist-credentials: false
-      # What gets collected must not depend on the code to test.
-      - name: Checkout the code that collects the data
-        if: matrix.data
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: f9ed823062ade22147962b442b68cd897758be48
-          path: collector
-          sparse-checkout: scripts/ci/components/compatibility
-          persist-credentials: false
-      - name: Build the image
-        run: python3 .github/workflows/compat-tests/run.py image
-      - name: Look for the data of earlier runs
-        if: matrix.data
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 .github/workflows/compat-tests/run.py restore
-      - name: Collect what is new
-        id: collect
-        if: matrix.data
-        run: python3 .github/workflows/compat-tests/run.py collect
-      - name: Keep the data for later runs
-        if: matrix.data && steps.collect.outputs.changed
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ matrix.data }}
-          path: data.tar.zst
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 90
-      - name: Run
-        run: python3 .github/workflows/compat-tests/run.py run
-      - name: Share the results
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: task-${{ matrix.id }}
-          path: results/
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 30
-
-  summary:
-    name: Summary
-    needs: [plan, test]
-    if: ${{ always() }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - name: Checkout the tests
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: .github/workflows/compat-tests
-          persist-credentials: false
-      - name: Checkout the tested code
-        if: needs.plan.outputs.tasks
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.plan.outputs.commit }}
-          path: code
-          sparse-checkout: scripts/ci/components/compatibility
-          persist-credentials: false
-      # What is missing did not finish, and the summary says so.
-      - name: Download the results
-        continue-on-error: true
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: task-*
-          path: results
-          merge-multiple: true
-      - name: Summarize
-        id: summarize
-        env:
-          COMMIT: ${{ needs.plan.outputs.commit }}
-          COMPARE_WITH: ${{ needs.plan.outputs.compare_with }}
-          PROBLEM: ${{ needs.plan.outputs.problem }}
-          TASKS: ${{ needs.plan.outputs.tasks }}
-        run: python3 .github/workflows/compat-tests/summary.py
-      - name: Share the summary
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: summary
-          path: summary.json
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 90
-      - name: Share the complete reports of the replays
-        if: ${{ !cancelled() && hashFiles('reports/**') }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: reports
-          path: reports/
-          overwrite: true
-          retention-days: 90
-      - name: Fail if something did not finish or a unit test failed
-        if: steps.summarize.outputs.failure
-        env:
-          REASON: ${{ steps.summarize.outputs.failure }}
+      - name: Add 48 GB of swap
         run: |
-          echo "::error::$REASON"
-          exit 1
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h; free -g; swapon --show
+          sudo fallocate -l 48G /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+          free -g; df -h /
+      - name: Change the copy of the check
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          set -euo pipefail
+          cd scripts/ci/components/compatibility
+          sed -i 's/--memory-swap "$memory"/--memory-swap -1/' container.sh
+          [[ "$VARIANT" == swap-only ]] || sed -i 's/^TIMEOUT = 60 \* 60$/TIMEOUT = 330 * 60/' libraries.py
+          [[ "$VARIANT" != swap-one* ]] || sed -i 's/ThreadPoolExecutor(max_workers=2)/ThreadPoolExecutor(max_workers=1)/' libraries.py
+          git diff
+          bash container.sh build > "$RUNNER_TEMP/build.log" 2>&1
+      - name: Replay
+        run: |
+          set -uo pipefail
+          mkdir -p out
+          (while sleep 20; do
+            echo "$(date +%s) $(free -m | awk '/^Mem:/ {m=$3} /^Swap:/ {s=$3} END {print m, s}') $(ps -eo rss=,etimes=,comm= --sort=-rss | awk '$3 ~ /^abi/ {printf "%s:%dMB:%ss ", $3, $1/1024, $2}')"
+          done > out/memory.txt) &
+          sampler=$!
+          start=$SECONDS; status=0
+          timeout 335m bash scripts/ci/components/compatibility/container.sh replay webkitgtk-2.54.2-2.azl4.src.rpm replay > out/replay.log 2>&1 || status=$?
+          kill "$sampler"
+          echo "exit code $status after $((SECONDS - start)) seconds" | tee out/status.txt
+          cp replay/result.json replay/transactions.json out/ || true
+          grep ' seconds$' out/replay.log || true
+          jq -r '.checks | to_entries[] | "\(.key): \(.value.findings | length) findings, \(.value.unfinished | length) unfinished"' out/result.json || true
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.variant }}
+          path: out/
