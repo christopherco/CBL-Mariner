@@ -75,6 +75,8 @@ OUTCOMES = {
     "published": (OUTCOME, None),
     "level": re.compile("failed|unknown|known|passed"),
     "log": ADDRESS,
+    # The version of the script. The build has none, and the first runs did not note it.
+    "script": (re.compile("[0-9a-f]{64}"),),
 }
 # If the same test ended differently in the same run, that comes with the result that counts.
 RESULT = OUTCOMES | {"unstable": (OUTCOMES,)}
@@ -94,6 +96,8 @@ RECORD = {
     "result": re.compile("problems|unclear|passed"),
     "verdict": str,
     "complete": bool,
+    # The architectures that could not be tested. The first runs did not note that.
+    "untested": ([re.compile("x86_64|aarch64")],),
     "headline": str,
     "review": [{"title": str}],
     "problems": [{"title": str, "url": ADDRESS, "tests": [NAME]}],

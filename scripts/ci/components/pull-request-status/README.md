@@ -38,8 +38,9 @@ Each call handles everything that is new:
 
 ## Rules
 
-- **Problems:** a problem of the tests is open until all tests that show it pass. Those of the
-  compatibility check are what its newest run has proven.
+- **Problems:** a problem of the tests is open until all tests that show it pass, wherever they
+  failed because of the pull request. Those of the compatibility check are what its newest run
+  has proven.
 - **Order:** results for the newest commit count most, then those of the tests that started last.
   A slow run for an old commit can finish after one for a newer commit.
 - **Agents that stop early,** or whose text is held back: their scripts are not saved. So their
@@ -53,9 +54,12 @@ Each call handles everything that is new:
   has replaced them. They change nothing else. If somebody canceled one, it is left out.
 - **Outdated:** the newest run of a workflow is about another commit than the newest one of the
   pull request. The compatibility check does not repeat by itself.
-- **Repeats:** each new commit is tested once, with a second attempt an hour later if that does
-  not finish. If somebody cancels the run, that is final. If an agent adds tests for an
-  older commit in the meantime, they are repeated once more.
+- **Repeats:** the tests repeat until the newest version of each of them has a result for the
+  newest commit. It does not matter which run delivers that. So they also repeat if an agent adds
+  or corrects a test while it is busy with an older commit. After two runs that leave a test
+  without a result, nothing repeats anymore. There is at least an hour between these two, because
+  an outage can last. If somebody cancels a repeat, that is final for this commit. All of this
+  also applies to repeats that somebody has started by hand.
 - **Trust:** new commits only get tested by themselves if everybody who can push to the branch
   is trusted. So the branch has to be in the repository that the pull request targets, or in one
   of its author, who is the owner of this repository or named in the variable `TRUSTED_AUTHORS`.

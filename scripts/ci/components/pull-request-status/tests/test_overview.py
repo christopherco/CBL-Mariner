@@ -137,7 +137,8 @@ def test_newest_commit_is_accounted_for(tmp_path: Path) -> None:
     run = make_record(1, commit=OLDER)
     assert "and its tests are running." in _overview(tmp_path, run, running=(REPEATING,)).body
     assert "which nobody has tested yet." in _overview(tmp_path, run).body
-    failed: dict[str, Any] = {"started": "2026-01-03T01:00:00Z", "conclusion": "failure"}
+    times = {"started": "2026-01-03T01:00:00Z", "ended": "2026-01-03T02:00:00Z"}
+    failed: dict[str, Any] = {**times, "conclusion": "failure"}
     attempts = [failed | {"run": run, "commit": commit} for run, commit in ((6, OLDER), (7, HEAD), (8, HEAD))]
     broken = tuple(_broken(attempt["run"], "repeat") for attempt in attempts)
     text = _overview(tmp_path, run, repeats=attempts, broken=broken).body
@@ -161,6 +162,19 @@ def test_problems_lead_to_their_logs(tmp_path: Path) -> None:
     assert sections["Old bugs"].endswith("\n\n- [`old`](https://example.org/old): Reason of old")
     assert "For a person to judge" not in sections, "empty sections are left out"
     assert sections["All runs"].index("2026-01-02") < sections["All runs"].index("2026-01-01"), "the newest first"
+
+
+def test_fixed_problem_can_leave_an_old_bug(tmp_path: Path) -> None:
+    """Say that it is fixed, although its test still fails with both builds on the other architecture."""
+    described = {"title": "It crashes", "url": "", "tests": ["a", "b"]}
+    tests = [make_test("a", "failed", "known"), make_test("b", "failed", "passed")]
+    first = make_record(1, commit=OLDER, problems=[described], tests=tests)
+    tests = [make_test("a", "passed", "known"), make_test("b", "passed", "passed")]
+    overview = _overview(tmp_path, first, make_record(2, mode="repeat", tests=tests))
+    assert "**Nothing new was found, 1 problem fixed** in" in overview.body
+    assert _section(overview.body, "Fixed problems").startswith("- It crashes: fixed since [`aaaaaaaaaa`](")
+    old = _section(overview.body, "Old bugs")
+    assert old.endswith(" What they check:\n\n- [`a`](https://example.org/a): Reason of a"), "and not b, which passes"
 
 
 def _section(body: str, title: str) -> str:
@@ -313,17 +327,22 @@ def test_person_has_to_start_what_is_not_trusted(tmp_path: Path, monkeypatch: py
     """Say what to do with a new commit that nothing tests by itself."""
     monkeypatch.setattr(records, "REPEAT", tmp_path / "repeat.yml")
     records.REPEAT.touch()
+    changes = "[the changes](https://redirect.github.com/microsoft/azurelinux/pull/7/files)"
+    run = make_record(1, commit=OLDER)
+    text = _overview(tmp_path, run, trusted=False).body
+    assert f"**look at {changes} first**, then start [Test Upstream Pull Request](" in text, "no test was saved"
     (tmp_path / "tests/new").mkdir(parents=True)
     (tmp_path / "tests/new/test.json").write_text("{}", encoding="utf-8")
-    changes = "[the changes](https://redirect.github.com/microsoft/azurelinux/pull/7/files)"
     start = "[Repeat Pull Request Tests](https://redirect.github.com/owner/fork/actions/workflows/repeat.yml)"
     order = f"**look at {changes} first**, then start {start} with the number 7."
-    run = make_record(1, commit=OLDER)
     text = _overview(tmp_path, run, trusted=False).body
     assert order in text
     assert "by themselves" not in text
     assert order not in _overview(tmp_path, run).body, "Pull Request Status will start it"
     assert order not in _overview(tmp_path, make_record(1), trusted=False).body, "it has been tested"
+    warning = f"**Look at {changes} before you start anything.**"
+    assert warning in _overview(tmp_path, _checked("passed"), trusted=False).body, "that check runs nothing"
+    assert warning not in _overview(tmp_path, _checked("passed")).body
 
 
 def test_repeats_are_only_promised_if_there_are_any(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

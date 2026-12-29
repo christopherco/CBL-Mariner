@@ -89,6 +89,8 @@ class Overview:
         self.review += [
             (f"{problem.title}. {UNCONFIRMED}", log) for problem in unconfirmed for log in problem.tests.values()
         ]
+        # An old bug can be left where the pull request was not to blame.
+        fixed += [problem for problem in self.old if problem.is_fixed]
         # Their titles, and since which commit they are.
         # The compatibility check can use the same title, so a problem of the tests comes with it.
         self.fixed: list[tuple[str, str, Problem | None]] = [
@@ -212,11 +214,11 @@ class Overview:
         attempts = self.pull.attempts
         if not attempts:
             text += ", which nobody has tested yet."
-            if self.is_open and not self.pull.info.get("trusted") and self.pull.tests and records.REPEAT.exists():
-                changes = f"[the changes]({QUIET_HOST}/{self.pull.name}/pull/{self.pull.number}/files)"
+            if self.is_open and not self.pull.info.get("trusted"):
+                workflow = self._repeat() if self.pull.tests and records.REPEAT.exists() else self._test()
                 text += (
-                    f" Somebody has to start that by hand: **look at {changes} first**, "
-                    f"then start {self._repeat()} with the number {self.pull.number}."
+                    f" Somebody has to start that by hand: **look at {self._changes()} first**, "
+                    f"then start {workflow} with the number {self.pull.number}."
                 )
             return text
         links = " and ".join(self._run(f"attempt {index}", entry["run"]) for index, entry in enumerate(attempts, 1))
@@ -358,26 +360,38 @@ class Overview:
             )
         return "\n".join(f"| {' | '.join(row)} |" for row in rows)
 
+    def _changes(self) -> str:
+        """Link to what the pull request changes."""
+        return f"[the changes]({QUIET_HOST}/{self.pull.name}/pull/{self.pull.number}/files)"
+
     def _repeat(self) -> str:
         """Link to the workflow that repeats the tests."""
         page = f"{QUIET_HOST}/{repository()}/actions/workflows/{records.REPEAT.name}"
         return f"[Repeat Pull Request Tests]({page})"
 
+    def _test(self) -> str:
+        """Link to the workflow in which an agent chooses tests."""
+        page = f"{QUIET_HOST}/{repository()}/actions/workflows/test-upstream-pull-request.lock.yml"
+        return f"[Test Upstream Pull Request]({page})"
+
     def _again(self) -> str:
         """Say how to run the tests again."""
-        actions = f"{QUIET_HOST}/{repository()}/actions/workflows"
-        test = f"[Test Upstream Pull Request]({actions}/test-upstream-pull-request.lock.yml)"
+        is_trusted = self.pull.info.get("trusted")
         text = (
-            f"- To let an agent look for new problems, start {test} with the number {self.pull.number}. After the "
-            "build, that takes from 20 minutes to two hours, and up to 500 AI credits."
+            f"- To let an agent look for new problems, start {self._test()} with the number {self.pull.number}. After "
+            "the build, that takes from 20 minutes to two hours, and up to 500 AI credits."
         )
         if self.is_open and self.pull.tests and records.REPEAT.exists():
             text += (
                 f"\n- After a new commit, the tests of the earlier runs repeat by themselves, without AI. "
                 f"{self._repeat()} starts that by hand."
-                if self.pull.info.get("trusted")
-                else f"\n- {self._repeat()} repeats the tests of the earlier runs with the newest commit, without AI. "
-                "For this pull request, a person has to start that after looking at the changes."
+                if is_trusted
+                else f"\n- {self._repeat()} repeats the tests of the earlier runs with the newest commit, without AI."
+            )
+        if self.is_open and not is_trusted:
+            text = (
+                f"- **Look at {self._changes()} before you start anything.** Nothing starts by itself here, because "
+                f"not everybody who can push to this branch is known to be trusted.\n{text}"
             )
         return text
 
@@ -396,10 +410,12 @@ class Overview:
     @property
     def body(self) -> str:
         """The text of the issue."""
+        tests = newest(self.pull.runs, self.head)
         old = [
-            f"- {self._link(f'`{name}`', log)}: {inline(problem.reason or '')}"
+            f"- {self._link(f'`{name}`', log)}: {inline(tests[name]['reason'])}"
             for problem in self.old
             for name, log in problem.tests.items()
+            if any(result["level"] == "known" for result in tests[name]["results"].values())
         ]
         fixed = [f"- {inline(title)}: fixed since {self._commit(commit)}" for title, commit, _ in self.fixed]
         logs = [f" ({self._link('log', log)})" if log else "" for _, log in self.review]

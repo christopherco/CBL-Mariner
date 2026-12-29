@@ -8,7 +8,7 @@ import subprocess
 from typing import TYPE_CHECKING
 
 import pytest
-from data import Data, Pull
+from data import MAX_MINUTES, Data, Pull
 from samples import both, make_record, make_test
 
 if TYPE_CHECKING:
@@ -88,11 +88,25 @@ def test_each_architecture_keeps_its_own_script(tmp_path: Path) -> None:
     for origin, levels, scripts, expected in (
         ("new", ("passed", "passed"), {"x86_64": b"x1", "aarch64": b"a1"}, (b"x1", b"a1")),
         ("changed", ("passed", "passed"), {"aarch64": b"a2"}, (b"x1", b"a2")),
+        # The agent has only run the saved one again.
+        ("changed", ("passed",), {"x86_64": b"x1"}, (b"x1", b"a2")),
         ("changed", ("passed",), {"x86_64": b"x3"}, (b"x3", b"x3")),
     ):
         record = make_record(len(pull.runs) + 1, tests=[make_test("a", *levels, origin=origin)])
         pull.add(record, {"a": scripts})
         assert (_scripts(tmp_path)["a"], _scripts(tmp_path, "aarch64")["a"]) == expected
+
+
+def test_new_test_is_also_for_an_architecture_that_was_broken(tmp_path: Path) -> None:
+    """Test it there as soon as its packages build, unless the agent chose to leave it out."""
+    pull = Pull(tmp_path, NAME, 7)
+    pull.add(make_record(1, untested=["aarch64"], tests=[make_test("a", "passed")]), {"a": {"x86_64": b"1"}})
+    assert (pull.tests["a"]["architectures"], _scripts(tmp_path, "aarch64")) == (["x86_64", "aarch64"], {"a": b"1"})
+    assert pull.tests["a"]["minutes"] == MAX_MINUTES, "nobody knows how long it takes there"
+    pull.add(make_record(2, untested=[], tests=[make_test("b", "passed")]), {"b": {"x86_64": b"2"}})
+    corrected = make_test("b", "passed", origin="changed")
+    pull.add(make_record(3, untested=["aarch64"], tests=[corrected]), {"b": {"x86_64": b"3"}})
+    assert (pull.tests["b"]["architectures"], _scripts(tmp_path, "aarch64")) == (["x86_64"], {"a": b"1"})
 
 
 def test_same_results_count_once(tmp_path: Path) -> None:
@@ -135,6 +149,15 @@ def test_name_of_a_test_that_was_never_saved_is_free(tmp_path: Path) -> None:
     assert pull.runs[1]["tests"][0]["name"] == "a"
 
 
+def test_new_test_does_not_rename_a_repeated_one(tmp_path: Path) -> None:
+    """Keep them apart if an agent that nobody checked has changed a test whose changed version is saved, too."""
+    pull = Pull(tmp_path, NAME, 7)
+    pull.add(make_record(1, tests=[make_test("a-changed", "failed")]), {"a-changed": both(b"1")})
+    tests = [make_test("a-changed", "failed", origin="repeated"), make_test("a-changed", "failed")]
+    pull.add(make_record(2, held_back=True, tests=tests), {})
+    assert [test["name"] for test in pull.runs[1]["tests"]] == ["a-changed", "a-changed-2"]
+
+
 def test_mistake_in_a_file_is_easy_to_find(tmp_path: Path) -> None:
     """People correct results by hand."""
     pull = Pull(tmp_path / "pulls/o/r/7", NAME, 7)
@@ -153,23 +176,29 @@ def test_missing_repository_is_no_empty_branch(tmp_path: Path) -> None:
 def test_tests_are_kept_for_a_repeat(tmp_path: Path) -> None:
     """Keep the newest version of each test in the old order, and forget no architecture."""
     pull = Pull(tmp_path, NAME, 7)
-    tests = [make_test("boot", "passed", fixed=True), make_test("b", "passed", "failed"), make_test("a", "passed")]
+    tests = [
+        make_test("boot", "passed", fixed=True),
+        make_test("b", "passed", "failed", fresh=True),
+        make_test("a", "passed"),
+    ]
     pull.add(make_record(1, tests=tests), {"boot": both(b"x"), "b": both(b"b1"), "a": both(b"a1")})
     tests = [
         make_test("c", "passed"),
-        make_test("b", "passed", origin="changed", minutes=20, reboot=True),
+        make_test("b", "passed", "passed", origin="changed", minutes=20, reboot=True),
         make_test("a", "passed", origin="repeated", reason=""),
     ]
     pull.add(make_record(2, tests=tests), {"c": both(b"c2"), "b": both(b"b2")})
     assert sorted(pull.tests, key=lambda name: pull.tests[name]["position"]) == ["b", "a", "c"], "no fixed checks"
     assert pull.tests["b"] == {
         "position": 1,
+        "added_by": "1-1",
         "reason": "Reason of b",
         "minutes": 20,
-        "fresh": False,
         "reboot": True,
+        "fresh": True,
         "architectures": ["x86_64", "aarch64"],
-    }, "aarch64 may have been broken this time"
+    }
+    assert pull.tests["c"]["added_by"] == "2-1", "so it starts in new VMs"
     assert pull.tests["a"]["reason"] == "Reason of a", "what was held back replaces nothing"
     assert _scripts(tmp_path)["b"] == b"b2"
 
@@ -178,3 +207,8 @@ def test_tests_are_kept_for_a_repeat(tmp_path: Path) -> None:
     assert pull.tests["b"]["minutes"] == 20, "an older run that comes later replaces nothing"  # noqa: PLR2004 - as above
     assert _scripts(tmp_path)["b"] == b"b2"
     assert pull.tests["d"]["position"] == 4, "but it can add tests"  # noqa: PLR2004 - after the other three
+
+    tests = [make_test("b", "passed", origin="changed", minutes=5)]
+    pull.add(make_record(10, tests=tests), {"b": both(b"b10")})
+    how = pull.tests["b"]["architectures"], pull.tests["b"]["minutes"]
+    assert how == (["x86_64", "aarch64"], MAX_MINUTES), "aarch64 may have been broken this time"

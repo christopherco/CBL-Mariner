@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING, Any
 sys.path.append(str(Path(__file__).resolve().parents[1] / "pull-request-status"))
 
 from markup import QUIET_HOST, code, inline, one_line, plain, quiet, readable
-from problems import ICONS, Problem, find, label, newest
+from problems import ICONS, Problem, find, label, newest, version
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -93,6 +93,8 @@ FAILED_LINES = 40
 KERNEL_PROBLEM = re.compile(
     r"Unable to handle kernel|cut here|BUG:|Oops|Kernel panic|[Cc]all [Tt]race:|general protection fault"
 )
+# Outcomes in which the system itself broke.
+CRASH = re.compile("kernel warning|stopped the VM|did not start")
 
 
 @dataclass(frozen=True)
@@ -160,7 +162,7 @@ class Run:
         """
         passed_before = self.before.get("pull-request") == self.before.get("published") == "passed"
         fails = all(self.outcome(build) not in {"passed", "skipped", None} for build in ("pull-request", "published"))
-        return passed_before and self.before.get("is_recent", False) and fails
+        return passed_before and not self.before.get("failed_since") and fails
 
     @property
     def kind(self) -> str:
@@ -168,9 +170,12 @@ class Run:
         candidate, published = self.outcome("pull-request"), self.outcome("published")
         if candidate in {"passed", "skipped"}:
             return candidate
-        if candidate is None or candidate == published == "did not start":
+        if candidate is None or (candidate == published and candidate.startswith("did not start")):
             return "no result"
-        if self.is_sign or (self.is_suspect and self.before and published not in {"passed", "skipped"}):
+        # Without a network, for example, a test fails, but it does not crash the system.
+        crashes = CRASH.search(candidate) and not CRASH.search(published or "")
+        may_be_disturbed = self.is_suspect and self.before and published not in {"passed", "skipped"}
+        if (self.is_sign or may_be_disturbed) and not crashes:
             return "disturbed"
         # An old failure excuses neither another kind of failure nor a new kernel warning.
         if not (published or "").startswith(candidate):
@@ -210,12 +215,15 @@ class Test:
     runs: dict[str, list[Run]]
     # Whether an earlier run has a test of this name, and the agent of this one could know that.
     is_known: bool = False
+    # Whether the agent says which problem it shows. Then it did not fail by accident.
+    is_explained: bool = False
     # Whether it shows a problem that is still open. Then the published packages are no excuse.
     is_problem: bool = False
 
     def kind_of(self, run: Run) -> str:
         """What one of its runs says about the pull request."""
-        return "failed" if self.is_problem and run.kind == "known" else run.kind
+        kind = "known" if self.is_explained and run.kind == "disturbed" else run.kind
+        return "failed" if self.is_problem and kind == "known" else kind
 
     def level_of(self, run: Run) -> str:
         """How bad that is."""
@@ -237,10 +245,32 @@ class Test:
         """When the runs that count began."""
         return min(runs[-1].request["started"] for runs in self.runs.values())
 
-    def without_agent(self) -> Test:
-        """Leave out what the agent did with a test that was also repeated."""
-        repeated = {arch: [run for run in runs if run.request.get("repeated")] for arch, runs in self.runs.items()}
-        return replace(self, runs={arch: repeated[arch] or runs for arch, runs in self.runs.items()})
+    def without_agent(self) -> list[Test]:
+        """Undo what the agent did with a repeated test. If only its version failed, that is a test of its own."""
+        repeated: dict[str, list[Run]] = {}
+        others: dict[str, list[Run]] = {}
+        for arch, runs in self.runs.items():
+            # Nobody knows whether it had a reason to change a script that failed. So that failure counts
+            # until another version has a result.
+            tries = sorted(runs, key=lambda run: run.kind != "no result")
+            last = next((run for run in reversed(tries) if run.request.get("repeated")), None)
+            for run in tries:
+                if run.request.get("repeated"):
+                    repeated.setdefault(arch, []).append(run)
+                elif last is None or last.level == "unknown" or run.script != last.script:
+                    others.setdefault(arch, []).append(run)
+                else:
+                    # It went back to the repeated script. If that failed now, the test depends on chance.
+                    others.pop(arch, None)
+                    if run.level == "failed" != last.level:
+                        repeated[arch] = [run, *repeated.get(arch, [])]
+        if not repeated:
+            return [replace(self, runs=others)]
+        failed, known = (
+            {arch for arch, runs in version.items() if runs[-1].level == "failed"} for version in (others, repeated)
+        )
+        changed = [Test(f"{self.name[:42]}-changed", others)] if failed - known else []
+        return [replace(self, runs=repeated), *changed]
 
     def contradiction(self, arch: str) -> Run | None:
         """Find an earlier run of the same script that ended differently. Then the test depends on chance."""
@@ -261,6 +291,11 @@ class Test:
     def cleared(self) -> bool:
         """Whether nothing in it comes from the agent of this run."""
         return self.is_all("fixed", "repeated")
+
+    @property
+    def fails(self) -> bool:
+        """Whether it fails with the packages of the pull request, for whatever reason."""
+        return any(runs[-1].kind not in {"passed", "skipped", "no result"} for runs in self.runs.values())
 
     @property
     def origin(self) -> str:
@@ -340,6 +375,12 @@ def load(artifacts: Path) -> list[Test]:
         # The agent can run a repeated test again as it is.
         same = [other.before for other in earlier if other.script == run.script]
         earlier.append(replace(run, before=run.request.get("before") or next(iter(same), {})))
+    for tries in (tries for by in found.values() for tries in by.values()):
+        # If the last one did not finish, an earlier one of the same script counts.
+        same = [run for run in tries if run.script == tries[-1].script and run.kind != "no result"]
+        if same:
+            tries.remove(same[-1])
+            tries.append(same[-1])
     # An outage makes all tests fail. It must not look as if the pull request had caused some of that.
     last = [[run for run in runs if run.request.get("repeated")][-1:] for by in found.values() for runs in by.values()]
     suspect = {run.request["arch"] for runs in last for run in runs if run.is_sign}
@@ -414,13 +455,14 @@ def described(text: str, failed: set[str]) -> list[dict[str, Any]]:
     return found
 
 
-def outcomes(run: Run, logs: str) -> dict[str, Any]:
+def outcomes(run: Run, level: str, logs: str) -> dict[str, Any]:
     """Describe a run of a test for the record."""
     return {
         "pull-request": run.outcome("pull-request"),
         "published": run.outcome("published"),
-        "level": run.level,
+        "level": level,
         "log": f"{logs}#{run.anchor}" if logs else "",
+        "script": version(run.script.encode()),
     }
 
 
@@ -440,13 +482,11 @@ def entries(builds: dict[str, str], tests: list[Test], logs: str, *, held_back: 
     for test in sorted(tests, key=lambda test: test.started):
         last = {arch: runs[-1] for arch, runs in test.runs.items()}
         requests = [run.request for run in last.values()]
-        # When they are repeated, the tests of each agent start with new VMs, like here.
-        is_first = test.origin == "new" and all(entry["origin"] != "new" for entry in found)
-        was_fresh = any(run.request.get("fresh") for runs in test.runs.values() for run in runs)
-        results = {arch: outcomes(run, logs) for arch, run in last.items()}
+        chosen = [run.request for runs in test.runs.values() for run in runs if not run.request.get("repeated")]
+        results = {arch: outcomes(run, test.level_of(run), logs) for arch, run in last.items()}
         for arch, result in results.items():
             if other := test.contradiction(arch):
-                result["unstable"] = outcomes(other, logs)
+                result["unstable"] = outcomes(other, other.level, logs)
         found.append(
             {
                 "name": test.name,
@@ -454,7 +494,7 @@ def entries(builds: dict[str, str], tests: list[Test], logs: str, *, held_back: 
                 "origin": test.origin,
                 "reason": test.reason if test.cleared or not held_back else "",
                 "minutes": max(request["minutes"] for request in requests),
-                "fresh": is_first or was_fresh,
+                "fresh": any(request.get("fresh", False) for request in chosen),
                 "reboot": any(request.get("reboot") for request in requests),
                 "results": results,
             }
@@ -487,13 +527,16 @@ def collect(artifacts: Path, context: Context) -> Results:
         missing["agent"] = ("unknown", silence)
         agent = {}
         # Nobody has checked its runs, so they must not hide what the repeated ones have shown.
-        tests = [test.without_agent() for test in tests]
+        tests = [part for test in tests for part in test.without_agent()]
 
     now = datetime.now(UTC).timestamp()
     started = min(
         (run.request["started"] for test in tests for runs in test.runs.values() for run in runs), default=now
     )
-    recorded = entries(builds, tests, context.logs, held_back=held_back)
+    failed = {test.name for test in tests if test.fails} | {"build" for level in builds.values() if level == "failed"}
+    problems = described(agent.get("problems", ""), failed)
+    explained = {name for problem in problems for name in problem["tests"]}
+    tests = [replace(test, is_explained=test.name in explained) for test in tests]
     record = {
         "workflow": "tests",
         "mode": context.mode,
@@ -502,8 +545,8 @@ def collect(artifacts: Path, context: Context) -> Results:
         "commit": pull["head"]["sha"],
         "started": iso(started),
         "finished": iso(now),
-        "problems": described(agent.get("problems", ""), failing(recorded)),
-        "tests": recorded,
+        "problems": problems,
+        "tests": entries(builds, tests, context.logs, held_back=held_back),
     }
     found = find([*earlier, record], pull["head"]["sha"])
     shown_by = {name for problem in found if problem.state == "open" for name in problem.tests}
@@ -599,12 +642,12 @@ def problem_list(results: Results) -> str:
 
     def remark(problem: Problem) -> str:
         was_open = bool(known & problem.tests.keys())
-        if problem.state == "fixed":
-            return "✅ Fixed: " if was_open else ""
         if problem.state == "unconfirmed":
-            return "⚠️ Not tested again, because its script was held back: " if was_open else ""
-        if problem.state != "open":
-            return ""
+            return "⚠️ Not tested again, because its script was held back: "
+        if problem.is_fixed:
+            return "✅ Fixed: " if was_open else ""
+        if problem.state == "old":
+            return "⚠️ The pull request is not to blame: " if was_open else ""
         if results.before is None:
             return "❌ "
         if not was_open:
@@ -619,18 +662,20 @@ def problem_list(results: Results) -> str:
             lines.append(f"- {text}{inline(problem.title)}{tests}")
     if results.before is None:
         return "\n".join(["#### Problems", "", *lines]) if lines else ""
-    lines = lines or ["- ✅ Neither the earlier runs nor this one found a problem."]
+    lines = lines or ["- ✅ No problem is open."]
     return "\n".join(["#### Compared with the earlier runs", "", *lines])
 
 
 def cell(test: Test, arch: str, logs: str) -> str:
-    """Show the last run on an architecture, and earlier ones that ended differently."""
+    """Show the run that counts on an architecture, and others that ended differently."""
     if arch not in test.runs:
         return "not run"
-    *earlier, last = test.runs[arch]
-    different = {(run.label, run.script == last.script): run for run in earlier if run.label != last.label}
+    *others, last = test.runs[arch]
+    different = {(run.label, run.script == last.script): run for run in others if run.label != last.label}
     lines = [("", last)]
-    lines += [("earlier, same script: " if same else "earlier script: ", run) for (_, same), run in different.items()]
+    for (_, is_same), run in different.items():
+        when = "earlier" if run.request["started"] < last.request["started"] else "later"
+        lines.append((f"{when}, same script: " if is_same else f"{when} script: ", run))
     return "<br>".join(f"{when}{ICONS[test.level_of(run)]} {link(run.label, logs, run.anchor)}" for when, run in lines)
 
 
@@ -764,7 +809,9 @@ def overview(artifacts: Path, context: Context) -> str:
         """Treat a problem as unconfirmed if only scripts that were not saved have shown it."""
         found = [result for name in problem.tests for result in tests[name]["results"].values()]
         failures = [result for result in found if result["level"] in {"failed", "unconfirmed"}]
-        return "unconfirmed" if failures and all(result["unchecked"] for result in failures) else problem.state
+        if failures and all(result["unchecked"] for result in failures):
+            return "unconfirmed"
+        return "fixed" if problem.is_fixed else problem.state
 
     def known(wanted: str) -> str:
         lines = []
@@ -801,6 +848,9 @@ def overview(artifacts: Path, context: Context) -> str:
 
 def record(results: Results, context: Context) -> dict[str, Any]:
     """Describe the run the way Pull Request Status keeps it."""
+    # A failure on one architecture must not hide that the other one has no result.
+    ends = {test.kind_of(runs[-1]) for test in results.tests for runs in test.runs.values()}
+    is_complete = not (results.missing or ends & {"no result", "disturbed"})
     return {
         "version": 1,
         "repository": REPOSITORY,
@@ -809,7 +859,8 @@ def record(results: Results, context: Context) -> dict[str, Any]:
         "result": {"failed": "problems", "unknown": "unclear"}.get(results.level, "passed"),
         "verdict": VERDICTS[results.level],
         "headline": headline(results),
-        "complete": not results.missing and all(test.level != "unknown" for test in results.tests),
+        "complete": is_complete and all(test.level != "unknown" for test in results.tests),
+        "untested": [arch for arch in ARCHITECTURES if arch in results.missing],
         "stopped_early": results.stopped_early,
         "review": [],
         "report": context.report,
