@@ -26,6 +26,8 @@ if TYPE_CHECKING:
 
 ARCHITECTURES = ("x86_64", "aarch64")
 SIZE_LIMIT = 5_000_000
+# A record, and the scripts by test and architecture.
+Found = tuple[dict[str, Any], dict[str, dict[str, bytes]]]
 
 
 class MalformedError(RuntimeError):
@@ -172,7 +174,7 @@ def tested_commit(run: dict[str, Any]) -> str | None:
     return json.loads(_read(archive, "pull-request.json"))["head"]["sha"] if archive else None
 
 
-def _tests(run: dict[str, Any]) -> tuple[dict[str, Any], dict[str, bytes]] | None:
+def _tests(run: dict[str, Any]) -> Found | None:
     """Read the results and the scripts of a run of the tests."""
     archive = _artifact(run, "status")
     if archive is None:
@@ -183,12 +185,18 @@ def _tests(run: dict[str, Any]) -> tuple[dict[str, Any], dict[str, bytes]] | Non
     for time in ("started", "finished"):
         # The form does not rule out February 30.
         datetime.fromisoformat(record[time])
-    paths = {test["name"]: f"tests/{test['name']}/script.sh" for test in record["tests"]}
     files = set(archive.namelist())
-    return record, {name: _read(archive, path) for name, path in paths.items() if path in files}
+    scripts: dict[str, dict[str, bytes]] = {}
+    for name in (test["name"] for test in record["tests"]):
+        for arch in ARCHITECTURES:
+            # The first runs saved one script for all architectures.
+            for path in (f"tests/{name}/script.sh", f"tests/{name}/{arch}.sh"):
+                if path in files:
+                    scripts.setdefault(name, {})[arch] = _read(archive, path)
+    return record, scripts
 
 
-def _compatibility(run: dict[str, Any]) -> tuple[dict[str, Any], dict[str, bytes]] | None:
+def _compatibility(run: dict[str, Any]) -> Found | None:
     """Convert the result of the compatibility check. Runs without one rejected their input."""
     archive = _artifact(run, "result")
     if archive is None:
@@ -230,8 +238,8 @@ def _compatibility(run: dict[str, Any]) -> tuple[dict[str, Any], dict[str, bytes
 
 
 @_untrusted()
-def read(run: dict[str, Any]) -> tuple[dict[str, Any], dict[str, bytes]] | None:
-    """Read the record of a finished run, and the scripts of its tests by name. Not every run leaves one."""
+def read(run: dict[str, Any]) -> Found | None:
+    """Read the record of a finished run, and the scripts of its tests. Not every run leaves one."""
     found = workflow(run)
     if found is None:
         raise MalformedError("this workflow has no results that count")
