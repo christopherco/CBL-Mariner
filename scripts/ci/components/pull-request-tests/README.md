@@ -67,17 +67,20 @@ calls `report.py` and publishes what it writes.
 
 - A test that fails only with the packages of the pull request is a problem. If it fails with
   the published packages too, it is an old bug. The report mentions it, but it changes nothing.
-- If a repeated test passed before and now fails with both builds, that is no old bug at first.
-  If it failed with the published packages before, the pull request no longer fixes it, which is
-  a problem. If it passed with both, something else may be wrong, such as the network. Then no
-  repeated test that fails with both builds counts on that architecture, and the report is
-  incomplete. If the test still fails with the next commit, it is an old bug. A test that crashes
-  the system only with the pull request always counts, and so does what the agent describes.
-- The agent describes the problems. It can also call an old bug a problem, for example if the
-  pull request claims to fix it.
+- If a fixed check or a repeated test passed before and now fails with both builds, that is no
+  old bug at first. If it failed with the published packages before, the pull request no longer
+  fixes it, which is a problem. If it passed with both, something else may be wrong, such as the
+  network. Then none of them counts on that architecture if it fails with both builds, and the
+  report is incomplete. If the test still fails with the next commit, it is an old bug. A test
+  that crashes the system only with the pull request always counts, and so does what the agent
+  describes.
+- The agent describes the problems. A test can show several. The agent can also call an old bug a
+  problem, for example if the pull request claims to fix it.
 - A problem stays open until all tests that show it pass, also in later runs. If one of them is
-  an old bug on the other architecture, that does not keep the problem open.
-- A test that skips itself on one architecture and passes on the other one has passed.
+  an old bug on the other architecture, that does not keep the problem open. A report cannot be
+  better than that, even if the run did not test the problem.
+- A test that skips itself on one architecture and passes on the other one has passed. If it
+  passes nowhere, a skip proves nothing.
 - "Incomplete" means that a test gave no result, that an architecture could not be tested, or
   that the agent did not finish.
 
@@ -91,15 +94,16 @@ calls `report.py` and publishes what it writes.
 - Only the tests are repeated, and not what the agent did in between. So each test has to
   install and create what it needs.
 - If a test ends differently than in the last run, it runs a second time, and that result
-  counts. The report shows both. When the tests of the first three runs were tried again, 1 of
-  61 results had changed by accident.
+  counts. The report shows both. The fixed checks work the same way. When the tests of the first
+  three runs were tried again, 1 of 61 results had changed by accident.
 - An agent corrects a test by using its name again. The new version replaces the old one. As
   soon as it has a result, those of the old one no longer count, not even if a repeat that did not
   know the new one delivers them later.
 - If an agent stops early or its text is held back, its tests are not saved. If only its version
   of a repeated test failed, that counts as a test of its own, `<name>-changed`. The next agent
   learns which of these tests failed, and tests the same again. If the agent ran a repeated test
-  as it was, that adds no other test, but the report shows if it failed that time.
+  as it was, that adds no other test, but the report shows if it failed that time. By going back
+  to that version, the agent has given up its own, so failures of that do not count.
 - To stop repeating a test, delete its directory in `tests/` on the branch `pull-request-data`. If
   it showed a problem, that stays open until you also correct its last result in `runs/`.
 

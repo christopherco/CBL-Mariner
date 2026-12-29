@@ -78,8 +78,9 @@ OUTCOMES = {
     # The version of the script. The build has none, and the first runs did not note it.
     "script": (re.compile("[0-9a-f]{64}"),),
 }
-# If the same test ended differently in the same run, that comes with the result that counts.
-RESULT = OUTCOMES | {"unstable": (OUTCOMES,)}
+# Whether the script is from an earlier run, which the first runs did not note either. If the same test
+# ended differently in the same run, that comes with the result that counts.
+RESULT = OUTCOMES | {"repeated": (bool,), "unstable": (OUTCOMES,)}
 RECORD = {
     "version": int,
     "workflow": re.compile("tests"),
@@ -96,8 +97,10 @@ RECORD = {
     "result": re.compile("problems|unclear|passed"),
     "verdict": str,
     "complete": bool,
-    # The architectures that could not be tested. The first runs did not note that.
+    # The architectures that could not be tested, and the numbers of the runs whose tests it knew. The
+    # first runs did not note either.
     "untested": ([re.compile("x86_64|aarch64")],),
+    "earlier": ([int],),
     "headline": str,
     "review": [{"title": str}],
     "problems": [{"title": str, "url": ADDRESS, "tests": [NAME]}],

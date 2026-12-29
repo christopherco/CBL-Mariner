@@ -190,6 +190,21 @@ def test_repeat_that_did_not_know_a_test_is_no_attempt(tmp_path: Path) -> None:
     assert ([run["run"] for run in pull.attempts], status.needs_repeat(pull, [])) == ([4, 5], False)
 
 
+def test_agent_that_did_not_know_a_test_is_no_attempt(tmp_path: Path) -> None:
+    """If two of them run in a row, the second one starts before the results of the first one are saved."""
+    pull = _tested(tmp_path)
+    pull.add(make_record(2, earlier=[], tests=[make_test("other", "passed", "passed")]), {"other": both(b"1")})
+    assert (pull.waiting, pull.attempts) == (["new"], [])
+    assert status.needs_repeat(pull, []), "at once"
+    lost = {"mode": "repeat", "tests": [_repeated("new", b"1", "unknown", "unknown"), _repeated("other")]}
+    pull.add(make_record(3, earlier=[2], **lost), {})
+    assert pull.attempts == [], "it did not know that one either"
+    pull.add(make_record(4, earlier=[1, 2, 3], **lost), {})
+    pull.info["repeats"] = [_attempt(3) | {"run": 4, "conclusion": "success"}, _attempt(2) | {"run": 5}]
+    assert [run["run"] for run in pull.attempts] == [4, 5], "the second one broke off"
+    assert not status.needs_repeat(pull, [])
+
+
 def test_repeats_that_people_start_count_too(fake: FakeGitHub, tmp_path: Path) -> None:
     """Do not start one again that somebody has canceled, but go on if another one has only replaced it."""
     path = "repos/owner/fork/actions/runs"
@@ -259,7 +274,9 @@ def _run(number: int, state: str = "completed", **changes: object) -> dict[str, 
         "path": f".github/workflows/{TEST}",
         "display_title": f"Test {NAME}#7",
         "html_url": f"https://github.com/owner/fork/actions/runs/{number}",
-        "created_at": "2026-01-09T00:00:00Z",
+        # Somebody has run it again.
+        "created_at": "2026-01-08T00:00:00Z",
+        "run_started_at": "2026-01-09T00:00:00Z",
         "updated_at": "2026-01-09T01:00:00Z",
         **changes,
     }
@@ -351,7 +368,7 @@ def test_new_commit_is_tested_again(fake: FakeGitHub, tmp_path: Path) -> None:
     fake.add_issue(5, LINE)
     _call(fake)
     fake.answers["repos/microsoft/azurelinux/pulls/7"]["head"]["sha"] = OLDER
-    assert _call(fake)[1][0][1]["title"].startswith("✅ nothing new found, outdated: "), "the workflow is missing"
+    assert _call(fake)[1][0][1]["title"].startswith("⚠️ not finished, outdated: "), "the workflow is missing"
 
     start = f"{WORKFLOWS}/{REPEAT}/dispatches"
     (tmp_path / REPEAT).touch()
@@ -363,7 +380,7 @@ def test_new_commit_is_tested_again(fake: FakeGitHub, tmp_path: Path) -> None:
     fake.answers[start] = {"workflow_run_id": 8, "html_url": "https://github.com/owner/fork/actions/runs/8"}
     _, [(first, order), (_, written)] = _call(fake)
     assert (first, order["ref"], order["inputs"]) == (start, "main", {"pull_request": "7"})
-    assert written["title"].startswith("✅ nothing new found, outdated, running: ")
+    assert written["title"].startswith("⚠️ not finished, outdated, running: ")
 
     # GitHub's lists do not show a new run at once.
     fake.answers["repos/owner/fork/actions/runs/8"] = repeating = _run(8, "in_progress")

@@ -66,8 +66,8 @@ class Pull:
         return {file.parent.name: _read(file) for file in self.directory.glob("tests/*/test.json")}
 
     @property
-    def is_tested(self) -> bool:
-        """Whether the newest version of every test has a result for the newest commit."""
+    def waiting(self) -> list[str]:
+        """The tests whose newest version still needs a result for the newest commit on some architecture."""
         found = {
             (test["name"], arch, result.get("script"))
             for run in self.runs
@@ -76,33 +76,42 @@ class Pull:
             for arch, result in test["results"].items()
             if not is_unchecked(run, test) and (result["level"] != "unknown" or result["pull-request"] == "skipped")
         }
-        return all(
-            # The first runs did not note the version.
-            found & {(name, arch, None), (name, arch, version(self._scripts(name)[arch]))}
+        return [
+            name
             for name, test in self.tests.items()
-            for arch in test["architectures"]
-        )
+            # The first runs did not note the version.
+            if not all(
+                found & {(name, arch, None), (name, arch, version(self._scripts(name)[arch]))}
+                for arch in test["architectures"]
+            )
+        ]
 
     @property
     def attempts(self) -> list[dict[str, Any]]:
-        """The runs that have ended with the newest commit, and that could know all tests."""
+        """The runs that have ended with the newest commit, and that knew all tests."""
         agents = [run for run in self.runs if run["mode"] == "agent" and not run["held_back"]]
-        added = [run for run in agents if any(test["origin"] in {"new", "changed"} for test in run["tests"])]
-        # The last one that added or corrected a test. Those that began before it ended did not know that test.
-        last = max(added, key=lambda run: run["finished"], default={"run": None, "finished": ""})
+        # When each run that added or corrected a test has finished.
+        added = {
+            run["run"]: run["finished"]
+            for run in agents
+            if any(test["origin"] in {"new", "changed"} for test in run["tests"])
+        }
         ended = {run["run"]: run | {"ended": run["finished"]} for run in self.runs if run["workflow"] == "tests"}
         # Pull Request Status knows when the repeats began, also without a result. One that had to make way
         # for another one had no chance to end.
         ended |= {
-            entry["run"]: entry
+            entry["run"]: ended.get(entry["run"], {}) | entry
             for entry in self.info["repeats"]
             if entry["ended"] and entry["conclusion"] != "replaced"
         }
-        found = [
-            run
-            for run in ended.values()
-            if run["commit"] == self.info["head"] and (run["run"] == last["run"] or run["started"] >= last["finished"])
-        ]
+
+        def knew_all(run: dict[str, Any]) -> bool:
+            if "earlier" in run:
+                return added.keys() <= {run["run"], *run["earlier"]}
+            # One that broke off does not say what it knew. So only the time can tell.
+            return all(number == run["run"] or finished <= run["started"] for number, finished in added.items())
+
+        found = [run for run in ended.values() if run["commit"] == self.info["head"] and knew_all(run)]
         return sorted(found, key=lambda run: run["ended"])
 
     def _scripts(self, name: str) -> dict[str, bytes]:

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Create the test VMs from the artifacts build-* and system-* in the current directory,
-# and run the fixed checks in them. Both architectures are prepared at the same time.
+# Create the test VMs from the artifacts build-*, system-* and pull-request in the current
+# directory, and run the fixed checks in them. Both architectures are prepared at the same time.
 # Whether tests can use the VMs of an architecture ends up in vms-ARCH.json.
 set -euo pipefail
 
@@ -24,7 +24,7 @@ for arch in x86_64 aarch64; do
     mv -- "build-$arch-"*/packages "$state/$arch/packages"
   fi
   chmod 0600 "$state/$arch/key"
-  python3 -I "$here/vm.py" setup "$arch" &
+  python3 -I "$here/vm.py" setup "$arch" pull-request &
   pids+=("$!")
 done
 # If only one architecture has no VMs, there is still the other one to report on.

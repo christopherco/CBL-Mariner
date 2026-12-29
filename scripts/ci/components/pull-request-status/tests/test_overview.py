@@ -49,6 +49,14 @@ def _overview(
     return Overview(pull, list(running), broken, trial=trial)
 
 
+def _save(directory: Path, *names: str) -> None:
+    """Save tests for x86_64."""
+    for name in names:
+        (directory / "tests" / name).mkdir(parents=True)
+        (directory / "tests" / name / "test.json").write_text('{"architectures": ["x86_64"]}', encoding="utf-8")
+        (directory / "tests" / name / "x86_64.sh").write_text("true", encoding="utf-8")
+
+
 def _broken(run: int, mode: str) -> dict[str, Any]:
     """Describe a run that broke off on January 3."""
     subject = "compatibility" if mode == "script" else "tests"
@@ -77,6 +85,7 @@ def _broken(run: int, mode: str) -> dict[str, Any]:
         ([STOPPED, REPEATED], "⚠️ not finished", "unclear"),
         ([FLAGGED, REPEATED], "⚠️ not finished", "unclear"),
         ([STOPPED, make_record(2), REPEATED], "✅ nothing new found", "passed"),
+        ([make_record(1), STOPPED, REPEATED], "⚠️ not finished", "unclear"),
         ([], "⚠️ not finished", "unclear"),
     ],
 )
@@ -90,11 +99,11 @@ def test_title_has_the_worst_result(tmp_path: Path, runs: list[dict[str, Any]], 
 @pytest.mark.parametrize(
     ("commits", "running", "words"),
     [
-        ((HEAD, HEAD), (), ""),
-        ((OLDER, OLDER), (), ", outdated"),
-        ((HEAD, OLDER), (), ", compatibility outdated"),
-        ((OLDER, HEAD), (), ", tests outdated"),
-        ((OLDER, OLDER), (REPEATING,), ", outdated, running"),
+        ((HEAD, HEAD), (), "✅ nothing new found"),
+        ((OLDER, OLDER), (), "⚠️ not finished, outdated"),
+        ((HEAD, OLDER), (), "✅ nothing new found, compatibility outdated"),
+        ((OLDER, HEAD), (), "⚠️ not finished, tests outdated"),
+        ((OLDER, OLDER), (REPEATING,), "⚠️ not finished, outdated, running"),
     ],
 )
 def test_title_says_what_is_outdated(
@@ -103,7 +112,7 @@ def test_title_says_what_is_outdated(
     """Never show results for an older commit as if they were about the newest one."""
     runs = make_record(1, commit=commits[0]), _checked("passed", commit=commits[1])
     overview = _overview(tmp_path, *runs, running=running)
-    assert overview.title == f"✅ nothing new found{words}: PR 7 fix(foo): bar"
+    assert overview.title == f"{words}: PR 7 fix(foo): bar"
     assert ("outdated" in overview.labels, "running" in overview.labels) == (OLDER in commits, bool(running))
     assert ("the newest one of" in overview.body) == (commits[0] == HEAD), "the first sentence is about the tests"
     assert overview.body.count(" (older) |") == commits.count(OLDER), "in the table"
@@ -201,13 +210,18 @@ def test_failure_that_nobody_can_repeat_needs_a_person(tmp_path: Path) -> None:
     assert _overview(tmp_path, stopped, make_record(2), tested).summary == "nothing new found"
 
 
-def test_tests_of_older_commits_are_counted(tmp_path: Path) -> None:
-    """Do not claim that the newest commit has passed tests that never ran with it."""
-    first = make_record(1, commit=OLDER, tests=[make_test("a", "passed"), make_test("b", "failed")])
-    assert "2 tests have only run with an older commit." in _overview(tmp_path, first, make_record(2)).body
-    again = make_record(3, mode="repeat", tests=[make_test("a", "passed", "passed")])
-    assert "1 test has only run with an older commit." in _overview(tmp_path, first, make_record(2), again).body
-    assert "with an older commit." not in _overview(tmp_path, first).body, "the first sentences say that already"
+def test_commit_has_to_pass_every_saved_test(tmp_path: Path) -> None:
+    """Do not approve it because of a run that did not know one of them, or whose VMs broke."""
+    _save(tmp_path, "a", "b")
+    first = make_record(1, commit=OLDER, tests=[make_test("a", "passed"), make_test("b", "passed")])
+    overview = _overview(tmp_path, first, make_record(2))
+    assert (overview.summary, overview.result) == ("not finished", "unclear")
+    assert "2 tests have no result for this commit yet." in overview.body
+    again = make_record(3, mode="repeat", tests=[make_test("a", "passed"), make_test("b", "unknown")])
+    assert "1 test has no result for this commit yet." in _overview(tmp_path, first, again).body
+    last = make_record(4, mode="repeat", tests=[make_test("b", "passed")])
+    assert _overview(tmp_path, first, again, last).summary == "nothing new found"
+    assert "no result for this commit" not in _overview(tmp_path, first).body, "the first sentences say that already"
 
 
 def test_text_without_foreign_parts(tmp_path: Path) -> None:
@@ -331,8 +345,7 @@ def test_person_has_to_start_what_is_not_trusted(tmp_path: Path, monkeypatch: py
     run = make_record(1, commit=OLDER)
     text = _overview(tmp_path, run, trusted=False).body
     assert f"**look at {changes} first**, then start [Test Upstream Pull Request](" in text, "no test was saved"
-    (tmp_path / "tests/new").mkdir(parents=True)
-    (tmp_path / "tests/new/test.json").write_text("{}", encoding="utf-8")
+    _save(tmp_path, "new")
     start = "[Repeat Pull Request Tests](https://redirect.github.com/owner/fork/actions/workflows/repeat.yml)"
     order = f"**look at {changes} first**, then start {start} with the number 7."
     text = _overview(tmp_path, run, trusted=False).body
@@ -352,8 +365,7 @@ def test_repeats_are_only_promised_if_there_are_any(tmp_path: Path, monkeypatch:
     assert promise not in _overview(tmp_path, make_record(1)).body
     records.REPEAT.touch()
     assert promise not in _overview(tmp_path, make_record(1)).body, "no test was saved"
-    (tmp_path / "tests/new").mkdir(parents=True)
-    (tmp_path / "tests/new/test.json").write_text("{}", encoding="utf-8")
+    _save(tmp_path, "new")
     assert promise in _overview(tmp_path, make_record(1)).body
     assert promise not in _overview(tmp_path, make_record(1), state="merged").body
 

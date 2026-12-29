@@ -47,21 +47,22 @@ Each call handles everything that is new:
   A slow run for an old commit can finish after one for a newer commit.
 - **Agents that stop early,** or whose text is held back: their scripts are not saved. So their
   passes prove nothing, and nobody can repeat their failures. These are problems until another
-  agent has finished. If that did not run the same test, a person has to judge them.
+  agent has finished. If that did not run the same test, a person has to judge them. Until then,
+  the result is "not finished" at best, also after a repeat.
 - **Names:** a new test that has the name of a different one gets another name, such as `name-2`.
 - **Result:** problems count first. Then come "not finished", "needs a review" and "nothing new
-  found". Tests that fail with the published packages too are listed as old bugs, and do not
-  change the result.
+  found". For the last one, every saved test needs a result for the newest commit. Tests that
+  fail with the published packages too are listed as old bugs, and do not change the result.
 - **Runs without a result:** the text names those of the last seven days, as long as no newer run
   has replaced them. They change nothing else. If somebody canceled one, it is left out.
 - **Outdated:** the newest run of a workflow is about another commit than the newest one of the
   pull request. The compatibility check does not repeat by itself.
 - **Repeats:** the tests repeat until the newest version of each of them has a result for the
   newest commit. It does not matter which run delivers that. So they also repeat if an agent adds
-  or corrects a test while it is busy with an older commit. After two runs that leave a test
-  without a result, nothing repeats anymore. There is at least an hour between these two, because
-  an outage can last. If somebody cancels a repeat, that is final for this commit. All of this
-  also applies to repeats that somebody has started by hand.
+  or corrects a test while it is busy with an older commit. After two runs that knew all tests
+  and left one without a result, nothing repeats anymore. There is at least an hour between them,
+  because an outage can last. If somebody cancels a repeat, that is final for this commit. All of
+  this also applies to repeats that somebody has started by hand.
 - **Trust:** new commits only get tested by themselves if everybody who can push to the branch
   is trusted. So the branch has to be in the repository that the pull request targets, or in one
   of its author, who is the owner of this repository or named in the variable `TRUSTED_AUTHORS`.
