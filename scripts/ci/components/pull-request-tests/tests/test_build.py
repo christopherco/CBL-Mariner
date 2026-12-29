@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 HELPERS = Path(__file__).resolve().parents[1]
+REUSE = ("bash", str(HELPERS / "reuse-build.sh"), "microsoft/azurelinux#7", "build", "reused")
 PRIVATE = "for nobody else"
 # Makes GitHub's runner suppress every output of the job that contains "foo". The encoded line
 # break separates it from what git adds to the line.
@@ -100,15 +101,56 @@ def test_result_contains_only_files_of_the_checkout(result: Path) -> None:
     assert PRIVATE not in Path("calls").read_text(encoding="utf-8"), "nor as the version of azldev"
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("7", "microsoft/azurelinux 7"),
+        ("microsoft/azurelinux#7", "microsoft/azurelinux 7"),
+        ("owner/fork#7", "owner/fork 7"),
+        ("https://github.com/owner/fork/pull/7", "owner/fork 7"),
+        ("https://github.com/owner/fork/pull/7/", "owner/fork 7"),
+        ("https://github.com/owner/fork/pull/7/files?w=1#diff-0a", "owner/fork 7"),
+        ("https://github.com/microsoft/azurelinux/pull/7#owner/fork#8", "microsoft/azurelinux 7"),
+        ("someone/else#7", None),
+        ("else/owner/fork#7", None),
+        ("https://github.com.example.org/owner/fork/pull/7", None),
+        ("https://github.com/owner/fork/issues/7", None),
+        ("https://github.com/someone/else/pull/7/files", None),
+        ("https://github.com/owner/fork/pull/7x/files", None),
+        ("https://github.com/owner/fork/pull/7/files\n::add-mask::x", None),
+        ("7/files", None),
+        ("owner/fork#7/../8", None),
+        ("owner/fork#", None),
+        ("0", None),
+        ("7\n8", None),
+        ("$(id)", None),
+        ("", None),
+    ],
+)
+def test_only_pull_requests_of_two_repositories_are_accepted(text: str, expected: str | None) -> None:
+    """Never build or address anything else, whatever somebody enters."""
+    environment = os.environ | {"GITHUB_REPOSITORY": "owner/fork", "PULL_REQUEST": text}
+    command = ["bash", "-c", 'set -euo pipefail; . "$0"; echo "$repository $number"', str(HELPERS / "parse-input.sh")]
+    run = subprocess.run(command, check=False, env=environment, capture_output=True, text=True)
+    assert (run.returncode == 0) == (expected is not None)
+    if expected:
+        assert run.stdout == f"{expected}\n"
+    else:
+        assert run.stdout.startswith("::error::"), "says why"
+        assert len(run.stdout.splitlines()) == 1, "without repeating the text, which could be a command"
+
+
 @pytest.mark.usefixtures("result")
-@pytest.mark.parametrize("command", [("build.sh", "checkout", "result", "foo"), ("checkout.sh", "HEAD", "candidate")])
+@pytest.mark.parametrize(
+    "command", [("build.sh", "checkout", "result", "foo"), ("checkout.sh", "owner/fork", "HEAD", "candidate")]
+)
 def test_the_runner_obeys_no_command_of_the_pull_request(
     command: tuple[str, ...], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Never let the pull request suppress the outputs of a job, for example."""
     monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
     monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{tmp_path / 'checkout'}.insteadOf")
-    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "https://github.com/microsoft/azurelinux")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "https://github.com/owner/fork")
     run = subprocess.run(["bash", str(HELPERS / command[0]), *command[1:]], check=True, capture_output=True, text=True)
     first, *lines = run.stdout.splitlines()
     assert re.fullmatch("::stop-commands::[0-9a-f]{32}", first), "off before anything else is printed"
@@ -133,8 +175,8 @@ def test_packages_are_used_again_only_if_the_build_would_be_the_same(
     """Never leave out a component, or test a changed build.sh with the packages of the old one."""
     for name, text in changes.items():
         (result / name).write_text(text, encoding="utf-8")
-    command = ["bash", str(HELPERS / "reuse-build.sh"), "7", "build", "reused", *components.split()]
-    assert subprocess.run(command, check=False).returncode == expected, "0 means that the packages are used"
+    run = subprocess.run([*REUSE, *components.split()], check=False)
+    assert run.returncode == expected, "0 means that the packages are used"
     assert Path("reused/packages/base/foo.rpm").exists() == (expected == 0), "nothing may stay behind otherwise"
 
 
@@ -144,7 +186,12 @@ def test_packages_are_used_again_only_if_the_build_would_be_the_same(
     [
         ({"path": ".github/workflows/repeat-pull-request-tests.yml"}, 0),
         ({"display_title": "Repeat the tests of microsoft/azurelinux#7"}, 0),
+        ({"display_title": "Test https://github.com/microsoft/azurelinux/pull/7"}, 0),
+        ({"display_title": "Test https://github.com/microsoft/azurelinux/pull/7/files#diff-0a"}, 0),
+        ({"display_title": "Test https://github.com/owner/fork/pull/8#microsoft/azurelinux#7"}, 1),
+        ({"display_title": "Something else"}, 1),
         ({"display_title": "Repeat the tests of microsoft/azurelinux#17"}, 1),
+        ({"display_title": "Test owner/fork#7"}, 1),
         ({"path": ".github/workflows/other.yml"}, 1),
         ({"event": "pull_request"}, 1),
         ({"head_repository": {"id": 5}}, 1),
@@ -155,14 +202,12 @@ def test_packages_come_only_from_runs_that_nobody_else_can_start(
 ) -> None:
     """Never test packages that another pull request has uploaded under the same name."""
     monkeypatch.setenv("RUN", json.dumps(TRUSTED | change))
-    command = ["bash", str(HELPERS / "reuse-build.sh"), "7", "build", "reused", "foo"]
-    assert subprocess.run(command, check=False).returncode == expected, "0 means that the packages are used"
+    assert subprocess.run([*REUSE, "foo"], check=False).returncode == expected, "0 means that the packages are used"
 
 
 @pytest.mark.usefixtures("result")
 def test_a_download_that_breaks_off_leaves_nothing_behind(monkeypatch: pytest.MonkeyPatch) -> None:
     """Never add files of an earlier build to a new one."""
     monkeypatch.setenv("DOWNLOAD_STATUS", "1")
-    command = ["bash", str(HELPERS / "reuse-build.sh"), "7", "build", "reused", "foo"]
-    assert subprocess.run(command, check=False).returncode == 1, "the packages have to be built"
+    assert subprocess.run([*REUSE, "foo"], check=False).returncode == 1, "the packages have to be built"
     assert not Path("reused").exists()

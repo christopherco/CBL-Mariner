@@ -40,8 +40,8 @@ def _attempt(hours_ago: float, commit: str = HEAD, conclusion: str | None = "fai
     return {"run": 8, "commit": commit, "started": started, "ended": ended, "conclusion": conclusion}
 
 
-def _pull(author: str | None, branch: str | None) -> dict[str, Any]:
-    """Describe a pull request like GitHub, with its author and the repository of its branch."""
+def _pull(author: str | None, branch: str | None, name: str = NAME) -> dict[str, Any]:
+    """Describe a pull request like GitHub, with its author, the repository of its branch and its own one."""
     place = {"full_name": branch, "owner": {"login": branch.partition("/")[0]}} if branch else None
     return {
         "title": "fix(foo): bar",
@@ -49,7 +49,7 @@ def _pull(author: str | None, branch: str | None) -> dict[str, Any]:
         "merged": False,
         "state": "open",
         "head": {"sha": HEAD, "repo": place},
-        "base": {"repo": {"full_name": NAME}},
+        "base": {"repo": {"full_name": name}},
     }
 
 
@@ -406,6 +406,23 @@ def test_new_commit_is_tested_again(fake: FakeGitHub, tmp_path: Path) -> None:
     code, [(path, written)] = _call(fake)
     assert (code, path) == (0, f"{ISSUES}/5"), "the next attempt has to wait"
     assert "**could not be tested**: [attempt 1](" in written["body"]
+
+
+@pytest.mark.usefixtures("remote")
+def test_own_pull_request_is_tested_again(fake: FakeGitHub, tmp_path: Path) -> None:
+    """Name the repository when the repeat starts, because a number alone means an upstream pull request."""
+    name = "owner/fork"
+    fake.add_issue(5, LINE.replace(NAME, name))
+    fake.answers[f"repos/{name}/pulls/7"] = _pull("someone", name, name)
+    fake.answers[f"{WORKFLOWS}/{TEST}/runs"] = {"workflow_runs": [_run(3, display_title=f"Test {name}#7")]}
+    results = json.dumps(make_record(3, repository=name, commit=OLDER))
+    fake.add_artifact(3, "status", {"status.json": results, "tests/new/x86_64.sh": "echo"})
+    start = f"{WORKFLOWS}/{REPEAT}/dispatches"
+    fake.answers[start] = {"workflow_run_id": 8, "html_url": "https://github.com/owner/fork/actions/runs/8"}
+    (tmp_path / REPEAT).touch()
+    code, [(first, order), (path, written)] = _call(fake)
+    assert (code, first, order["inputs"]) == (0, start, {"pull_request": f"{name}#7"})
+    assert (path, f"with `{name}#7`" in written["body"]) == (f"{ISSUES}/5", True), "people have to do that too"
 
 
 def test_repeat_finds_the_tests_that_were_just_added(

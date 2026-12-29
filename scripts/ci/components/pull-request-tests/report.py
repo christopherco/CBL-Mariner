@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING, Any
 
 sys.path.append(str(Path(__file__).resolve().parents[1] / "pull-request-status"))
 
-from markup import QUIET_HOST, code, inline, one_line, plain, quiet, readable
+from markup import QUIET_HOST, code, inline, one_line, plain, pull_link, quiet, readable
 from problems import ICONS, Problem, find, label, newest, version
 
 if TYPE_CHECKING:
@@ -76,9 +76,6 @@ LIMITS = """\
 - SELinux: no policy is installed.
 - Speed, timing and CPU-specific behavior on aarch64: it is emulated.
 - Kernel page table isolation on aarch64: it is off (`kpti=off`), except in `boot` and `kernel-log`."""
-
-REPOSITORY = "microsoft/azurelinux"
-UPSTREAM = f"{QUIET_HOST}/{REPOSITORY}"
 
 # GitHub accepts 65,536 characters in a comment.
 COMMENT_LIMIT = 60_000
@@ -367,6 +364,11 @@ def iso(time: float) -> str:
 def pull_request(artifacts: Path) -> dict[str, Any]:
     """Read the pull request as GitHub's API returned it."""
     return json.loads((artifacts / "pull-request/pull-request.json").read_text(encoding="utf-8"))
+
+
+def repository(pull: dict[str, Any]) -> str:
+    """Name the repository that a pull request belongs to."""
+    return pull["base"]["repo"]["full_name"]
 
 
 def earlier_runs(artifacts: Path) -> list[dict[str, Any]]:
@@ -771,7 +773,7 @@ def comment(artifacts: Path, context: Context) -> str:
     """Write the report as Markdown."""
     results = collect(artifacts, context)
     tests, held_back = results.tests, results.held_back
-    number, sha = results.pull["number"], results.pull["head"]["sha"]
+    name, number, sha = repository(results.pull), results.pull["number"], results.pull["head"]["sha"]
     # This also saves the anchors. GitHub's pages follow links to github.com in a script,
     # which drops the anchor if the target redirects, as artifacts do.
     run, logs = quiet(context.url), quiet(context.logs)
@@ -787,7 +789,7 @@ def comment(artifacts: Path, context: Context) -> str:
     title = one_line(results.pull["title"]).replace("`", "'")
     counts = " and ".join(f"{sum(arch in test.runs for test in tests)} on {arch}" for arch in ARCHITECTURES)
     subject = (
-        f"Commit [`{sha[:10]}`]({UPSTREAM}/commit/{sha}) of [pull request {number}]({UPSTREAM}/pull/{number}), "
+        f"Commit [`{sha[:10]}`]({QUIET_HOST}/{name}/commit/{sha}) of {pull_link(name, number)}, "
         f"`{title}`. Tests: {counts}, compared with the published packages."
     )
     if context.mode == "repeat":
@@ -874,7 +876,7 @@ def record(results: Results, context: Context) -> dict[str, Any]:
     is_complete = not (results.missing or ends & {"no result", "disturbed"})
     return {
         "version": 1,
-        "repository": REPOSITORY,
+        "repository": repository(results.pull),
         "number": results.pull["number"],
         "result": {"failed": "problems", "unknown": "unclear"}.get(results.level, "passed"),
         "verdict": VERDICTS[results.level],
@@ -921,7 +923,7 @@ def page(artifacts: Path) -> str:
         logs = {run.directory / name: title for name, title in LOGS.items()}
         sections.append((run.anchor, heading, details["reason"], logs))
 
-    title = f"Test logs of pull request {pull['number']}, commit {sha[:10]}"
+    title = html.escape(f"Test logs of {repository(pull)}#{pull['number']}, commit {sha[:10]}")
     parts = [
         '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">',
         "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">",

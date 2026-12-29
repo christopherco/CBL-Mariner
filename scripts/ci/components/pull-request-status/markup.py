@@ -47,6 +47,11 @@ def quiet(text: str) -> str:
     return re.sub(f"{url}|{mention}|{reference}|{tag}", defuse, text, flags=re.IGNORECASE)
 
 
+def pull_link(name: str, number: int) -> str:
+    """Link to a pull request without leaving a trace there."""
+    return f"[pull request {number}]({QUIET_HOST}/{name}/pull/{number}) of {name}"
+
+
 def _short(text: str) -> str:
     """Put text on one line and limit its length."""
     text = one_line(text)

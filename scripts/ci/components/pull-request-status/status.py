@@ -156,7 +156,8 @@ def collect(
 
 def open_pulls() -> dict[Name, dict[str, Any]]:
     """List the open pull requests. One request for each known one would soon reach the limit for an hour."""
-    return {(UPSTREAM, pull["number"]): pull for pull in pages(f"repos/{UPSTREAM}/pulls?state=open&base=4.0")}
+    names = UPSTREAM, repository()
+    return {(name, pull["number"]): pull for name in names for pull in pages(f"repos/{name}/pulls?state=open&base=4.0")}
 
 
 def is_trusted(pull: dict[str, Any]) -> bool:
@@ -178,11 +179,11 @@ def is_trusted(pull: dict[str, Any]) -> bool:
 
 
 def refresh(pull: Pull, listed: dict[Name, dict[str, Any]]) -> None:
-    """Find out the state of a pull request. A merged one does not change anymore."""
-    found, state = listed.get((pull.name, pull.number)), pull.info.get("state")
+    """Find out the state of a pull request."""
+    found = listed.get((pull.name, pull.number))
     if found is None:
         # If somebody opens a closed one again, it is in the list.
-        if state == "merged" or (state == "closed" and pull.name == UPSTREAM):
+        if pull.info.get("state") in {"merged", "closed"}:
             return
         found = api(f"repos/{pull.name}/pulls/{pull.number}")
     pull.info |= {
@@ -282,7 +283,7 @@ def follow(pull: Pull, running: list[dict[str, Any]]) -> None:
 
 def repeat(pull: Pull, running: list[dict[str, Any]]) -> None:
     """Start to repeat the tests of a pull request."""
-    inputs = {"pull_request": str(pull.number)}
+    inputs = {"pull_request": pull.argument}
     order = {"ref": os.environ["GITHUB_REF_NAME"], "inputs": inputs, "return_run_details": True}
     started = api(f"repos/{repository()}/actions/workflows/{records.REPEAT.name}/dispatches", body=order)
     details = {"run": started["workflow_run_id"], "started": now(), "commit": pull.info["head"]}

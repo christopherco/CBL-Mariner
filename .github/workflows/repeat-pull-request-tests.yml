@@ -1,14 +1,14 @@
 name: Repeat Pull Request Tests
-run-name: "Repeat the tests of microsoft/azurelinux#${{ inputs.pull_request }}"
+run-name: "Repeat the tests of ${{ contains(inputs.pull_request, '/') && inputs.pull_request || format('microsoft/azurelinux#{0}', inputs.pull_request) }}"
 
-# Tests the newest commit of a pull request in microsoft/azurelinux again, without AI: with the
+# Tests the newest commit of a pull request for Azure Linux 4.0 again, without AI: with the
 # fixed checks and every test that agents have chosen in earlier runs of
 # test-upstream-pull-request. Pull Request Status starts this when there is a new commit.
 on:
   workflow_dispatch:
     inputs:
       pull_request:
-        description: Number of a pull request in microsoft/azurelinux that was tested before
+        description: Number of a tested pull request in microsoft/azurelinux, or christopherco/CBL-Mariner#101 for one in this repository
         required: true
         type: string
 
