@@ -1,0 +1,64 @@
+{
+  "version": 1,
+  "repository": "microsoft/azurelinux",
+  "number": 21386,
+  "title": "build(libarchive): bump release for rebuild",
+  "state": "merged",
+  "head": "bc642b1250aea276060d8ca8a04f7bffa03a0554",
+  "issue": "https://github.com/christopherco/CBL-Mariner/issues/93",
+  "result": "problems",
+  "summary": "4 problems",
+  "workflows": {
+    "tests": {
+      "result": "problems",
+      "headline": "4 of 15 tests failed",
+      "complete": true,
+      "commit": "bc642b1250aea276060d8ca8a04f7bffa03a0554",
+      "finished": "2026-12-27T13:12:12Z",
+      "report": "https://github.com/christopherco/CBL-Mariner/issues/55#issuecomment-8121131086",
+      "logs": "https://github.com/christopherco/CBL-Mariner/actions/runs/52106768824/artifacts/17977454560"
+    },
+    "compatibility": {
+      "result": "passed",
+      "headline": "PASS: No check found a compatibility problem.",
+      "complete": true,
+      "commit": "bc642b1250aea276060d8ca8a04f7bffa03a0554",
+      "finished": "2026-12-28T01:57:15Z",
+      "report": "https://github.com/christopherco/CBL-Mariner/issues/72",
+      "logs": "https://github.com/christopherco/CBL-Mariner/actions/runs/52204738371#artifacts"
+    }
+  },
+  "running": [],
+  "problems": [
+    {
+      "title": "bsdunzip skips harmless symlinks with .. and still reports success",
+      "reason": null,
+      "url": "https://github.com/libarchive/libarchive/commit/3e38adf1029b2e73692cf68760336e8c5256d566",
+      "workflow": "tests",
+      "new": false
+    },
+    {
+      "title": "bsdtar loops endlessly on a truncated RAR5 file",
+      "reason": null,
+      "url": "https://github.com/libarchive/libarchive/issues/3492",
+      "workflow": "tests",
+      "new": false
+    },
+    {
+      "title": "bsdtar rejects ZIP files with an entry over 4 GiB as macOS writes them",
+      "reason": null,
+      "url": "https://github.com/libarchive/libarchive/issues/3753",
+      "workflow": "tests",
+      "new": false
+    },
+    {
+      "title": "bsdtar no longer recognizes a self-extracting Microsoft installer",
+      "reason": null,
+      "url": "",
+      "workflow": "tests",
+      "new": false
+    }
+  ],
+  "fixed": [],
+  "review": []
+}

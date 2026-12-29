@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "repository": "microsoft/azurelinux",
+  "number": 20025,
+  "title": "fix(libkcapi): upgrade to 1.5.1 to address CVEs",
+  "state": "merged",
+  "head": "3ee866da1030a271509ced1f5dd144e53bb9b516",
+  "issue": "https://github.com/christopherco/CBL-Mariner/issues/97",
+  "result": "unclear",
+  "summary": "not finished",
+  "workflows": {
+    "tests": null,
+    "compatibility": null
+  },
+  "running": [],
+  "problems": [],
+  "fixed": [],
+  "review": []
+}

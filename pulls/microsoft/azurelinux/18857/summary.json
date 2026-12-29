@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "repository": "microsoft/azurelinux",
+  "number": 18857,
+  "title": "SymCrypt: upgrade to 103.13.0",
+  "state": "merged",
+  "head": "0f2217da36aafc7fc520daed7b81ad350c23f4b0",
+  "issue": null,
+  "result": "unclear",
+  "summary": "not finished",
+  "workflows": {
+    "tests": null,
+    "compatibility": {
+      "result": "unclear",
+      "headline": "INCONCLUSIVE: Shared libraries: There is no debug information for the published `libsymcrypt.so.103` on x86_64 and aarch64.",
+      "complete": false,
+      "commit": "0f2217da36aafc7fc520daed7b81ad350c23f4b0",
+      "finished": "2026-12-28T07:26:48Z",
+      "report": "https://github.com/christopherco/CBL-Mariner/issues/90",
+      "logs": "https://github.com/christopherco/CBL-Mariner/actions/runs/52246467920#artifacts"
+    }
+  },
+  "running": [],
+  "problems": [],
+  "fixed": [],
+  "review": [
+    {
+      "title": "2 public macros disappeared from the headers of `SymCrypt`"
+    }
+  ]
+}

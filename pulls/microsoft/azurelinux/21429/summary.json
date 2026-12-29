@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "repository": "microsoft/azurelinux",
+  "number": 21429,
+  "title": "[AutoPR- Security] Patch gawk for CVE-2026-40467 [HIGH]",
+  "state": "open",
+  "head": "b4b3cf6a8ce44b64b53abb860b628ea150641f94",
+  "issue": null,
+  "result": "problems",
+  "summary": "2 problems",
+  "workflows": {
+    "tests": {
+      "result": "problems",
+      "headline": "2 of 3 tests failed",
+      "complete": true,
+      "commit": "8bbcbc676145636c433aec4b4bb17b7e7f4e5298",
+      "finished": "2026-12-28T09:00:00Z",
+      "report": "",
+      "logs": ""
+    },
+    "compatibility": null
+  },
+  "running": [
+    {
+      "workflow": "tests",
+      "run": "https://github.com/christopherco/CBL-Mariner/actions/runs/52460978055",
+      "started": "2026-12-29T06:01:38Z",
+      "commit": "b4b3cf6a8ce44b64b53abb860b628ea150641f94"
+    }
+  ],
+  "problems": [
+    {
+      "title": "gawk sorts arrays in the wrong order",
+      "reason": null,
+      "url": "",
+      "workflow": "tests",
+      "new": false
+    },
+    {
+      "title": "gawk refuses an option that the pull request adds",
+      "reason": null,
+      "url": "",
+      "workflow": "tests",
+      "new": false
+    }
+  ],
+  "fixed": [],
+  "review": [
+    {
+      "title": "`endless-loop` fails. The test was not saved, because its agent stopped early or its text is held back."
+    }
+  ]
+}

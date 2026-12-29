@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "repository": "microsoft/azurelinux",
+  "number": 20173,
+  "title": "fix(nss): update to 3.133.0 for Firefox 159",
+  "state": "merged",
+  "head": "415d3c9c9bfa40d2e366bf23ccb8d4a1836f1b6e",
+  "issue": null,
+  "result": "unclear",
+  "summary": "needs a review",
+  "workflows": {
+    "tests": null,
+    "compatibility": {
+      "result": "unclear",
+      "headline": "REVIEW: 53 public declarations disappeared from the headers of `nss-devel` (and 2 more such findings).",
+      "complete": true,
+      "commit": "415d3c9c9bfa40d2e366bf23ccb8d4a1836f1b6e",
+      "finished": "2026-12-28T07:09:49Z",
+      "report": "https://github.com/christopherco/CBL-Mariner/issues/89",
+      "logs": "https://github.com/christopherco/CBL-Mariner/actions/runs/52243495036#artifacts"
+    }
+  },
+  "running": [],
+  "problems": [],
+  "fixed": [],
+  "review": [
+    {
+      "title": "53 public declarations disappeared from the headers of `nss-devel`"
+    },
+    {
+      "title": "2 public declarations changed in the headers of `nss-softokn-freebl-devel`"
+    },
+    {
+      "title": "The public declaration `SECOidTag` changed in the headers of `nss-util-devel`"
+    }
+  ]
+}

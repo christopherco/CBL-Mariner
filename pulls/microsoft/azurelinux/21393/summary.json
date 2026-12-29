@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "repository": "microsoft/azurelinux",
+  "number": 21393,
+  "title": "feat(kernel): update kernel and kernel-headers to 6.18.71.2",
+  "state": "merged",
+  "head": "50b82cd8e6dca0464fa96d9795cfe2b9ca1bf3a3",
+  "issue": "https://github.com/christopherco/CBL-Mariner/issues/95",
+  "result": "problems",
+  "summary": "1 problem",
+  "workflows": {
+    "tests": {
+      "result": "problems",
+      "headline": "1 of 15 tests failed",
+      "complete": true,
+      "commit": "50b82cd8e6dca0464fa96d9795cfe2b9ca1bf3a3",
+      "finished": "2026-12-27T11:59:07Z",
+      "report": "https://github.com/christopherco/CBL-Mariner/issues/65#issuecomment-8119767096",
+      "logs": "https://github.com/christopherco/CBL-Mariner/actions/runs/52091353588/artifacts/17974427793"
+    },
+    "compatibility": null
+  },
+  "running": [],
+  "problems": [
+    {
+      "title": "iptables no longer filters bridged packets in user namespaces",
+      "reason": null,
+      "url": "https://github.com/gregkh/linux/commit/0364c3ee1fbae0b38bc2d73bb712c5dd65707445",
+      "workflow": "tests",
+      "new": false
+    }
+  ],
+  "fixed": [],
+  "review": []
+}
