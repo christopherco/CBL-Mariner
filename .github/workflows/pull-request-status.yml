@@ -24,7 +24,10 @@ on: # zizmor: ignore[dangerous-triggers]
 permissions: {}
 
 concurrency:
-  group: pull-request-status-${{ github.ref }}
+  # All trials share their data and issues, whatever branch they are from. Only people can start one.
+  group: >-
+    pull-request-status-${{ github.event_name == 'workflow_dispatch' &&
+    github.ref_name != github.event.repository.default_branch && 'trial' || 'real' }}
   # Each call handles everything that is new, but one that somebody started can name runs.
   queue: max
 
