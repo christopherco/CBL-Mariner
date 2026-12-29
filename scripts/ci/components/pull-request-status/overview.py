@@ -70,9 +70,9 @@ class Overview:
         self.head: str = pull.info["head"]
         # The last one of each kind stays.
         self.newest = {run["workflow"]: run for run in in_order(pull.runs, self.head)}
-        problems = find(pull.runs, self.head)
+        self.problems = find(pull.runs, self.head)
         self.open, unconfirmed, self.old, fixed = (
-            [problem for problem in problems if problem.state == state] for state in STATES
+            [problem for problem in self.problems if problem.state == state] for state in STATES
         )
         compatibility = self.newest.get("compatibility", {"problems": [], "review": []})
         self.breaks = [entry["title"] for entry in compatibility["problems"]]
@@ -201,8 +201,9 @@ class Overview:
         links = " and ".join(self._run(f"attempt {index}", entry["run"]) for index, entry in enumerate(attempts, 1))
         return f"{text}, which **could not be tested**: {links} ended without a result."
 
-    def _state(self) -> str:
-        """Sum up everything in a few sentences."""
+    @property
+    def state(self) -> str:
+        """Sum up everything in a few sentences. The dashboard relies on them having no foreign text."""
         name = reference(self.pull.name, self.pull.number, self.pull.info["author"], trial=self.trial)
         about = self.newest.get("tests") or self.newest.get("compatibility")
         if self.result == "problems":
@@ -246,8 +247,10 @@ class Overview:
             rows.append((name, headline, commit, when(run["finished"]), links))
         return "\n".join(f"| {' | '.join(row)} |" for row in rows)
 
-    def _others(self, state: str) -> Iterable[str]:
-        """Name the runs without a result, except for those that the first sentences mention."""
+    @property
+    def others(self) -> Iterable[str]:
+        """Name the runs without a result that the state does not mention, again without foreign text."""
+        state = self.state
         for run in self.running:
             yield f"⏳ {self._run(MODES[run['mode']], run['run'])}: running since {when(run['started'])}."
         for run in self.broken:
@@ -281,29 +284,39 @@ class Overview:
         other = f"<br>{self._outcome(result['unstable'])}" if "unstable" in result else ""
         return f"{ICONS[result['level']]} {link}{other}"
 
-    def _tests(self, room: int) -> str:
-        """List all tests with their newest results, the failures first, as long as there is room."""
-        broken = {name for problem in self.open for name in problem.tests}
-        rows = []
-        for name, test in newest(self.pull.runs, self.head).items():
-            results = test["results"]
-            for result in results.values():
-                # The published packages are no excuse for what is a problem.
-                if result["level"] == "known" and name in broken:
-                    result["level"] = "failed"
-            levels = {result["level"] for result in results.values() if result["pull-request"] != "skipped"}
-            unstable = any("unstable" in result for result in results.values())
+    def level(self, name: str, result: dict[str, Any]) -> str:
+        """Tell what a result of a test says. The published packages are no excuse for what is a problem."""
+        is_problem = any(name in problem.tests for problem in self.problems if problem.state != "old")
+        return "failed" if is_problem and result["level"] == "known" else result["level"]
+
+    @property
+    def tests(self) -> dict[str, dict[str, Any]]:
+        """All tests with their newest results, the failures first."""
+        tests = newest(self.pull.runs, self.head)
+        ranks = {}
+        for name, test in tests.items():
+            results = test["results"].values()
+            for result in results:
+                result["level"] = self.level(name, result)
+            levels = {result["level"] for result in results if result["pull-request"] != "skipped"}
+            test["unstable"] = any("unstable" in result for result in results)
             rank = min(map(list(ICONS).index, levels or {"unknown"}))
-            row = (
-                f"`{name}`{' (unstable)' if unstable else ''}",
-                *(self._outcome(results.get(arch)) for arch in records.ARCHITECTURES),
-                " ".join(map(self._commit, dict.fromkeys(result["commit"] for result in results.values()))),
+            ranks[name] = rank > 0, not test["unstable"], rank
+        # Those that are equally bad stay in the order in which they ran.
+        return {name: tests[name] for name in sorted(tests, key=ranks.__getitem__)}
+
+    def _tests(self, room: int) -> str:
+        """Show all tests, as long as there is room."""
+        rows = [
+            (
+                f"`{name}`{' (unstable)' if test['unstable'] else ''}",
+                *(self._outcome(test["results"].get(arch)) for arch in records.ARCHITECTURES),
+                " ".join(map(self._commit, dict.fromkeys(result["commit"] for result in test["results"].values()))),
                 inline(test["reason"], in_table=True),
             )
-            rows.append((rank > 0, not unstable, rank, row))
-        # Those that are equally bad stay in the order in which they ran.
-        rows.sort(key=lambda row: row[:3])
-        table = [("Test", *records.ARCHITECTURES, "Commit", "What it checks"), ("---",) * 5, *(row for *_, row in rows)]
+            for name, test in self.tests.items()
+        ]
+        table = [("Test", *records.ARCHITECTURES, "Commit", "What it checks"), ("---",) * 5, *rows]
         lines = [f"<details><summary>{counted(len(rows), 'test')}, each with its newest result</summary>", ""]
         for number, row in enumerate(table):
             line = f"| {' | '.join(row)} |"
@@ -349,7 +362,7 @@ class Overview:
         """A short text for the issue without anything from pull requests, packages or agents."""
         line = first_line(self.pull.name, self.pull.number, trial=self.trial)
         reason = "The rest is left out, because it would notify people or show up elsewhere."
-        return f"{line}\n{self._state()}\n\n{reason} The last run of {self._page()} says what it is."
+        return f"{line}\n{self.state}\n\n{reason} The last run of {self._page()} says what it is."
 
     @property
     def body(self) -> str:
@@ -362,8 +375,8 @@ class Overview:
         fixed = [f"- {inline(title)}: fixed since {self._commit(commit)}" for title, commit in self.fixed]
         logs = [f" ({self._link('log', log)})" if log else "" for _, log in self.review]
         review = [f"- {inline(title)}{log}" for (title, _), log in zip(self.review, logs, strict=True)]
-        line, state = first_line(self.pull.name, self.pull.number, trial=self.trial), self._state()
-        start = [f"{line}\n{state}", self._table(), *self._others(state)]
+        line = first_line(self.pull.name, self.pull.number, trial=self.trial)
+        start = [f"{line}\n{self.state}", self._table(), *self.others]
         sections = {
             "Open problems": bounded(list(self._problems())),
             "For a person to judge": bounded(review),

@@ -63,12 +63,16 @@ def plain(text: str) -> str:
     return _escape(_short(text))
 
 
-def inline(text: str, *, in_table: bool = False) -> str:
-    """Show text on one line, in which only pieces of code between backticks take effect."""
+def split(text: str) -> list[str]:
+    """Put text on one line, and take turns between what is outside and what is code between backticks."""
     text = _short(text)
     parts = text.split("`")
-    if len(parts) % 2 == 0 or not all(part.strip() for part in parts[1::2]):
-        return _escape(text)
+    return parts if len(parts) % 2 and all(part.strip() for part in parts[1::2]) else [text]
+
+
+def inline(text: str, *, in_table: bool = False) -> str:
+    """Show text on one line, in which only pieces of code between backticks take effect."""
+    parts = split(text)
     # In a table, a bar ends the cell even within code.
     pieces = [part.replace("|", r"\|") if in_table else part for part in parts[1::2]]
     parts[1::2] = [f"`{piece}`" for piece in pieces]
