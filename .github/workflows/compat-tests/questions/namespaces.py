@@ -7,6 +7,10 @@ DATA: headers
 
 A function has C linkage if the tested code says so, also because of a macro such as G_BEGIN_DECLS.
 If a macro of another package is around it, nobody knows, and it counts as "maybe C".
+
+A 0 can also mean that this does not work on real headers. So there are two controls. One puts a
+real header of each update into a namespace and counts whether that is found. The other one lists all names
+of functions with other namespaces than before, in a simpler way that looks at each header alone.
 """
 
 from __future__ import annotations
@@ -100,6 +104,49 @@ def moves(before: Build, after: Build) -> tuple[list[dict[str, Any]], dict[str, 
     return list(hits.values()), dict(counts)
 
 
+def plant(after: Build, before: Build) -> tuple[Build, set[tuple[str, str]]]:
+    """Put a header into a namespace that has C functions in both builds. Return their names too."""
+    for name in sorted(before.keys() & after.keys()):
+        old = {(f.path, f.name) for f in functions(*before[name]) if f.linkage == "C"}
+        package, texts = after[name]
+        found = [f for f in functions(package, texts) if f.linkage == "C" and (f.path, f.name) in old]
+        # A function that is in another header too did not move for sure.
+        places = defaultdict(set)
+        for function in found:
+            places[function.name].add(function.path)
+        for path in sorted({f.path for f in found}):
+            moved = {(name, f.name) for f in found if f.path == path and places[f.name] == {path}}
+            if moved:
+                text = f"namespace planted {{\n{texts[path]}\n}}\n"
+                return after | {name: (package, texts | {path: text})}, moved
+    return after, set()
+
+
+def simple(before: Build, after: Build) -> list[dict[str, Any]]:
+    """List functions with other namespaces than before in the same header."""
+
+    def spaces(text: str, path: str) -> dict[str, set[str]]:
+        result = defaultdict(set)
+        for item in declarations.parse(text, path):
+            if item.kind == "other" and item.name and item.linkage is not None:
+                result[item.name].add(item.namespace)
+        return result
+
+    result = []
+    for name in sorted(before.keys() & after.keys()):
+        old, new = before[name][1], after[name][1]
+        for path in sorted(old.keys() & new.keys()):
+            if old[path] == new[path] or not old[path] or not new[path] or "namespace" not in old[path] + new[path]:
+                continue
+            a, b = spaces(old[path], path), spaces(new[path], path)
+            result += [
+                {"package": name, "header": path, "function": f, "before": sorted(a[f]), "after": sorted(b[f])}
+                for f in sorted(a.keys() & b.keys())
+                if a[f] != b[f]
+            ]
+    return result
+
+
 def try_examples() -> None:
     """Make sure that this finds something if there is something."""
 
@@ -139,14 +186,18 @@ def examine(update: list[str]) -> dict[str, Any]:
     """Examine one update."""
     from examine import read_build  # noqa: PLC0415 - The examples also work without the image.
 
-    row: dict[str, Any] = {"hits": [], "counts": {}, "problem": ""}
+    row: dict[str, Any] = {"hits": [], "counts": {}, "problem": "", "planted": 0, "found": 0, "simple": []}
     try:
-        hits, row["counts"] = moves(*map(read_build, update[1:3]))
+        before, after = map(read_build, update[1:3])
+        hits, row["counts"] = moves(before, after)
+        changed, planted = plant(after, before)
+        found = {(hit["package"], hit["function"]) for hit in moves(before, changed)[0]} if planted else set()
+        row |= {"planted": len(planted), "found": len(planted & found), "simple": simple(before, after)}
     except Exception as error:  # noqa: BLE001 - The summary says that this did not finish.
         traceback.print_exc()
         return row | {"problem": f"{update[1]} to {update[2]}: {error!r}"[:300]}
     names = {"component": update[0], "from": update[1], "to": update[2]}
-    return row | {"hits": [names | hit for hit in hits]}
+    return row | {key: [names | hit for hit in found] for key, found in (("hits", hits), ("simple", row["simple"]))}
 
 
 def main() -> int:
@@ -160,7 +211,15 @@ def main() -> int:
     for linkage in ("C", "maybe C", "C++"):
         numbers[f"old functions, {linkage}"] = sum(row["counts"].get(linkage, 0) for row in rows)
         numbers[f"in another namespace, {linkage}"] = sum(hit["linkage"] == linkage for hit in hits)
+    numbers |= {
+        "control: updates with a planted move": sum(row["planted"] > 0 for row in rows),
+        "control: C functions that were moved": sum(row["planted"] for row in rows),
+        "control: of them found": sum(row["found"] for row in rows),
+        "control: functions with other namespaces in the same header": sum(len(row["simple"]) for row in rows),
+    }
     answer = {
+        "not_found": [updates[i][:3] for i, row in enumerate(rows) if row["planted"] > row["found"]],
+        "simple": [hit for row in rows for hit in row["simple"]],
         "numbers": numbers,
         "hits": [hit for hit in hits if hit["linkage"] == "C"],
         "other_hits": [hit for hit in hits if hit["linkage"] != "C"],
