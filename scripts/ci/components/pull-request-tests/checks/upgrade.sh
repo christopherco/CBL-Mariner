@@ -10,11 +10,13 @@ for repository in base builddeps nvidia; do
   fi
 done
 
-declare -A built=()
-while read -r name package; do
+declare -A built=() digest=()
+while read -r name package header; do
   built[$name]=$package
+  digest[$name]=$header
 done < <(rpm --query --package --nosignature \
-  --queryformat '%{name} %{name}-%{version}-%{release}.%{arch}\n' /packages/{base,builddeps,nvidia}/*.rpm)
+  --queryformat '%{name} %{name}-%{version}-%{release}.%{arch} %{sha256header}\n' \
+  /packages/{base,builddeps,nvidia}/*.rpm)
 
 present=()
 for name in "${!built[@]}"; do
@@ -32,9 +34,16 @@ else
   dnf -y install "${present[@]}"
 fi
 
-# dnf also succeeds when it finds nothing newer than what is installed.
+# dnf also succeeds when it finds nothing newer than what is installed. Another build with
+# the same version and release is not newer, so users would keep the published package.
 echo 'Installed now:'
-for name in "${present[@]}"; do rpm --query "${built[$name]}"; done
+for name in "${present[@]}"; do
+  rpm --query "${built[$name]}"
+  if [[ "$(rpm --query --queryformat '%{sha256header}' "${built[$name]}")" != "${digest[$name]}" ]]; then
+    echo 'This is still the published package. The new one has the same version and release.'
+    exit 1
+  fi
+done
 
 kernel="$(find /lib/modules -mindepth 1 -maxdepth 1 -printf '%f\n' | sort -V | tail -n 1)"
 echo "Newest kernel: $kernel"

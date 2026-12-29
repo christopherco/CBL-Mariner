@@ -44,6 +44,8 @@ REPLY_SECONDS = 45
 # The agent's prompt cache expires after five minutes, which include writing the request.
 WAIT_SECONDS = 240
 SHUTDOWN_SECONDS = 120
+# How long the VM may take for a command that is not part of a test. A busy emulated one is slow.
+CONTROL_SECONDS = 300
 REASON_LIMIT = 200
 LOG_LIMIT = 5_000_000
 SKIPPED = 77
@@ -169,7 +171,7 @@ class VM:
 
     def answers(self) -> bool:
         """Tell whether the VM accepts commands and is not about to shut down."""
-        return self.ssh('[ "$(systemctl is-system-running)" != stopping ]').returncode == 0
+        return self.control('[ "$(systemctl is-system-running)" != stopping ]')
 
     def reset(self, disk: str | None = None) -> None:
         """Return to the last snapshot, or start over from another disk."""
@@ -211,7 +213,7 @@ class VM:
         deadline = time.monotonic() + MACHINES[self.arch].start_minutes * 60
         while time.monotonic() < deadline and self.running():
             if self.answers():
-                self.ssh("timeout 5m systemctl is-system-running --wait")
+                self.control("timeout 5m systemctl is-system-running --wait")
                 return
             time.sleep(1)
         messages = docker("logs", self.name, check=False)
@@ -226,9 +228,16 @@ class VM:
             **{"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subprocess.DEVNULL, **options},
         )
 
+    def control(self, command: str) -> bool:
+        """Run a command that is not part of a test. The VM can accept it and still never answer."""
+        try:
+            return self.ssh(command, timeout=CONTROL_SECONDS).returncode == 0
+        except subprocess.TimeoutExpired:
+            return False
+
     def snapshot(self) -> None:
         """Shut down, and keep the disk as the state that `reset` returns to."""
-        self.ssh("systemctl poweroff")
+        self.control("systemctl poweroff")
         subprocess.run([DOCKER, "wait", self.name], check=True, capture_output=True, timeout=900)
         (self.directory / f"{self.build}.run.qcow2").rename(self.directory / f"{self.build}.qcow2")
         self.reset()
@@ -413,7 +422,7 @@ def prepare(arch: str) -> str:
 
     outcome = check(arch, "upgrade", "Users get the packages by upgrading from the published ones.", BUILDS[:1])
     if outcome not in {"passed", "kernel warning"}:
-        return "The packages of the pull request could not be installed."
+        return "Upgrading to the packages of the pull request failed."
     candidate.snapshot()
     # Both VMs are off now, so these start them with the kernel's defaults.
     outcome = check(arch, "boot", "The system still starts, with all its services.", BUILDS, defaults=True)
