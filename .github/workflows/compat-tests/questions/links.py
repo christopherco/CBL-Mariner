@@ -81,16 +81,16 @@ def read(paths: list[Path]) -> tuple[int, list[dict[str, str]], list[str]]:
     return total, found, problems
 
 
-def published() -> list[Any]:
-    """List all packages of both repositories, with their files."""
+def published() -> list[list[Any]]:
+    """List all packages of each repository, with their files."""
     result = []
-    for name in ("base", "builddeps"):
+    for name in repositories.REPOSITORIES:
         with tempfile.TemporaryDirectory() as cache:
 
             def load(name: str = name, cache: str = cache) -> Any:  # noqa: ANN401 - It is a class in the image.
                 return repositories.load(name, f"{name}/x86_64", Path(cache), None, files=True)
 
-            result += patiently(load).packages
+            result.append(patiently(load).packages)
     return result
 
 
@@ -107,8 +107,10 @@ def owners(packages: list[Any], names: set[str]) -> dict[str, list[tuple[str, st
 def main() -> int:
     """Look at all packages and write the answer."""
     try_examples()
-    packages = published()
-    newest = [p for p in repositories.newest(packages) if any(LINKER_NAME.search(f"{f[1]}{f[2]}") for f in p.files)]
+    channels = published()
+    packages = [package for channel in channels for package in channel]
+    latest = {package.pkgId: package for channel in channels for package in repositories.newest(channel)}
+    newest = [p for p in latest.values() if any(LINKER_NAME.search(f"{f[1]}{f[2]}") for f in p.files)]
     print(f"{len(newest)} newest packages with a name for the linker", flush=True)
     with tempfile.TemporaryDirectory() as directory:
         paths = {p.pkgId: DATA / "packages" / f"{p.pkgId}.rpm" for p in newest}
