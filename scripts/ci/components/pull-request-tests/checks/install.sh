@@ -26,14 +26,13 @@ for repository in base builddeps nvidia; do
   echo 'They cannot all be installed together, which may be intended. Trying each one.'
   for package in "${packages[@]}"; do
     if install "$repository" -y --setopt=tsflags=test "$package"; then continue; fi
-    # Is that new? With --skip-broken, dnf has nothing to do for a package that is broken
-    # and succeeds. For a good one it stops at the question and fails.
+    # Is that new? If there is no published package, dnf has nothing to do and succeeds.
     name="$(rpm --query --package --nosignature --queryformat '%{name}' "$package")"
-    if install "$repository" --assumeno --skip-broken --disable-repo='pull-request-*' "$name"; then
-      echo "Cannot be installed, but neither can the published one: ${package##*/}"
-    else
+    if install "$repository" -y --setopt=tsflags=test --skip-unavailable --disable-repo='pull-request-*' "$name"; then
       echo "Cannot be installed: ${package##*/}"
       result=1
+    else
+      echo "Cannot be installed, but neither can the published one: ${package##*/}"
     fi
   done
 done

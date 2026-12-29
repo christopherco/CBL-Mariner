@@ -95,6 +95,16 @@ def test_lost_connection_is_no_exit_code(run: Callable[..., dict[str, Any]]) -> 
     assert (result["outcome"], result["exit_code"]) == ("stopped the VM", None), "255 is ssh's code"
 
 
+def test_vm_that_never_answers_is_given_up(vm: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Restart a VM that accepts a connection and then hangs, instead of waiting for it forever."""
+
+    def hang(command: list[str], **options: float) -> None:
+        raise subprocess.TimeoutExpired(command, options["timeout"])
+
+    monkeypatch.setattr(vm.subprocess, "run", hang)
+    assert not vm.VM("x86_64", "published").answers(), "without a time limit, this ends with a KeyError"
+
+
 def test_summary_starts_with_the_outcomes(vm: ModuleType, tmp_path: Path) -> None:
     """Show first what the agent must not miss, and the published log only if it differs."""
     outcomes = {"pull-request": ("failed", 137, OUT_OF_MEMORY), "published": ("passed", 0, "")}
