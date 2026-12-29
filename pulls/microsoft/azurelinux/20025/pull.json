@@ -1,0 +1,10 @@
+{
+  "repository": "microsoft/azurelinux",
+  "number": 20025,
+  "repeats": [],
+  "title": "fix(libkcapi): upgrade to 1.5.1 to address CVEs",
+  "author": "Kanishk-Bansal",
+  "state": "merged",
+  "head": "3ee866da1030a271509ced1f5dd144e53bb9b516",
+  "issue": null
+}

@@ -1,0 +1,10 @@
+{
+  "repository": "christopherco/CBL-Mariner",
+  "number": 38,
+  "repeats": [],
+  "title": "test(bats): re-enable package tests",
+  "author": "github-actions[bot]",
+  "state": "closed",
+  "head": "8a67e2af570bfc5349bcf6cdcdfb3d68c91de1af",
+  "issue": null
+}

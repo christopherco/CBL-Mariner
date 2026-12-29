@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "workflow": "compatibility",
+  "mode": "script",
+  "stopped_early": false,
+  "held_back": false,
+  "repository": "microsoft/azurelinux",
+  "number": 19770,
+  "run": 52241392337,
+  "attempt": 1,
+  "commit": "61e6ee451e99a7a741232932a3b4d774efea7db8",
+  "started": "2026-12-28T06:49:16Z",
+  "finished": "2026-12-28T06:49:16Z",
+  "result": "unclear",
+  "verdict": "REVIEW",
+  "complete": true,
+  "headline": "REVIEW: The scriptlet `%transfiletriggerin -- /usr/lib/systemd/boot/efi` of `azurelinux-uki-boot` changed.",
+  "review": [
+    {
+      "title": "The scriptlet `%transfiletriggerin -- /usr/lib/systemd/boot/efi` of `azurelinux-uki-boot` changed"
+    }
+  ],
+  "problems": [],
+  "report": "https://github.com/christopherco/CBL-Mariner/issues/88",
+  "logs": "https://github.com/christopherco/CBL-Mariner/actions/runs/52241392337#artifacts",
+  "credits": 0,
+  "tests": []
+}

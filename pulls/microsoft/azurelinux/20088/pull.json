@@ -1,0 +1,10 @@
+{
+  "repository": "microsoft/azurelinux",
+  "number": 20088,
+  "repeats": [],
+  "title": "fix(rdoc): remove redundant standalone component",
+  "author": "tobiasb-ms",
+  "state": "merged",
+  "head": "f485db0e2e761491b236eff3e9ae6c43a21a6dd9",
+  "issue": null
+}

@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "workflow": "compatibility",
+  "mode": "script",
+  "stopped_early": false,
+  "held_back": false,
+  "repository": "microsoft/azurelinux",
+  "number": 20047,
+  "run": 52205986188,
+  "attempt": 1,
+  "commit": "a2ed2420b09b7d19a6dba009d9a477368db5569d",
+  "started": "2026-12-28T02:33:55Z",
+  "finished": "2026-12-28T02:33:55Z",
+  "result": "problems",
+  "verdict": "FAIL",
+  "complete": true,
+  "headline": "FAIL: The symbol `gse_krb5_get_server_keytab@SAMBA_4.23.7_PRIVATE_SAMBA` is gone from the public library `libgse-private-samba.so` (and 3 more such findings).",
+  "review": [
+    {
+      "title": "The public declaration `lpcfg_dcerpc_server_info` disappeared from the headers of `samba-devel`"
+    },
+    {
+      "title": "3 public declarations changed in the headers of `samba-devel`"
+    }
+  ],
+  "problems": [
+    {
+      "title": "The symbol `gse_krb5_get_server_keytab@SAMBA_4.23.7_PRIVATE_SAMBA` is gone from the public library `libgse-private-samba.so`",
+      "url": "",
+      "tests": []
+    },
+    {
+      "title": "3 symbols are gone from the public library `libsamba-util.so.0`",
+      "url": "",
+      "tests": []
+    },
+    {
+      "title": "6 symbols are gone from the public library `libdcerpc-server.so.0`",
+      "url": "",
+      "tests": []
+    },
+    {
+      "title": "The published package `freeipa-server-trust-ad` can no longer be installed",
+      "url": "",
+      "tests": []
+    }
+  ],
+  "report": "https://github.com/christopherco/CBL-Mariner/issues/83",
+  "logs": "https://github.com/christopherco/CBL-Mariner/actions/runs/52205986188#artifacts",
+  "credits": 0,
+  "tests": []
+}

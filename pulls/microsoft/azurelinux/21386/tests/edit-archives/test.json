@@ -1,0 +1,11 @@
+{
+  "position": 24,
+  "reason": "Appends to, updates, merges, renames and converts archives with bsdtar and copies a tree with bsdcpio, and compares with GNU tar, because no other test covers these modes.",
+  "minutes": 20,
+  "fresh": false,
+  "reboot": false,
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ]
+}

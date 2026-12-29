@@ -1,0 +1,11 @@
+{
+  "position": 28,
+  "reason": "Writes the files of archives that also contain a symbolic link to a pipe and to a file with bsdtar -xO, because the update added a check of the declared size of each entry there.",
+  "minutes": 20,
+  "fresh": false,
+  "reboot": false,
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ]
+}

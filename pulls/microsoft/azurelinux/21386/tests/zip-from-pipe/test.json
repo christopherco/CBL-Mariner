@@ -1,0 +1,11 @@
+{
+  "position": 21,
+  "reason": "Reads ZIP archives with several compression methods and with encryption from a pipe and from a file and compares the content, because the update changed how ZIP entries are read as a stream.",
+  "minutes": 20,
+  "fresh": false,
+  "reboot": false,
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ]
+}

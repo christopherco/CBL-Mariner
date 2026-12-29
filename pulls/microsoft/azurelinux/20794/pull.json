@@ -1,0 +1,10 @@
+{
+  "repository": "microsoft/azurelinux",
+  "number": 20794,
+  "repeats": [],
+  "title": "fix(cups): upgrade to 2.4.21 to address CVEs",
+  "author": "Kanishk-Bansal",
+  "state": "merged",
+  "head": "d083c0655cdccde8d25f17e244febda109f45201",
+  "issue": null
+}

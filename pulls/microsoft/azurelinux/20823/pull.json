@@ -1,0 +1,10 @@
+{
+  "repository": "microsoft/azurelinux",
+  "number": 20823,
+  "repeats": [],
+  "title": "[AutoPR- Security] Patch openpace for CVE-2021-23358 [HIGH]",
+  "author": "azurelinux-ci-jwt-app[bot]",
+  "state": "merged",
+  "head": "e65f9118ee90c08529f9ea78b081ce7f443514ff",
+  "issue": null
+}

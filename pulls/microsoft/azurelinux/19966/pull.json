@@ -1,0 +1,10 @@
+{
+  "repository": "microsoft/azurelinux",
+  "number": 19966,
+  "repeats": [],
+  "title": "fix(kronosnet): publish wireshark plugin to sdk",
+  "author": "tobiasb-ms",
+  "state": "merged",
+  "head": "89dff2f5bf3445e972e6350f4eb9f761b64f4dbd",
+  "issue": null
+}

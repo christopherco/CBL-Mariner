@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "workflow": "compatibility",
+  "mode": "script",
+  "stopped_early": false,
+  "held_back": false,
+  "repository": "microsoft/azurelinux",
+  "number": 20048,
+  "run": 52437158842,
+  "attempt": 1,
+  "commit": "31bffd0e4fe70a3a3e16334596e42c647f17ab6c",
+  "started": "2026-12-29T03:07:21Z",
+  "finished": "2026-12-29T03:07:21Z",
+  "result": "problems",
+  "verdict": "FAIL",
+  "complete": true,
+  "headline": "FAIL: The public library `libwget.so.4` is gone, and no available package provides it.",
+  "review": [
+    {
+      "title": "8 public declarations changed in the headers of `wget2-devel`"
+    }
+  ],
+  "problems": [
+    {
+      "title": "The public library `libwget.so.4` is gone, and no available package provides it",
+      "url": "",
+      "tests": []
+    }
+  ],
+  "report": "https://github.com/christopherco/CBL-Mariner/issues/60",
+  "logs": "https://github.com/christopherco/CBL-Mariner/actions/runs/52437158842#artifacts",
+  "credits": 0,
+  "tests": []
+}

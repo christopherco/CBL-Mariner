@@ -1,0 +1,10 @@
+{
+  "repository": "microsoft/azurelinux",
+  "number": 20047,
+  "repeats": [],
+  "title": "fix(samba): upgrade to 4.23.13 to address CVEs",
+  "author": "Kanishk-Bansal",
+  "state": "merged",
+  "head": "a2ed2420b09b7d19a6dba009d9a477368db5569d",
+  "issue": null
+}

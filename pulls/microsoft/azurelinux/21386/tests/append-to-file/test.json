@@ -1,0 +1,11 @@
+{
+  "position": 25,
+  "reason": "Appends the output of bsdtar -xO and bsdcat to a file that already has content, as scripts do, because 3.8.8 added a check of the file position after writing.",
+  "minutes": 20,
+  "fresh": false,
+  "reboot": false,
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ]
+}

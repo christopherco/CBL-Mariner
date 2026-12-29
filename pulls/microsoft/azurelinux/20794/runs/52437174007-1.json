@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "workflow": "compatibility",
+  "mode": "script",
+  "stopped_early": false,
+  "held_back": false,
+  "repository": "microsoft/azurelinux",
+  "number": 20794,
+  "run": 52437174007,
+  "attempt": 1,
+  "commit": "d083c0655cdccde8d25f17e244febda109f45201",
+  "started": "2026-12-29T03:07:27Z",
+  "finished": "2026-12-29T03:07:27Z",
+  "result": "unclear",
+  "verdict": "REVIEW",
+  "complete": true,
+  "headline": "REVIEW: The public library `libcups.so.2` uses types that changed (and 1 more such finding).",
+  "review": [
+    {
+      "title": "The public library `libcups.so.2` uses types that changed"
+    },
+    {
+      "title": "5 public declarations changed in the headers of `cups-devel`"
+    }
+  ],
+  "problems": [],
+  "report": "https://github.com/christopherco/CBL-Mariner/issues/61",
+  "logs": "https://github.com/christopherco/CBL-Mariner/actions/runs/52437174007#artifacts",
+  "credits": 0,
+  "tests": []
+}

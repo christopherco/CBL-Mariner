@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "workflow": "compatibility",
+  "mode": "script",
+  "stopped_early": false,
+  "held_back": false,
+  "repository": "microsoft/azurelinux",
+  "number": 20310,
+  "run": 52238134535,
+  "attempt": 1,
+  "commit": "2c2bd1031d021ee57378961234e6f824514396c8",
+  "started": "2026-12-28T06:31:07Z",
+  "finished": "2026-12-28T06:31:07Z",
+  "result": "problems",
+  "verdict": "FAIL",
+  "complete": true,
+  "headline": "FAIL: The public library `libcramjam.so.0.9` is gone, and no available package provides it (and 7 more such findings).",
+  "review": [],
+  "problems": [
+    {
+      "title": "The public library `libcramjam.so.0.9` is gone, and no available package provides it",
+      "url": "",
+      "tests": []
+    },
+    {
+      "title": "The package `libcramjam` disappears from its channel, and no new package obsoletes it",
+      "url": "",
+      "tests": []
+    },
+    {
+      "title": "The package `libcramjam-devel` disappears from its channel, and no new package obsoletes it",
+      "url": "",
+      "tests": []
+    },
+    {
+      "title": "The package `rust-libcramjam+crc-fast-devel` disappears from its channel, and no new package obsoletes it",
+      "url": "",
+      "tests": []
+    },
+    {
+      "title": "The package `rust-libcramjam+crc32fast-devel` disappears from its channel, and no new package obsoletes it",
+      "url": "",
+      "tests": []
+    },
+    {
+      "title": "The package `rust-libcramjam+sha2-devel` disappears from its channel, and no new package obsoletes it",
+      "url": "",
+      "tests": []
+    },
+    {
+      "title": "The package `rust-libcramjam+simd-adler32-devel` disappears from its channel, and no new package obsoletes it",
+      "url": "",
+      "tests": []
+    },
+    {
+      "title": "16 packages stay at their old version when dnf updates the system",
+      "url": "",
+      "tests": []
+    }
+  ],
+  "report": "https://github.com/christopherco/CBL-Mariner/issues/87",
+  "logs": "https://github.com/christopherco/CBL-Mariner/actions/runs/52238134535#artifacts",
+  "credits": 0,
+  "tests": []
+}

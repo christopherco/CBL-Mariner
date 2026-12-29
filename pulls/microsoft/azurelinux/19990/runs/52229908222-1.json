@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "workflow": "compatibility",
+  "mode": "script",
+  "stopped_early": false,
+  "held_back": false,
+  "repository": "microsoft/azurelinux",
+  "number": 19990,
+  "run": 52229908222,
+  "attempt": 1,
+  "commit": "23d87d979b08c332422b20b9fb7050f08c2c3d7a",
+  "started": "2026-12-28T05:46:38Z",
+  "finished": "2026-12-28T05:46:38Z",
+  "result": "problems",
+  "verdict": "FAIL",
+  "complete": false,
+  "headline": "FAIL: 7 public libraries of `bind-libs` are gone, and no available package provides them.",
+  "review": [
+    {
+      "title": "The public macro `DNS_RDATASETATTR_CLOSEST` disappeared from the headers of `bind-devel`"
+    },
+    {
+      "title": "2 public declarations disappeared from the headers of `bind-devel`"
+    },
+    {
+      "title": "6 public declarations changed in the headers of `bind-devel`"
+    }
+  ],
+  "problems": [
+    {
+      "title": "7 public libraries of `bind-libs` are gone, and no available package provides them",
+      "url": "",
+      "tests": []
+    }
+  ],
+  "report": "https://github.com/christopherco/CBL-Mariner/issues/85",
+  "logs": "https://github.com/christopherco/CBL-Mariner/actions/runs/52229908222#artifacts",
+  "credits": 0,
+  "tests": []
+}

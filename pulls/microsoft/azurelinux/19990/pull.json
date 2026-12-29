@@ -1,0 +1,10 @@
+{
+  "repository": "microsoft/azurelinux",
+  "number": 19990,
+  "repeats": [],
+  "title": "fix(bind): upgrade to 9.18.51 to address CVEs",
+  "author": "Kanishk-Bansal",
+  "state": "merged",
+  "head": "23d87d979b08c332422b20b9fb7050f08c2c3d7a",
+  "issue": null
+}

@@ -1,0 +1,10 @@
+{
+  "repository": "microsoft/azurelinux",
+  "number": 20157,
+  "repeats": [],
+  "title": "chore(java): remove msopenjdk-25-fedora-compat",
+  "author": "liunan-ms",
+  "state": "merged",
+  "head": "97a81baa46613dd26cc7c1e9a08e733a8a25c3c8",
+  "issue": null
+}

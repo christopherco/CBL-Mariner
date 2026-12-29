@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "workflow": "compatibility",
+  "mode": "script",
+  "stopped_early": false,
+  "held_back": false,
+  "repository": "microsoft/azurelinux",
+  "number": 21361,
+  "run": 52235142310,
+  "attempt": 1,
+  "commit": "b4f52f3da50b126a90bc697337359be6ced4b7af",
+  "started": "2026-12-28T06:07:53Z",
+  "finished": "2026-12-28T06:07:53Z",
+  "result": "problems",
+  "verdict": "FAIL",
+  "complete": true,
+  "headline": "FAIL: The version of `golang` is not higher than the published one (and 5 more such findings).",
+  "review": [],
+  "problems": [
+    {
+      "title": "The version of `golang` is not higher than the published one",
+      "url": "",
+      "tests": []
+    },
+    {
+      "title": "The version of `golang-bin` is not higher than the published one",
+      "url": "",
+      "tests": []
+    },
+    {
+      "title": "The version of `golang-docs` is not higher than the published one",
+      "url": "",
+      "tests": []
+    },
+    {
+      "title": "The version of `golang-misc` is not higher than the published one",
+      "url": "",
+      "tests": []
+    },
+    {
+      "title": "The version of `golang-src` is not higher than the published one",
+      "url": "",
+      "tests": []
+    },
+    {
+      "title": "The version of `golang-tests` is not higher than the published one",
+      "url": "",
+      "tests": []
+    }
+  ],
+  "report": "https://github.com/christopherco/CBL-Mariner/issues/86",
+  "logs": "https://github.com/christopherco/CBL-Mariner/actions/runs/52235142310#artifacts",
+  "credits": 0,
+  "tests": []
+}

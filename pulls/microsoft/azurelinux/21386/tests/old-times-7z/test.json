@@ -1,0 +1,11 @@
+{
+  "position": 22,
+  "reason": "Stores files with dates before and after 1970 in a 7z archive and compares the dates after extraction, because the update replaced the code that converts times.",
+  "minutes": 20,
+  "fresh": false,
+  "reboot": false,
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ]
+}

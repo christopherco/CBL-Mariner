@@ -1,0 +1,10 @@
+{
+  "repository": "microsoft/azurelinux",
+  "number": 20309,
+  "repeats": [],
+  "title": "fix(perl-IO-Compress-Brotli): bump Fedora pin to 0.023000-1",
+  "author": "mfrw",
+  "state": "merged",
+  "head": "242fa5728b33c2593eaa233346e60c023a077d1e",
+  "issue": null
+}

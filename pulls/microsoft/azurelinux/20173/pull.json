@@ -1,0 +1,10 @@
+{
+  "repository": "microsoft/azurelinux",
+  "number": 20173,
+  "repeats": [],
+  "title": "fix(nss): update to 3.133.0 for Firefox 159",
+  "author": "Kanishk-Bansal",
+  "state": "merged",
+  "head": "415d3c9c9bfa40d2e366bf23ccb8d4a1836f1b6e",
+  "issue": null
+}

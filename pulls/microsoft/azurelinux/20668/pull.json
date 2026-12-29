@@ -1,0 +1,10 @@
+{
+  "repository": "microsoft/azurelinux",
+  "number": 20668,
+  "repeats": [],
+  "title": "fix(libtpms): upgrade to 0.10.3 to address CVEs",
+  "author": "Kanishk-Bansal",
+  "state": "merged",
+  "head": "b891c9a6a0fc267b23f3c0c9d93b266ffe466ba2",
+  "issue": null
+}

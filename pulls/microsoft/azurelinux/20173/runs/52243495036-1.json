@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "workflow": "compatibility",
+  "mode": "script",
+  "stopped_early": false,
+  "held_back": false,
+  "repository": "microsoft/azurelinux",
+  "number": 20173,
+  "run": 52243495036,
+  "attempt": 1,
+  "commit": "415d3c9c9bfa40d2e366bf23ccb8d4a1836f1b6e",
+  "started": "2026-12-28T07:09:49Z",
+  "finished": "2026-12-28T07:09:49Z",
+  "result": "unclear",
+  "verdict": "REVIEW",
+  "complete": true,
+  "headline": "REVIEW: 53 public declarations disappeared from the headers of `nss-devel` (and 2 more such findings).",
+  "review": [
+    {
+      "title": "53 public declarations disappeared from the headers of `nss-devel`"
+    },
+    {
+      "title": "2 public declarations changed in the headers of `nss-softokn-freebl-devel`"
+    },
+    {
+      "title": "The public declaration `SECOidTag` changed in the headers of `nss-util-devel`"
+    }
+  ],
+  "problems": [],
+  "report": "https://github.com/christopherco/CBL-Mariner/issues/89",
+  "logs": "https://github.com/christopherco/CBL-Mariner/actions/runs/52243495036#artifacts",
+  "credits": 0,
+  "tests": []
+}

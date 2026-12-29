@@ -1,0 +1,10 @@
+{
+  "repository": "microsoft/azurelinux",
+  "number": 19770,
+  "repeats": [],
+  "title": "feat(images): add first-party confidential VM image",
+  "author": "trungams",
+  "state": "merged",
+  "head": "61e6ee451e99a7a741232932a3b4d774efea7db8",
+  "issue": null
+}

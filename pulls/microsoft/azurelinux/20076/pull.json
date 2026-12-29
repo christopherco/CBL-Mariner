@@ -1,0 +1,10 @@
+{
+  "repository": "microsoft/azurelinux",
+  "number": 20076,
+  "repeats": [],
+  "title": "feat(openpgpverify): import Fedora 43 stable package",
+  "author": "christopherco",
+  "state": "merged",
+  "head": "9f9be6fd0521cbc5c2469509725067a16079b5c7",
+  "issue": null
+}

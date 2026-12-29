@@ -1,0 +1,11 @@
+{
+  "position": 27,
+  "reason": "Extracts upstream's samples of a RAR3 file and an LZX cabinet that 3.8.4 cannot decode, and compares the content with upstream's tests, because the update corrects both decoders.",
+  "minutes": 20,
+  "fresh": false,
+  "reboot": false,
+  "architectures": [
+    "x86_64",
+    "aarch64"
+  ]
+}
