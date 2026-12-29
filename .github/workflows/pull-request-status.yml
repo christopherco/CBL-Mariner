@@ -24,19 +24,23 @@ on: # zizmor: ignore[dangerous-triggers]
 
 permissions: {}
 
+concurrency:
+  # The next call compares its pages with those that are online, so it has to wait until this one has
+  # published its own. That is why this is about the whole workflow, and not about one of its jobs.
+  #
+  # All trials share their data and issues, whatever branch they are from. Only people can start one.
+  group: >-
+    pull-request-status-${{ github.event_name == 'workflow_dispatch' &&
+    github.ref_name != github.event.repository.default_branch && 'trial' || 'real' }}
+  # Each call handles everything that is new, but one that somebody started can name runs.
+  queue: max
+
 jobs:
   update:
     name: Update the issues
     if: github.repository == 'christopherco/CBL-Mariner'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    concurrency:
-      # All trials share their data and issues, whatever branch they are from. Only people can start one.
-      group: >-
-        pull-request-status-${{ github.event_name == 'workflow_dispatch' &&
-        github.ref_name != github.event.repository.default_branch && 'trial' || 'real' }}
-      # Each call handles everything that is new, but one that somebody started can name runs.
-      queue: max
     permissions:
       actions: write # Read the results, and start the workflow that repeats tests.
       contents: write # Keep the results on a branch of their own.
@@ -82,9 +86,6 @@ jobs:
     if: ${{ !cancelled() && needs.update.outputs.dashboard == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    concurrency:
-      # Of those that have to wait, only the newest one matters.
-      group: pages
     permissions:
       id-token: write # Prove to GitHub Pages which workflow this is.
       pages: write # Publish the pages.

@@ -90,8 +90,11 @@ class Overview:
             (f"{problem.title}. {UNCONFIRMED}", log) for problem in unconfirmed for log in problem.tests.values()
         ]
         # Their titles, and since which commit they are.
-        self.fixed = [(problem.title, problem.since["commit"]) for problem in fixed]
-        self.fixed += self._fixed_breaks()
+        # The compatibility check can use the same title, so a problem of the tests comes with it.
+        self.fixed: list[tuple[str, str, Problem | None]] = [
+            (problem.title, problem.since["commit"], problem) for problem in fixed
+        ]
+        self.fixed += [(title, commit, None) for title, commit in self._fixed_breaks()]
         self.outdated = [subject for subject, run in self.newest.items() if run["commit"] != self.head]
         self.behind = sum(
             all(result["commit"] != self.head for result in test["results"].values())
@@ -116,7 +119,10 @@ class Overview:
         compared = {run["workflow"] for run in earlier}
         tests = {name for problem in find(earlier) if problem.state == "open" for name in problem.tests}
         titles = {entry["title"] for run in earlier if run["workflow"] == "compatibility" for entry in run["problems"]}
-        self.new = [problem.title for problem in self.open if "tests" in compared and not tests & problem.tests.keys()]
+        # Problems of the tests, and titles of what the compatibility check has found.
+        self.new: list[Problem | str] = [
+            problem for problem in self.open if "tests" in compared and not tests & problem.tests.keys()
+        ]
         self.new += [title for title in self.breaks if "compatibility" in compared and title not in titles]
         self.fixed_now = sum(bool(tests & problem.tests.keys()) for problem in fixed)
         if "compatibility" in compared:
@@ -275,7 +281,7 @@ class Overview:
     def _problems(self) -> Iterable[str]:
         """List the open problems, with the logs that show them."""
         for problem in self.open:
-            mark = "New: " if problem.title in self.new else ""
+            mark = "New: " if problem in self.new else ""
             explanation = f" ({self._link('explanation', problem.url)})" if problem.url else ""
             tests = ", ".join(self._link(f"`{name}`", log) for name, log in problem.tests.items())
             place = f" on {problem.architectures[0]}" if len(problem.architectures) == 1 else ""
@@ -381,7 +387,7 @@ class Overview:
             for problem in self.old
             for name, log in problem.tests.items()
         ]
-        fixed = [f"- {inline(title)}: fixed since {self._commit(commit)}" for title, commit in self.fixed]
+        fixed = [f"- {inline(title)}: fixed since {self._commit(commit)}" for title, commit, _ in self.fixed]
         logs = [f" ({self._link('log', log)})" if log else "" for _, log in self.review]
         review = [f"- {inline(title)}{log}" for (title, _), log in zip(self.review, logs, strict=True)]
         line = first_line(self.pull.name, self.pull.number, trial=self.trial)
