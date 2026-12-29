@@ -45,6 +45,7 @@ checkout:
   pull-request: false
   fetch-depth: 0
   github-token: ${{ secrets.GITHUB_TOKEN }}
+model: claude-sonnet-5.6
 engine: copilot
 tools:
   github:
@@ -943,6 +944,9 @@ safe-outputs:
   report-missing-data:
     create-issue: false
   threat-detection:
+    engine:
+      id: copilot
+      model: claude-haiku-5.5
     continue-on-error: false
     report-as-issue: false
     steps:
