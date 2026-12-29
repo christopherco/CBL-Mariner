@@ -168,7 +168,7 @@ def summarize_data(tasks: list[dict[str, Any]]) -> dict[str, Any]:
 
 def summarize_libraries(tasks: list[dict[str, Any]]) -> dict[str, Any]:
     """Summarize what the check says about the libraries of many updates, and what only plain abidiff says."""
-    problems, results, unseen, failed = [], Counter(), {}, {}
+    problems, missing, results, unseen, failed = [], [], Counter(), {}, {}
     sources = [source for task in tasks for source in task["sources"]]
     for source in sources:
         name = source.removesuffix(".src.rpm")
@@ -177,7 +177,8 @@ def summarize_libraries(tasks: list[dict[str, Any]]) -> dict[str, Any]:
             problems.append(f"{name}: it did not finish")
             continue
         results[row["result"]] += 1
-        problems += [f"{name}: {text}"[:MAX_TEXT] for text in row["unfinished"]]
+        for text in row["unfinished"]:
+            (missing if MISSING.search(text) else problems).append(f"{name}: {text}"[:MAX_TEXT])
         if row["failures"]:
             failed[name] = row["failures"]
         if row["unseen"]:
@@ -187,6 +188,7 @@ def summarize_libraries(tasks: list[dict[str, Any]]) -> dict[str, Any]:
         "updates": len(sources),
         "results": dict(results),
         "problems": problems,
+        "cannot_be_checked": missing,
         "failures": failed,
         "only_abidiff_complains": unseen,
     }
@@ -281,6 +283,7 @@ def page_of_libraries(part: dict[str, Any]) -> list[str]:
     """List what came out for the libraries."""
     lines = [f"- {part['updates']} updates: {', '.join(f'{n} {name}' for name, n in part['results'].items())}"]
     lines += bullets(part["problems"])
+    lines += [f"- Cannot be checked: {line[2:]}" for line in bullets(part["cannot_be_checked"])]
     for title, key in (("FAIL", "failures"), ("Only plain abidiff complains", "only_abidiff_complains")):
         lines += [f"- {title}: `{name}`: {cell(', '.join(texts))}" for name, texts in part[key].items()]
     return lines
