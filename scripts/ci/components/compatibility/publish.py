@@ -13,10 +13,11 @@ import os
 from pathlib import Path
 from typing import Any
 
-import issue
+import comments
 import report
 import verdict
 from actions import add_summary, annotate, run_url, set_output
+from problems import UnfinishedError
 
 RED = {"FAIL", "INCONCLUSIVE"}
 
@@ -32,20 +33,30 @@ def read_plan(path: Path) -> dict[str, Any]:
 
 
 def publish(result: dict[str, Any]) -> None:
-    """Write the issue and the summary, and say in one sentence what came out."""
-    pull, repository = result["pull_request"], os.environ["GITHUB_REPOSITORY"]
+    """Write the comment and the summary, and say in one sentence what came out."""
     urls = (run_url(), os.environ["RESULT_URL"])
     # Whoever starts the workflow can do without the AI.
     is_explained = os.environ.get("EXPLAIN") != "false"
-    places = ("in a comment on the report issue", "in a comment below") if is_explained else ("", "")
-    add_summary(report.write(result, *urls, places[0]))
-    outcome = result["result"]
-    first_line = issue.marker(pull["repository"], pull["number"])
-    text = report.write(result, *urls, places[1])
-    entry = issue.publish(repository, first_line, report.title(result), text, is_open=outcome != "PASS")
+    outcome, address = result["result"], ""
+    try:
+        address = comments.publish(
+            result["pull_request"], report.write(result, *urls, "in a comment below" if is_explained else "")
+        )
+        ending = f"Report: {address}"
+    except UnfinishedError as error:
+        ending = f"The report could not be published: {error}"
+    # An explanation needs a report above it.
+    is_explained = is_explained and bool(address)
+    place = "in a comment below the report" if is_explained else ""
+    add_summary(report.write(result, *urls, place, address))
     set_output("explain", str(is_explained and bool(result["findings"])).lower())
-    sentence = f"{outcome}: {result['reason'].replace('`', '')} Report: {entry['html_url']}"
-    if outcome in RED:
+    if address:
+        try:
+            comments.hide_older(os.environ["GITHUB_REPOSITORY"], address)
+        except RuntimeError as error:
+            print(f"Older reports stay visible: {error}")
+    sentence = f"{outcome}: {result['reason'].replace('`', '')} {ending}"
+    if outcome in RED or not address:
         # The last step of the job fails with this.
         set_output("failure", sentence)
     else:
@@ -65,6 +76,8 @@ def main() -> int:
         publish(json.loads(args.result.read_text(encoding="utf-8")))
     else:
         result = verdict.decide(read_plan(args.plan), args.comparisons)
+        # The job that adds the explanation cannot get this from any other job.
+        result["issue"] = int(os.environ.get("ISSUE") or 0)
         args.result.write_text(json.dumps(result, indent=1), encoding="utf-8")
     return 0
 

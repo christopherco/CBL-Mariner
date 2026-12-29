@@ -1,6 +1,6 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT License.
-"""Add the agent's explanations of the findings to the report issue, as one comment.
+"""Add the agent's explanations of the findings below the report, as one comment.
 
 The agent only fills in the texts. Code decides what the comment looks like, and rewrites
 links so that they do not show up as mentions in other people's pull requests and issues.
@@ -15,7 +15,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-import issue
+import comments
 from actions import annotate, run_url
 from markup import code, sentence
 
@@ -128,12 +128,11 @@ def main() -> int:
     if not text:
         annotate("warning", "The AI explained no finding.")
         return 0
-    repository, pull = os.environ["GITHUB_REPOSITORY"], result["pull_request"]
-    entry = issue.find(repository, issue.marker(pull["repository"], pull["number"]))
-    if entry is None or f"({run_url()})" not in entry["body"]:
+    repository, issue = os.environ["GITHUB_REPOSITORY"], result["issue"]
+    if not issue or f"({run_url()})" not in comments.newest_report(repository, issue):
         annotate("warning", "A newer run has replaced the report, so this explanation is left out.")
         return 0
-    print(issue.explain(repository, entry["number"], text))
+    print(comments.explain(repository, issue, text))
     return 0
 
 
