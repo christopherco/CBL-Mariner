@@ -12,15 +12,18 @@ Choose Actions, "Check Compatibility", "Run workflow", and enter the number of a
 can be open, closed or merged, and can change up to five components, but not the kernel.
 Without the option `explain`, no AI runs, and the report says how to get an explanation later.
 
-Every checked PR has one report issue, which a later run updates. It is open as long as
-somebody has to look at it:
+The report is a comment on the issue about the PR. All workflows that test or check a PR share
+that issue, and [Pull Request Status](../pull-request-status/README.md) keeps its title, text and
+state up to date. A later run adds a new report and hides the older ones of this check.
 
-| Result | Meaning | Run | Issue |
-| ------ | ------- | --- | ----- |
-| PASS | Nothing found | Green | Closed |
-| REVIEW | A person has to judge a change | Green | Open |
-| FAIL | Proven incompatibility | Red | Open |
-| INCONCLUSIVE | The check could not finish | Red | Open |
+| Result | Meaning | Run |
+| ------ | ------- | --- |
+| PASS | Nothing found | Green |
+| REVIEW | A person has to judge a change | Green |
+| FAIL | Proven incompatibility | Red |
+| INCONCLUSIVE | The check could not finish | Red |
+
+If the report cannot be published, the run is red too, and says why.
 
 A script decides the result. If there are findings, an agent explains them in a comment
 below the report. It cannot change the result, and without it the report is still complete.
@@ -49,7 +52,8 @@ production only go by these two as well.
    have: the highest published version of each package, whatever component it is from. For a
    merged PR, that is what existed when it was merged. A difference that 4.0 has without the PR
    too is reported, but does not count.
-4. `report` combines both architectures, decides, and publishes the report.
+4. `issue` finds the issue about the PR or creates it, and `report` combines both architectures,
+   decides, and publishes the report there.
 5. The agent explains the findings, and `explain_finding` publishes that.
 
 A break in a public library counts even if no Azure Linux package uses the broken part. A
@@ -161,7 +165,7 @@ commands. Actions print too, so `build.py` refuses packages whose names could be
 | `transactions.py` | Installs, updates, downgrades and removes the packages with dnf. |
 | `repositories.py`, `rpms.py`, `packages.py` | Read the published repositories, also as of an earlier time, and packages. |
 | `verdict.py`, `report.py`, `markup.py`, `problems.py` | Combine the architectures, decide, and write the report. |
-| `publish.py`, `issue.py`, `explain.py`, `actions.py` | Keep the issue and the agent's comment up to date. |
+| `publish.py`, `comments.py`, `explain.py`, `actions.py` | Publish the report and the agent's explanation as comments. |
 | `replay.py` | Prepares the comparison of an update that is already published. |
 
 ## Trying a change
@@ -185,7 +189,8 @@ worked together with before, so the check "Dependencies of other packages" asks 
 After editing the workflow, run `gh aw compile check-compatibility` and commit the lock file
 with it. To run it from another branch, add `--ref <branch>` to
 `gh workflow run check-compatibility.lock.yml -f pull_request=<number>`. To run it without an AI,
-add `-f explain=false`.
+add `-f explain=false`. A run from another branch than the default one writes to an issue titled
+"Trial: ...", so that no real one changes.
 
 ## Tests
 

@@ -24,8 +24,13 @@ CONTAINER = Path(__file__).resolve().parents[1] / "container.sh"
 REPOSITORY = (CONTAINER.parent / "../../../..").resolve()
 WORKFLOW = REPOSITORY / ".github/workflows/check-compatibility.md"
 STEP = re.compile(r"^ {6}- name: (.+)\n(?:(?! {6}- ).*\n)*? {8}run: (?:\|\n((?: {10}.*\n)+)|(.*)\n)", re.MULTILINE)
-# These print nothing from the PR, except for the last one: its only line is an annotation with the right escapes.
-OTHERS = {"Look up the pull request", "Remove Azure Linux 4.0", "Publish the report"}
+# These print nothing from the PR, except for the last one: it only puts that into an annotation with the right escapes.
+OTHERS = {
+    "Look up the pull request",
+    "Remove Azure Linux 4.0",
+    "Find or create the issue about the pull request",
+    "Publish the report",
+}
 SCRIPTS = {
     name: dedent(block or line)
     for name, block, line in STEP.findall(WORKFLOW.read_text(encoding="utf-8") if WORKFLOW.is_file() else "")
