@@ -1,6 +1,6 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT License.
-"""Write the result as Markdown, for the report issue and the page of the run."""
+"""Write the result as Markdown, for a comment on the issue about the pull request (PR) and the page of the run."""
 
 from __future__ import annotations
 
@@ -12,9 +12,8 @@ from packages import counted, some_of
 from rules import KINDS, LIBRARY_KINDS, REPLACED
 from verdict import ARCHITECTURES, SKIPPED, TITLES
 
-# GitHub allows 256 characters in the title of an issue, and 65,536 in its text. If a report is
-# longer, its lists get shorter. If that is not enough, each finding is only one line.
-MAX_TITLE = 256
+# GitHub allows 65,536 characters in a comment. If a report is longer, its lists get shorter. If
+# that is not enough, each finding is only one line.
 MAX_LENGTH = 60_000
 LIMITS = (60, 25, 10, 4, 1)
 FOLD = 12
@@ -62,16 +61,13 @@ def pull_request_name(result: dict[str, Any]) -> str:
 
 
 def title(result: dict[str, Any]) -> str:
-    """Name the report issue."""
+    """Write the heading of the report, because other workflows comment on the same issue."""
     names = []
     for name, component in result["components"].items():
         version = next(iter(_versions(component, "after")), "").rpartition("-")[0]
-        names.append(" ".join(filter(None, (name, "removed" if component["change"] == "deleted" else version))))
-    start, end = f"Compatibility of {pull_request_name(result)}", f": {result['result']}"
+        names.append(code(f"{name} {'removed' if component['change'] == 'deleted' else version}"))
     changed = f" ({', '.join(names)})" if names else ""
-    if len(start + changed + end) > MAX_TITLE:
-        changed = f"{changed[: MAX_TITLE - len(start + end) - 1]}\u2026"
-    return start + changed + end
+    return f"Compatibility of {pull_request_name(result)}{changed}: {result['result']}"
 
 
 def _fold(summary: str, lines: list[str]) -> list[str]:
@@ -152,13 +148,13 @@ def _availability(components: dict[str, dict[str, Any]]) -> str:
     return " ".join(sentences)
 
 
-def _introduction(result: dict[str, Any], comment: str) -> list[str]:
+def _introduction(result: dict[str, Any], comment: str, address: str) -> list[str]:
     """Say what the result is, what comes next, and what this is about."""
     alert, meaning = MEANING[result["result"]]
     pull = result["pull_request"]
     checked = link(result, "pull", str(pull["number"]), pull_request_name(result))
     subject = f", {code(pull['title'])}," if pull["title"] else ""
-    lines = [f"> [!{alert}]", f"> **{meaning}** {result['reason']}", ""]
+    lines = [f"# {title(result)}", "", f"> [!{alert}]", f"> **{meaning}** {result['reason']}", ""]
     explanation = "No AI has explained these findings. To get that, start the check again with `explain` switched on."
     if comment:
         explanation = (
@@ -168,6 +164,8 @@ def _introduction(result: dict[str, Any], comment: str) -> list[str]:
     about = f"A script decided this result, not an AI. It checked {checked}{subject} on {_time(result['checked_at'])}."
     if pull["state"] == "merged":
         about += f" {_availability(result['components'])}"
+    if address:
+        about += f" This report is also [a comment on the issue about this PR]({address})."
     return [*lines, about, ""]
 
 
@@ -412,11 +410,16 @@ def _evidence(result: dict[str, Any], run_url: str, result_url: str, limit: int)
     return _fold("Evidence", lines)
 
 
-def write(result: dict[str, Any], run_url: str, result_url: str, comment: str = "in a comment below") -> str:
-    """Write the report, as detailed as fits into an issue, given where the explanation will be, if there is one."""
+def write(
+    result: dict[str, Any], run_url: str, result_url: str, comment: str = "in a comment below", address: str = ""
+) -> str:
+    """Write the report, as detailed as fits into a comment.
+
+    It says where the explanation will be, if there is one, and where the comment is, if this is a copy of that.
+    """
 
     def attempt(limit: int, space: int = 0) -> str:
-        lines = _introduction(result, comment) + _compared(result)
+        lines = _introduction(result, comment, address) + _compared(result)
         if result["checks"]:
             lines += _findings(result, limit, space) + _listed(result["listed"], limit)
         lines += _existing(result["existing"], limit)

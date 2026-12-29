@@ -144,6 +144,35 @@ jobs:
           REASON: ${{ steps.pull_request.outputs.rejected || steps.commits.outputs.rejected || steps.components.outputs.rejected }}
         with:
           script: core.setFailed(process.env.REASON)
+  # The report becomes a comment on the issue about the pull request, which other workflows use too.
+  issue:
+    needs: [prepare]
+    if: ${{ !cancelled() && needs.prepare.outputs.number && needs.prepare.outputs.report != 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    concurrency:
+      # Two jobs at once would create two issues. All workflows that create one use this group.
+      group: pull-request-issue-${{ needs.prepare.outputs.repository }}-${{ needs.prepare.outputs.number }}
+      cancel-in-progress: false
+      queue: max
+    outputs:
+      number: ${{ steps.issue.outputs.number }}
+    steps:
+      - name: Checkout the helpers
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts/ci/components/pull-request-status
+          persist-credentials: false
+      - name: Find or create the issue about the pull request
+        id: issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ needs.prepare.outputs.number }}
+          REPOSITORY: ${{ needs.prepare.outputs.repository }}
+        run: python3 scripts/ci/components/pull-request-status/issue.py ensure "$REPOSITORY" "$NUMBER"
   build:
     needs: [prepare]
     if: needs.prepare.outputs.status == 'ready'
@@ -269,7 +298,7 @@ jobs:
           overwrite: true
           retention-days: 30
   report:
-    needs: [prepare, compare]
+    needs: [prepare, issue, compare]
     # This only stays away if the first job says that there is nothing to report. If that job hands
     # over nothing at all, a run without a report must be red, and not green.
     if: ${{ !cancelled() && needs.prepare.result != 'skipped' && needs.prepare.outputs.report != 'false' }}
@@ -312,6 +341,7 @@ jobs:
           path: comparisons
       - name: Decide
         env:
+          ISSUE: ${{ needs.issue.outputs.number }}
           PULL_REQUEST_NUMBER: ${{ needs.prepare.outputs.number }}
           PULL_REQUEST_REPOSITORY: ${{ needs.prepare.outputs.repository }}
         run: |
@@ -344,6 +374,29 @@ jobs:
         with:
           script: core.setFailed(process.env.REASON)
   # Only the report decides about the color of the run. So nothing that comes after it may fail.
+  # Pull Request Status can start this workflow, but then GitHub does not tell it when the run ends.
+  # It never asks for an explanation. If a person does without one too, the call does no harm.
+  notify:
+    needs: [prepare, issue, build, compare, report]
+    if: ${{ always() && !inputs.explain }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      actions: write
+    steps:
+      - name: Tell Pull Request Status that this run is done
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for pause in 5 15 0; do
+            if gh workflow run pull-request-status.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" \
+              -f runs="$GITHUB_RUN_ID"; then
+              exit 0
+            fi
+            sleep "$pause"
+          done
+          echo "::notice::Pull Request Status did not start. So for a while, the issue can say that this run is still going."
   agent:
     needs: [report]
     if: ${{ !cancelled() && needs.report.outputs.explain == 'true' }}

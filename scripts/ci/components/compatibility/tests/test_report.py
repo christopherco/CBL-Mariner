@@ -183,8 +183,8 @@ def test_report_has_all_parts_in_order(tmp_path: Path) -> None:
     old = {"metadata": {"existing": [finding("file-gone", "/usr/bin/wget")]}}
     result = decide(tmp_path, comparison(**GONE, **CHANGED, **old, builds=build_problem))
     text = report.write(result, RUN, f"{RUN}/artifacts/2")
-    assert report.title(result) == "Compatibility of PR 20048 (wget2 2.3.0): FAIL"
     parts = [
+        "# Compatibility of PR 20048 (`wget2 2.3.0`): FAIL\n",
         "**FAIL: proven incompatibility.** The public library `libwget.so.4` is gone",
         "An AI explains the cause and the smallest fix in a comment below, ",
         "A script decided this result, not an AI. It checked [PR 20048](",
@@ -713,22 +713,20 @@ def test_unfinished_preparation(tmp_path: Path, known: dict[str, str], expected:
     """A PR that conflicts with 4.0 has a report without a comparison, with what is known."""
     plan = {"repository": "christopherco/CBL-Mariner", "number": 15, "state": "open", "problem": "It conflicts."}
     result = verdict.decide(plan | known, tmp_path)
-    assert report.title(result) == "Compatibility of christopherco/CBL-Mariner PR 15: INCONCLUSIVE"
     text = report.write(result, RUN, RUN)
+    assert text.startswith("# Compatibility of christopherco/CBL-Mariner PR 15: INCONCLUSIVE\n")
     positions = [text.find(part) for part in ["It conflicts.", *expected]]
     assert -1 not in positions
     assert positions == sorted(positions)
     assert "merged into" not in text
 
 
-def test_title_fits_into_an_issue(tmp_path: Path) -> None:
-    """GitHub refuses longer ones."""
-    result = decide(tmp_path, comparison())
-    known = {"change": "changed", "versions": {}}
-    result["components"] = {f"python-{number}-{'x' * 60}": known for number in range(5)}
-    title = report.title(result)
-    assert len(title) == report.MAX_TITLE
-    assert title.endswith("\u2026: PASS")
+def test_copy_of_the_report(tmp_path: Path) -> None:
+    """The page of the run leads to the comment, and the comment does not lead to itself."""
+    result = decide(tmp_path, comparison(**GONE))
+    link = f"This report is also [a comment on the issue about this PR]({RUN}#7)."
+    assert link in report.write(result, RUN, RUN, "", f"{RUN}#7")
+    assert "This report is also" not in report.write(result, RUN, RUN)
 
 
 EVIL = "x` @octocat #1 [a](https://github.com/o/r/pull/1) <img src=x> ``` | \n# Title\n```\n@octocat o/r#1"
