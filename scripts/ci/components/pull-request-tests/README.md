@@ -123,8 +123,9 @@ calls `report.py` and publishes what it writes.
   render it again, so that it gets a higher release.
 - For trusted pull requests, repeats start by themselves. To start one by hand, use
   `gh workflow run repeat-pull-request-tests.yml -f pull_request=<number>`. An agent has to have
-  tested the pull request before. A new repeat cancels the one that is still running for the same
-  pull request.
+  tested the pull request before, or somebody has to have
+  [copied tests for it](../pull-request-status/README.md#operating-the-workflow). A new repeat
+  cancels the one that is still running for the same pull request.
 - Each pull request has one issue. Another run adds a comment that names the tested commit and
   says what became of the problems that earlier runs found.
 - An agent looks for what the earlier tests leave out. For the same commit of libarchive, the

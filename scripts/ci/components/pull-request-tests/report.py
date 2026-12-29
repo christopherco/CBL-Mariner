@@ -794,6 +794,9 @@ def comment(artifacts: Path, context: Context) -> str:
     )
     if context.mode == "repeat":
         subject += " No AI took part in this run. It repeated the tests of the earlier runs."
+    tested = {pull_link(run["repository"], run["number"]) for run in earlier_runs(artifacts)}
+    if copied := sorted(tested - {pull_link(name, number)}):
+        subject += f" The first of the earlier runs tested {' and '.join(copied)}."
     parts = [
         f"### {ICONS['passed' if results.level == 'known' else results.level]} {headline(results)}",
         subject,
@@ -856,7 +859,8 @@ def overview(artifacts: Path, context: Context) -> str:
         "old": "Old bugs, which the published packages have too",
     }
     earlier = "\n".join(
-        f"- {run['finished'][:10]}, {run['workflow']} of commit {run['commit']}: {run['headline']} | {run['report']}"
+        f"- {run['finished'][:10]}, {run['workflow']} of {run['repository']}#{run['number']}, commit {run['commit']}: "
+        f"{run['headline']} | {run['report']}"
         for run in sorted(runs, key=lambda run: run["finished"])
     )
     parts = [

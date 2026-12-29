@@ -195,6 +195,23 @@ def test_fixed_problem_can_leave_an_old_bug(tmp_path: Path) -> None:
     assert old.endswith(" What they check:\n\n- [`a`](https://example.org/a): Reason of a"), "and not b, which passes"
 
 
+def test_copied_results_say_where_they_come_from(tmp_path: Path) -> None:
+    """Never show results of another pull request as if they were about this one."""
+    other = {"repository": "owner/fork", "number": 9, "commit": OLDER}
+    copied = make_record(1, **other, result="problems", tests=[make_test("a", "failed")])
+    source = "[pull request 9](https://redirect.github.com/owner/fork/pull/9) of owner/fork"
+    start = f"It started with the tests and results of {source}."
+    body = _overview(tmp_path, copied).body
+    assert re.search(rf"\*\*1 problem open\*\* in commit \S+ of {re.escape(source)}\. This is about \[pull req", body)
+    assert start in body
+    own = make_record(2, mode="repeat", tests=[make_test("a", "passed")])
+    body = _overview(tmp_path, copied, own).body
+    assert re.search(r"1 problem fixed\*\* in commit \S+, the newest one of \[pull request 7\]", body)
+    assert start in body
+    assert [source in line for line in _section(body, "All runs").splitlines()[2:]] == [False, True]
+    assert source not in _overview(tmp_path, own).body
+
+
 def _section(body: str, title: str) -> str:
     """Find a section of the text."""
     return body.split(f"### {title}\n\n")[1].split("\n\n### ", maxsplit=1)[0]
@@ -231,6 +248,7 @@ def test_commit_has_to_pass_every_saved_test(tmp_path: Path) -> None:
     last = make_record(4, mode="repeat", tests=[make_test("b", "passed")])
     assert _overview(tmp_path, first, again, last).summary == "nothing new found"
     assert "no result for this commit" not in _overview(tmp_path, first).body, "the first sentences say that already"
+    assert _overview(tmp_path, _checked("passed")).summary == "not finished", "somebody can copy tests that never ran"
 
 
 def test_text_without_foreign_parts(tmp_path: Path) -> None:

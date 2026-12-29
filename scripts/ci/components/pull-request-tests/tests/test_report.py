@@ -545,6 +545,8 @@ def _earlier(artifacts: Path, *names: str, **changes: object) -> None:
         "workflow": "tests",
         "mode": "agent",
         "held_back": False,
+        "repository": "owner/fork",
+        "number": 7,
         "run": 0,
         "attempt": 1,
         "commit": "another one",
@@ -721,12 +723,17 @@ def test_open_problem_on_one_architecture_is_no_problem_on_the_other(artifacts: 
     assert "- ⚠️ Failed, but with the published packages too: `crash` (aarch64)\n" in comment
 
 
-def test_report_says_which_pull_request_it_is_about(artifacts: Path) -> None:
-    """Tell apart two with the same number."""
+def test_report_says_which_pull_requests_it_is_about(artifacts: Path) -> None:
+    """Tell apart two with the same number, and copied results from those of this one."""
+    _earlier(artifacts, "old")
     comment = _comment(artifacts)
     commit = f"Commit [`{SHA[:10]}`](https://redirect.github.com/owner/fork/commit/{SHA})"
     assert f"{commit} of [pull request 7](https://redirect.github.com/owner/fork/pull/7) of owner/fork, " in comment
+    assert "The first of the earlier runs" not in comment, "it was about the same one"
     assert _saved(artifacts)["repository"] == "owner/fork"
+    _earlier(artifacts, "old", repository="up/stream", number=7)
+    source = "[pull request 7](https://redirect.github.com/up/stream/pull/7) of up/stream"
+    assert f" The first of the earlier runs tested {source}." in _comment(artifacts)
 
 
 def test_first_test_is_not_compared_with_a_compatibility_check(artifacts: Path) -> None:
@@ -790,7 +797,7 @@ def test_agent_learns_what_is_known_before_it_starts(artifacts: Path) -> None:
     assert [line for line in lines if line.startswith(("#", "- ", "❌"))] == [
         f"# Commit {SHA} before you start",
         "## Earlier runs",
-        "- 2026-01-01, tests of commit another one: Some tests failed | https://example.org/report",
+        "- 2026-01-01, tests of owner/fork#7, commit another one: Some tests failed | https://example.org/report",
         "❌ aarch64: The build failed.",
         "## Open problems of the pull request",
         "- It is *described* | described | https://example.org/1",

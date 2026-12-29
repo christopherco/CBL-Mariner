@@ -86,6 +86,16 @@ Each call handles everything that is new:
   "Trial: ..." change. The other two workflows create these when they run from another branch.
 - To correct a result, edit the files in `runs/` on the branch `pull-request-data`. The next call
   updates the issue.
+- To test a pull request in the same way as an earlier one, such as the last update of the same
+  package, copy `tests/` and `runs/` from the directory of that one into
+  `pulls/<owner>/<repository>/<number>/`. Leave out the runs of the compatibility check, because
+  they say nothing about the new packages. Then the tests repeat without an agent, and the issue
+  says what is fixed, what is new and where the earlier results come from.
+  - The pull request must not have any `tests/` or `runs/` of its own yet, except for runs of the
+    compatibility check. Otherwise, a test of the same name can close an earlier problem although
+    its script never ran.
+  - Do not name any pull request in the message of that commit. GitHub would show the commit there
+    for good.
 
 ## Dashboard
 
