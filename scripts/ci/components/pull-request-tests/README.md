@@ -1,28 +1,51 @@
 # Pull request tests
 
-Helpers for the agentic workflow
-[`test-upstream-pull-request.md`](../../../../.github/workflows/test-upstream-pull-request.md).
-It takes the number of a pull request in `microsoft/azurelinux` that targets 4.0, builds
-its packages, tests them in VMs and publishes a report in an issue of this repository:
+Helpers for two workflows that test pull requests in `microsoft/azurelinux` against 4.0. Each
+takes the number of a pull request, builds its packages, tests them in VMs and publishes a
+report in an issue of this repository:
 
-1. `prepare` finds the components that the pull request changes.
+- [`test-upstream-pull-request.md`](../../../../.github/workflows/test-upstream-pull-request.md):
+  an agent chooses tests for the change, runs them and explains what fails.
+- [`repeat-pull-request-tests.yml`](../../../../.github/workflows/repeat-pull-request-tests.yml)
+  repeats these tests without AI. [Pull Request Status](../pull-request-status/README.md) starts
+  it when a trusted pull request has a new commit.
+
+Both begin with the jobs of
+[`build-upstream-pull-request.yml`](../../../../.github/workflows/build-upstream-pull-request.yml):
+
+1. `prepare` finds the components that the pull request changes, and gets the tests and
+   results of earlier runs from the branch `pull-request-data`.
 2. `issue` finds or creates the issue of the pull request.
 3. `build` builds the components on native x86_64 and aarch64 runners. If an earlier run has
    built the same commit with the same `build.sh`, it takes the packages from there.
 4. `system` makes a disk with Azure Linux 4.0 and the published packages for each architecture.
-5. `agent` first starts two VMs for each architecture, one with the published packages and one
-   that is upgraded to the pull request, and runs the fixed checks in them. Then the agent
-   chooses further tests, runs them in both VMs and looks into failures.
-6. `publish_report` publishes the report. The outcomes are what `vm.py` recorded. The agent
-   only adds the scripts and reasons of its tests, the text around the table and the titles of
-   the problems. If it did not start or stopped early, `publish-without-agent` publishes the
-   outcomes without all of that.
 
-[Pull Request Status](../pull-request-status/README.md) then collects the results of all runs
-and gives the issue its title and text.
+The next job starts two VMs for each architecture, one with the published packages and one
+that is upgraded to the pull request. It runs the fixed checks in them, and then all tests of
+earlier runs. In `test-upstream-pull-request`, the VMs then start over, and the agent chooses
+further tests, runs them in both VMs and looks into failures.
 
-The packages are installed and run only in VMs, because the agent's job holds a Copilot
-token. The build jobs have a token that can only read.
+The last job publishes the report. The outcomes are what `vm.py` recorded. The agent only adds
+the scripts and reasons of its tests, the text around the table and the titles of the
+problems. If it did not start or stopped early, `publish-without-agent` publishes the outcomes
+without all of that. Pull Request Status then collects the results of all runs, and gives the
+issue its title and text.
+
+## Foreign code
+
+New commits of [trusted pull requests](../pull-request-status/README.md#rules) get built and tested
+without anyone looking at them first. For all others, a person has to start that. Both contain
+foreign code that nobody has read completely, so the same applies to all of them:
+
+- Builds run in a container. It needs more rights than usual for mock, so a build could break
+  out of it. The jobs that build have no secrets, their token can only read, and
+  `cache-mode: none` keeps them from leaving anything in the Actions cache for other workflows.
+  Their packages are only used again for the same pull request.
+- The packages are installed and run only in VMs. These can reach the internet, but not the
+  runner. In `test-upstream-pull-request`, that job also holds a Copilot token.
+- The jobs that may write to issues only handle text, and escape it.
+
+## Files
 
 | File | Purpose |
 | ---- | ------- |
@@ -33,8 +56,8 @@ token. The build jobs have a token that can only read.
 | `guest-disk.sh`, `guest.Dockerfile` | Make the disk with the published packages. |
 | `setup-vms.sh`, `vm.Dockerfile` | Create the VMs, each in a container of its own, and run the fixed checks. |
 | `checks/` | The fixed checks: `upgrade`, `boot`, `kernel-log` and `install`. |
-| `vm.py` | Runs a script in the VMs and records the outcome. The agent's two tools call it. |
-| `report.py` | Writes the report, one page with all scripts and logs that it links to, and the results and scripts for Pull Request Status. |
+| `vm.py` | Runs a script in the VMs and records the outcome, and repeats the tests of earlier runs. The agent's two tools call it. |
+| `report.py` | Writes the report, one page with all scripts and logs that it links to, the results and scripts for Pull Request Status, and for the agent what is known before it starts. |
 
 The action
 [`publish-pull-request-tests`](../../../../.github/actions/publish-pull-request-tests/action.yml)
@@ -44,6 +67,11 @@ calls `report.py` and publishes what it writes.
 
 - A test that fails only with the packages of the pull request is a problem. If it fails with
   the published packages too, it is an old bug. The report mentions it, but it changes nothing.
+- If a repeated test passed before and now fails with both builds, that is no old bug at first.
+  If it failed with the published packages before, the pull request no longer fixes it, which is
+  a problem. If it passed with both, something else may be wrong, such as the network. Then no
+  repeated test that fails with both builds counts on that architecture, and the report is
+  incomplete. If the test still fails with the next commit, it is an old bug.
 - The agent describes the problems. It can also call an old bug a problem, for example if the
   pull request claims to fix it.
 - A problem stays open until all tests that show it pass, also in later runs.
@@ -51,29 +79,53 @@ calls `report.py` and publishes what it writes.
 - "Incomplete" means that a test gave no result, that an architecture could not be tested, or
   that the agent did not finish.
 
-## Operating the workflow
+## How tests are repeated
 
-- Start it with `gh workflow run test-upstream-pull-request.lock.yml -f pull_request=<number>`.
-  The pull request can be from anyone and has to change 1 to 10 components.
+- Every test that an agent has chosen runs again in all later runs: in new VMs, in the order in
+  which the agents ran them, and on the same architectures. It runs with the published packages
+  too, because they can have changed since. The VMs also start over before the first test of
+  each agent, and after a test that leaves one of them unable to start.
+- Only the tests are repeated, and not what the agent did in between. So each test has to
+  install and create what it needs.
+- If a test ends differently than in the last run, it runs a second time, and that result
+  counts. The report shows both. When the tests of the first three runs were tried again, 1 of
+  61 results had changed by accident.
+- An agent corrects a test by using its name again. The new version replaces the old one.
+- If an agent stops early or its text is held back, its tests are not saved. The next agent
+  learns which of them failed, and tests the same again.
+- To stop repeating a test, delete its directory in `tests/` on the branch `pull-request-data`. If
+  it showed a problem, that stays open until you also correct its last result in `runs/`.
+
+## Operating the workflows
+
+- Start the agent with
+  `gh workflow run test-upstream-pull-request.lock.yml -f pull_request=<number>`. The pull request
+  can be from anyone and has to change 1 to 10 components.
+- For trusted pull requests, repeats start by themselves. To start one by hand, use
+  `gh workflow run repeat-pull-request-tests.yml -f pull_request=<number>`. An agent has to have
+  tested the pull request before. A new repeat cancels the one that is still running for the same
+  pull request.
 - Each pull request has one issue. Another run adds a comment that names the tested commit and
   says what became of the problems that earlier runs found.
-- The agent chooses its tests anew in every run. For the same commit of libarchive, its first
-  run found one regression and its second run four. So a report without failures does not
-  prove that there are none.
-- After the build, a run takes from 20 minutes to two hours. The packages are kept for seven
-  days, so that another run for the same commit does not build them again, unless `build.sh`
-  or its container has changed. Logs are kept for 90 days.
+- An agent looks for what the earlier tests leave out. For the same commit of libarchive, the
+  first one found one problem, and the next two found three more each. So a report without
+  failures does not prove that there are none.
+- After the build, an agent's run took from 20 minutes to two hours. The tests of earlier runs
+  add 15 minutes for libarchive and 40 for the kernel, because they are slow on the emulated
+  aarch64. The agent can work for three hours, and GitHub stops the job after six.
+- The packages are kept for seven days, so that another run for the same commit does not build
+  them again, unless `build.sh` or its container has changed. Logs are kept for 90 days.
 - The agent may spend 500 AI credits (`max-ai-credits`). In its first runs, for libarchive and
   the kernel, it used 160 to 350. Another model checks its text before it is published, and
   adds about 20, even if the agent never started.
 - GitHub's runners have no KVM for aarch64, so these VMs are emulated. They show whether
   something works, but not how fast.
 - If a job fails because of an outage, choose "Re-run failed jobs" on the page of the run.
-- To test a change of the workflow, push it to another branch and add `--ref <branch>` to the
-  command above. The report then goes to an issue of its own, "Trial: PR ...", which does not
-  show up on the pull request.
-- After editing the workflow, run `gh aw compile test-upstream-pull-request` and commit the
-  lock file with it.
+- To test a change, push it to another branch and add `--ref <branch>` to these commands. The
+  report then goes to an issue of its own, "Trial: PR ...", which does not show up on the pull
+  request, and the earlier tests come from the branch `pull-request-data-trial`.
+- After editing `test-upstream-pull-request.md`, run `gh aw compile test-upstream-pull-request` and
+  commit the lock file with it.
 
 ## Tests
 

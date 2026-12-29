@@ -20,7 +20,7 @@ permissions:
   contents: read
   copilot-requests: write
 runs-on: ubuntu-24.04
-timeout-minutes: 240
+timeout-minutes: 180
 model: claude-opus-5.6
 engine:
   id: copilot
@@ -68,8 +68,9 @@ jobs:
     with:
       pull_request: ${{ inputs.pull_request }}
   agent:
-    # Creating the VMs and the fixed checks come on top of the agent's own time.
-    timeout-minutes: 330
+    # The VMs, the fixed checks and the tests of earlier runs come on top of the agent's own
+    # time. GitHub allows no more.
+    timeout-minutes: 360
   publish-without-agent:
     # If the agent does not start or stops early, there are still the results so far. gh-aw
     # only allows this after the check for threats, even if there is nothing to check.
@@ -100,7 +101,9 @@ pre-agent-steps:
     uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     with:
       path: base/build/work/test-helpers
-      sparse-checkout: scripts/ci/components/pull-request-tests
+      sparse-checkout: |
+        scripts/ci/components/pull-request-status
+        scripts/ci/components/pull-request-tests
       persist-credentials: false
   - name: Download the pull request, its packages and the disks
     uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -112,10 +115,24 @@ pre-agent-steps:
       set -euo pipefail
       # The agent's sandbox mounts this directory read-only, so it cannot change
       # what the tools below run on the host.
-      mv base/build/work/test-helpers/scripts/ci/components/pull-request-tests "$RUNNER_TEMP/gh-aw/test-helpers"
+      mv base/build/work/test-helpers/scripts/ci/components "$RUNNER_TEMP/gh-aw/test-helpers"
       rm -rf base/build/work/test-helpers
       cd "$RUNNER_TEMP/gh-aw/artifacts"
-      bash "$RUNNER_TEMP/gh-aw/test-helpers/setup-vms.sh"
+      bash "$RUNNER_TEMP/gh-aw/test-helpers/pull-request-tests/setup-vms.sh"
+  - name: Repeat the tests of earlier runs
+    run: |
+      set -euo pipefail
+      helpers="$RUNNER_TEMP/gh-aw/test-helpers/pull-request-tests"
+      . "$helpers/stop-commands.sh"
+      cd "$RUNNER_TEMP/gh-aw/artifacts"
+      if [[ -d pull-request/earlier/tests ]]; then
+        # The last test can start after 80 minutes and take another 60.
+        python3 "$helpers/vm.py" repeat pull-request --minutes 80
+        python3 "$helpers/vm.py" reset
+      fi
+      # The place where report.py finds them in the jobs that publish.
+      ln --symbolic ../pull-request-tests results
+      MODE=repeat python3 "$helpers/report.py" overview results/overview.md
 # These tools run on the host, because the agent's sandbox can neither start VMs nor
 # reach them. They pass the script to a VM and hold no credentials. The agent can write to
 # /tmp and to parts of the home directory, such as ~/.local/bin. So they use no temporary
@@ -124,7 +141,8 @@ mcp-scripts:
   run-test:
     description: >-
       Run a test in the VM with the pull request and in the VM with the published packages, and record
-      it for the report. Returns the outcome, or the files to wait for.
+      it for the report. It will be repeated in new VMs for later commits, so it has to install and create
+      everything that it needs. Returns the outcome, or the files to wait for.
     inputs:
       name:
         type: string
@@ -154,13 +172,18 @@ mcp-scripts:
         type: boolean
         default: false
         description: Return both VMs to their initial state first. This restarts them.
+      reboot:
+        type: boolean
+        default: false
+        description: Reboot both VMs first, and keep what earlier tests have changed.
     run: |
       export PATH=/usr/bin:/bin
       options=(--name "$INPUT_NAME" --reason "$INPUT_REASON" --minutes "${INPUT_MINUTES:-10}")
       if [[ "${INPUT_FRESH:-}" == true ]]; then options+=(--fresh); fi
+      if [[ "${INPUT_REBOOT:-}" == true ]]; then options+=(--reboot); fi
       run_on() {
         printf '%s\n' "$INPUT_SCRIPT" |
-          python3 -I "$RUNNER_TEMP/gh-aw/test-helpers/vm.py" test --arch "$1" "${options[@]}" 2>&1
+          python3 -I "$RUNNER_TEMP/gh-aw/test-helpers/pull-request-tests/vm.py" test --arch "$1" "${options[@]}" 2>&1
       }
       if [[ "${INPUT_ARCH:-both}" == both ]]; then
         exec {aarch64}< <(run_on aarch64)
@@ -171,8 +194,8 @@ mcp-scripts:
       fi
   run-command:
     description: >-
-      Run a script in one VM to look into something. It does not appear in the report as a test.
-      Returns the output, or the file to wait for.
+      Run a script in both VMs to look into something. It does not appear in the report as a test, and
+      is not repeated for later commits. Returns the output, or the files to wait for.
     inputs:
       arch:
         type: string
@@ -180,12 +203,12 @@ mcp-scripts:
         description: x86_64 or aarch64.
       build:
         type: string
-        required: true
-        description: pull-request or published, for the VM with these packages.
+        default: both
+        description: pull-request, published or both, for the VM whose output you want to see.
       script:
         type: string
         required: true
-        description: Bash script that runs as root in the VM. Up to 10 KB.
+        description: Bash script that runs as root in both VMs. The variable BUILD is pull-request or published. Up to 10 KB.
       minutes:
         type: number
         default: 10
@@ -193,13 +216,13 @@ mcp-scripts:
       fresh:
         type: boolean
         default: false
-        description: Return the VM to its initial state first. This restarts it.
+        description: Return both VMs to their initial state first. This restarts them.
     run: |
       export PATH=/usr/bin:/bin
-      options=(--arch "$INPUT_ARCH" --build "$INPUT_BUILD" --minutes "${INPUT_MINUTES:-10}")
+      options=(--arch "$INPUT_ARCH" --build "${INPUT_BUILD:-both}" --minutes "${INPUT_MINUTES:-10}")
       if [[ "${INPUT_FRESH:-}" == true ]]; then options+=(--fresh); fi
       printf '%s\n' "$INPUT_SCRIPT" |
-        python3 -I "$RUNNER_TEMP/gh-aw/test-helpers/vm.py" run "${options[@]}"
+        python3 -I "$RUNNER_TEMP/gh-aw/test-helpers/pull-request-tests/vm.py" run "${options[@]}"
 post-steps:
   - name: Share the results
     if: ${{ !cancelled() }}
@@ -266,8 +289,10 @@ safe-outputs:
 
 Find out whether the packages of this pull request work on Azure Linux 4.0, and tell its
 reviewer. Earlier jobs have built them. Fixed checks have upgraded a system from the
-published packages to them and started it. Your part is to choose and run the tests that
-this particular change needs, to explain what fails, and to write the text of the report.
+published packages to them and started it. If earlier runs have tested this pull request,
+all their tests have been repeated with its newest commit. Your part is to choose and run the
+tests that this particular change still needs, to explain what fails, and to write the text
+of the report.
 
 ## What you have
 
@@ -284,9 +309,11 @@ In `$RUNNER_TEMP/gh-aw/artifacts/`:
 
 In `$RUNNER_TEMP/gh-aw/pull-request-tests/`:
 
-- `vms-x86_64.json` and `vms-aarch64.json`: whether tests can run there, and if not, why.
-- `results/<arch>/<test>/<run>/`: the script, `result.json` and complete logs of each run.
-  The fixed checks `upgrade`, `boot`, `kernel-log` and `install` are there already.
+- `overview.md`: what is known before you start. It names the earlier runs with their commits
+  and reports, builds and VMs that failed, open and fixed problems, and the outcome of the
+  fixed checks and of all repeated tests.
+- `results/<arch>/<test>/<run>/`: the script, `result.json` and complete logs of each run,
+  also of the fixed checks and the repeated tests.
 - `commands/<arch>/<run>/`: the same for `run-command`.
 - `console/`: everything that the VMs wrote to their serial console.
 
@@ -320,7 +347,8 @@ Your tools run Bash scripts there as root:
 
 - `run-test` runs a script in both VMs and records the outcome for the report. If it fails
   in both, compare why: only the same cause clears the pull request.
-- `run-command` runs a script in one VM, to look around or to investigate.
+- `run-command` runs a script to look around or to investigate. It runs in both VMs too, so
+  that they stay alike, and shows the output that you ask for.
 
 A script does not stop at an error unless it says `set -e`. What it changes stays in the VM
 until you ask for `fresh`, which takes 10 seconds on x86_64 and two minutes on aarch64. Its
@@ -333,21 +361,26 @@ background processes end with it, unless it starts them with `setsid`. The outco
 - `kernel warning`: the script succeeded, but meanwhile the kernel logged a bug or a warning
   trace. Treat this as a failure, and look for the cause in the console log.
 
-The next script always gets a running VM with the same disk. So to see what survives a
-reboot, call `systemctl reboot` with `run-command` and look with `run-test` afterwards.
+The next script always gets a running VM with the same disk. To see what survives a reboot,
+prepare it in one test, and look in the next one with `reboot`.
 
-Scripts for the same architecture run one after another. If one takes longer than 45
-seconds, the tool returns while it is still running. So start several tests at once, and
-then wait for all of them:
+Your tests will be repeated for every later commit of this pull request: in new VMs and in
+the same order, but without you and without what `run-command` did. So a test has to install
+and create everything that it needs, and has to work a second time in the same VM. If you
+have changed only one of the VMs on purpose, start the next test with `fresh`.
+
+Scripts for the same architecture run one after another, in the order in which you start
+them. If one takes longer than 45 seconds, the tool returns while it is still running. So
+start several tests at once, and then wait for all of them:
 
 ```bash
-python3 "$RUNNER_TEMP/gh-aw/test-helpers/vm.py" wait
+python3 "$RUNNER_TEMP/gh-aw/test-helpers/pull-request-tests/vm.py" wait
 ```
 
-It lists every run with its outcome as soon as nothing is running anymore, or after four
-minutes. Let your shell tool wait that long, and repeat the command if necessary.
+It lists the outcome of everything that you started as soon as nothing is running anymore, or
+after four minutes. Let your shell tool wait that long, and repeat the command if necessary.
 
-You may spend 500 AI credits in up to four hours. Every request is billed for the whole
+You may spend 500 AI credits in up to three hours. Every request is billed for the whole
 conversation, and after a pause of five minutes at 25 times the price. So wait in a command
 of its own, and read only the parts of logs that you need. A long conversation is replaced
 by a summary. So note the cause of each failure and what shows it in a file as soon as you
@@ -366,9 +399,12 @@ know it, and read that file before you write the report.
    git fetch -q --filter=tree:0 <URL> tag <old tag> tag <new tag>
    git log --oneline <old tag>..<new tag>
    ```
-2. Look at the outcome of the builds and of the fixed checks. If a package did not build or
-   the VMs of an architecture cannot be used, explain why, and test what is left.
-3. Choose the tests. A good test
+2. Read `overview.md`. If a package did not build or the VMs of an architecture cannot be
+   used, explain why, and test what is left. If nobody has explained an open problem yet, find
+   its cause. For a failure that nobody could repeat, write a test of the same name that checks
+   the same, as far as you can tell. Only that settles it.
+3. Choose the tests. The repeated ones count, so look for what they leave out: other parts of
+   the change, and whatever is new since the commits that were tested. A good test
    - can fail because of this change: it uses what differs, or what would hurt users most if
      the update broke it;
    - really runs the changed code. A program that does not load a library, for example, says
@@ -387,9 +423,9 @@ know it, and read that file before you write the report.
    it, do the published packages have the same problem, is the test wrong, or is it the VM?
    Look at the exit codes and the console logs too. There the kernel says, for example, that
    it killed a process because memory ran out. Correct a wrong test and run it again under
-   the same name, but never weaken a test to hide a problem. If both builds have an old bug
-   that has nothing to do with the change, leave it out of your tests and give it one line in
-   the findings.
+   the same name, also if it is a repeated one, but never weaken a test to hide a problem. Give
+   every other test a name of its own. If both builds have an old bug that has nothing to do
+   with the change, leave it out of your tests and give it one line in the findings.
 6. Call `publish-report`.
 
 ## Report
@@ -404,14 +440,18 @@ table.
   Name the most important problem, or say that you found none.
 - `findings`: for each failure, and for each difference between the published packages and
   the pull request, the cause and what shows it. Say whether the pull request is responsible.
-  The table also shows the failures of tests that you corrected. Name the cause of each of
-  them, most of all if it failed only with the pull request.
+  For what the report of an earlier run explains, one sentence with a link to that report is
+  enough. The table also shows the failures of tests that you corrected. Name the cause of
+  each of them, most of all if it failed only with the pull request.
 - `not_tested`: the parts of the change that no test covers, and what a VM cannot show.
 - `problems`: one line for each problem that the pull request causes. A fix that does not
   work belongs here too, although its test fails with both builds. These lines become a list
   that stays until all tests that you name pass, and later runs repeat the tests to find that
   out. So name every test that shows the problem, and say what goes wrong in up to 100
-  characters, without the cause. Add a link that explains it, if there is one:
+  characters, without the cause. The open problems in the overview are on that list already,
+  so leave them out, with two exceptions: describe a problem that nobody has explained yet, and
+  repeat the title of a known one word for word if one of your tests shows it too. Add a link
+  that explains the problem, if there is one:
 
   ```text
   bsdtar never finishes with a truncated RAR5 file | truncated-rar5 | https://github.com/libarchive/libarchive/issues/3492

@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -43,16 +44,23 @@ ln --symbolic "$WORK/outside" out/rpms/rpm-nvidia
 GH = """#!/usr/bin/env bash
 set -euo pipefail
 case "$*" in
-  "api repos/owner/fork/actions/runs/1 --jq "*) echo '{"workflow_id": 3, "event": "e"}' ;;
   "api repos/owner/fork/actions/artifacts?name=build&"*) echo 2 ;;
-  "api repos/owner/fork/actions/runs/2")
-    echo '{"workflow_id": 3, "event": "e", "repository": {"id": 4}, "head_repository": {"id": 4}}' ;;
+  "api repos/owner/fork/actions/runs/2") echo "$RUN" ;;
   "run download 2 --name build --dir reused")
     cp --recursive result reused
     exit "${DOWNLOAD_STATUS:-0}" ;;
   *) exit 1 ;;
 esac
 """
+
+# A run that built packages which can be used again.
+TRUSTED = {
+    "path": ".github/workflows/test-upstream-pull-request.lock.yml",
+    "event": "workflow_dispatch",
+    "display_title": "Test microsoft/azurelinux#7",
+    "repository": {"id": 4},
+    "head_repository": {"id": 4},
+}
 
 pytestmark = pytest.mark.skipif(not shutil.which("jq"), reason="needs jq, which GitHub's runners have")
 
@@ -70,7 +78,7 @@ def result(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("WORK", str(tmp_path))
     monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("GITHUB_REPOSITORY", "owner/fork")
-    monkeypatch.setenv("GITHUB_RUN_ID", "1")
+    monkeypatch.setenv("RUN", json.dumps(TRUSTED))
 
     (tmp_path / "checkout/base").mkdir(parents=True)
     (tmp_path / "checkout/.azldev-version").symlink_to(tmp_path / "outside/file.rpm")
@@ -125,15 +133,36 @@ def test_packages_are_used_again_only_if_the_build_would_be_the_same(
     """Never leave out a component, or test a changed build.sh with the packages of the old one."""
     for name, text in changes.items():
         (result / name).write_text(text, encoding="utf-8")
-    command = ["bash", str(HELPERS / "reuse-build.sh"), "build", "reused", *components.split()]
+    command = ["bash", str(HELPERS / "reuse-build.sh"), "7", "build", "reused", *components.split()]
     assert subprocess.run(command, check=False).returncode == expected, "0 means that the packages are used"
     assert Path("reused/packages/base/foo.rpm").exists() == (expected == 0), "nothing may stay behind otherwise"
+
+
+@pytest.mark.usefixtures("result")
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        ({"path": ".github/workflows/repeat-pull-request-tests.yml"}, 0),
+        ({"display_title": "Repeat the tests of microsoft/azurelinux#7"}, 0),
+        ({"display_title": "Repeat the tests of microsoft/azurelinux#17"}, 1),
+        ({"path": ".github/workflows/other.yml"}, 1),
+        ({"event": "pull_request"}, 1),
+        ({"head_repository": {"id": 5}}, 1),
+    ],
+)
+def test_packages_come_only_from_runs_that_nobody_else_can_start(
+    monkeypatch: pytest.MonkeyPatch, change: dict[str, object], expected: int
+) -> None:
+    """Never test packages that another pull request has uploaded under the same name."""
+    monkeypatch.setenv("RUN", json.dumps(TRUSTED | change))
+    command = ["bash", str(HELPERS / "reuse-build.sh"), "7", "build", "reused", "foo"]
+    assert subprocess.run(command, check=False).returncode == expected, "0 means that the packages are used"
 
 
 @pytest.mark.usefixtures("result")
 def test_a_download_that_breaks_off_leaves_nothing_behind(monkeypatch: pytest.MonkeyPatch) -> None:
     """Never add files of an earlier build to a new one."""
     monkeypatch.setenv("DOWNLOAD_STATUS", "1")
-    command = ["bash", str(HELPERS / "reuse-build.sh"), "build", "reused", "foo"]
+    command = ["bash", str(HELPERS / "reuse-build.sh"), "7", "build", "reused", "foo"]
     assert subprocess.run(command, check=False).returncode == 1, "the packages have to be built"
     assert not Path("reused").exists()

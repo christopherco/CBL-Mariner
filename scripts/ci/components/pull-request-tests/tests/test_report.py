@@ -43,12 +43,15 @@ def _record(  # noqa: PLR0913 - everything but the outcomes is optional
     text: str = "text",
     console: str = "",
     flag: str = "",
+    before: dict[str, Any] | None = None,
 ) -> Path:
     """Record a run like vm.py: the outcome with the pull request, then the one with the published packages."""
     directory = artifacts / "results/results" / arch / name / str(attempt)
     request = {"name": name, "arch": arch, "reason": reason, "minutes": 10, "attempt": attempt, "started": next(CLOCK)}
     if flag:
         request[flag] = True
+    if before:
+        request["before"] = before
     _write(directory / "request.json", request)
     _write(directory / "script.sh", text)
     results = {}
@@ -63,6 +66,11 @@ def _record(  # noqa: PLR0913 - everything but the outcomes is optional
     if results:
         _write(directory / "result.json", {**request, "results": results})
     return directory
+
+
+def _ended(candidate: str, published: str, *, is_recent: bool = True) -> dict[str, Any]:
+    """Describe how a repeated test ended in the last run that found out something."""
+    return {"pull-request": candidate, "published": published, "is_recent": is_recent}
 
 
 def _pull(artifacts: Path, title: str = "fix(foo): bar") -> None:
@@ -339,7 +347,7 @@ def test_saved_results_match_the_report(artifacts: Path) -> None:
         "origin": "new",
         "reason": "Why",
         "minutes": 10,
-        "fresh": False,
+        "fresh": True,
         "reboot": False,
         "results": {
             "x86_64": {
@@ -354,6 +362,91 @@ def test_saved_results_match_the_report(artifacts: Path) -> None:
     assert not saved["held_back"]
     assert _saved(artifacts)["started"] == saved["started"], "that tells whether the tests ran again"
     assert _saved(artifacts, detection="warning")["held_back"]
+
+
+@pytest.mark.parametrize(
+    ("published_before", "result", "note"),
+    [
+        ("failed", "problems", "- ❌ Failed with both builds, although an earlier commit had fixed it: `known`"),
+        ("passed", "unclear", "- ⚠️ Failed with both builds, like tests that passed before, so something else may be"),
+    ],
+)
+def test_what_passed_before_is_no_old_bug(artifacts: Path, published_before: str, result: str, note: str) -> None:
+    """Never approve a commit that breaks what an earlier one had fixed, or a run without a network."""
+    _record(artifacts, "known", "failed", "failed", flag="repeated", before=_ended("passed", published_before))
+    comment = _comment(artifacts, mode="repeat")
+    assert note in comment
+    assert "failed, published: failed, but passed before" in _row(comment, "known")
+    assert _saved(artifacts, mode="repeat")["result"] == result
+    _record(artifacts, "known", "failed", "failed", attempt=2)
+    assert _saved(artifacts)["result"] == result, "the agent only ran it once more"
+
+
+@pytest.mark.parametrize(
+    ("before", "now", "level", "level_in_an_outage"),
+    [
+        # Each with the pull request and with the published packages.
+        (("passed", "failed"), ("failed", "failed"), "failed", "unknown"),
+        (("passed", "failed"), ("timed out", "failed"), "failed", "unknown"),
+        (("passed", "failed"), ("passed", "failed"), "passed", "passed"),
+        (("passed", "passed"), ("failed", "passed"), "failed", "failed"),
+        (("failed", "passed"), ("failed", "passed"), "failed", "failed"),
+        (("failed", "passed"), ("failed", "failed"), "known", "unknown"),
+        (("failed", "failed"), ("failed", "failed"), "known", "unknown"),
+        (("failed", "failed"), ("passed", "passed"), "passed", "passed"),
+    ],
+)
+def test_outage_blames_nothing(
+    artifacts: Path, before: tuple[str, str], now: tuple[str, str], level: str, level_in_an_outage: str
+) -> None:
+    """Judge nothing that fails with both builds while tests fail that have always passed with both."""
+    for arch in report.ARCHITECTURES:
+        _record(artifacts, "test", *now, arch=arch, flag="repeated", before=_ended(*before))
+    _record(artifacts, "other", "failed", "timed out", flag="repeated", before=_ended("passed", "passed"))
+    _record(artifacts, "new", "failed", "failed")
+    tests = {test["name"]: test["results"] for test in _saved(artifacts)["tests"]}
+    levels = {name: {arch: result["level"] for arch, result in results.items()} for name, results in tests.items()}
+    assert levels["test"] == {"x86_64": level_in_an_outage, "aarch64": level}
+    assert (levels["other"], levels["new"]) == ({"x86_64": "unknown"}, {"x86_64": "known"}), "the agent ran it later"
+
+
+def test_test_that_never_passes_again_becomes_an_old_bug(artifacts: Path) -> None:
+    """Do not call every report incomplete because of a test whose download is gone."""
+    before = _ended("passed", "passed", is_recent=False)
+    _record(artifacts, "known", "failed", "failed", flag="repeated", before=before)
+    _record(artifacts, "fix", "failed", "failed", flag="repeated", before=_ended("passed", "failed"))
+    comment = _comment(artifacts, mode="repeat")
+    assert "- ⚠️ Failed, but with the published packages too: `known` (x86_64)" in comment
+    assert "- ❌ Failed with both builds, although an earlier commit had fixed it: `fix` (x86_64)" in comment
+
+
+def test_agent_that_nobody_checked_hides_nothing(artifacts: Path) -> None:
+    """Keep what the repeated tests have shown, whatever the agent did with them after that."""
+    for attempt in (1, 2):
+        before = _ended("passed", "passed")
+        _record(artifacts, "known", "failed", "passed", attempt=attempt, flag="repeated", before=before)
+    _record(artifacts, "known", "passed", "passed", attempt=3, text="weaker")
+    assert _saved(artifacts)["result"] == "passed"
+    saved = _saved(artifacts, detection="warning")
+    assert (saved["result"], saved["tests"][-1]["origin"]) == ("problems", "repeated")
+
+
+def test_failed_build_can_be_explained(artifacts: Path) -> None:
+    """Keep what an agent found out about it, and notice if it still fails."""
+    _write(artifacts / f"build-aarch64-{SHA}/status", "1\n")
+    _write(artifacts / "agent.json", {"items": [AGENT | {"problems": "It needs a newer compiler | build"}]})
+    assert _saved(artifacts)["problems"] == [{"title": "It needs a newer compiler", "url": "", "tests": ["build"]}]
+    _earlier(artifacts, "build")
+    assert "- ❌ Still there: It needs a newer compiler (`build`)" in _comment(artifacts)
+
+
+def test_link_to_a_comment_works(artifacts: Path) -> None:
+    """Undo what gh-aw does to a part of the address, which looks like a reference to it."""
+    path = "github.com/christopherco/CBL-Mariner"
+    findings = f"The [second report](https://{path}/``issues/55#issuecomment``-8121131086) explains `it`."
+    _write(artifacts / "agent.json", {"items": [AGENT | {"findings": findings}]})
+    link = f"[second report](https://redirect.{path}/issues/55#issuecomment-8121131086)"
+    assert f"> The {link} explains `it`.\n" in _comment(artifacts)
 
 
 def test_address_of_a_problem_names_no_test(artifacts: Path) -> None:
@@ -376,6 +469,8 @@ def _earlier(artifacts: Path, *names: str, **changes: object) -> None:
         "commit": "another one",
         "started": "2026-01-01T00:00:00Z",
         "finished": "2026-01-01T00:00:00Z",
+        "headline": "Some tests failed",
+        "report": "https://example.org/report",
         "problems": [{"title": f"Title of {name}", "url": "", "tests": [name]} for name in names],
         "tests": [{"name": name, "origin": "new", "reason": "", "results": results} for name in names],
     }
@@ -399,6 +494,23 @@ def test_only_what_the_agent_wrote_is_saved(artifacts: Path) -> None:
         "new/x86_64.sh": "new",
         "new/aarch64.sh": "other",
     }
+
+
+def test_tests_of_an_agent_repeat_in_new_vms(artifacts: Path) -> None:
+    """Save the reset where the first of them starts, although the agent has corrected another one last."""
+    _earlier(artifacts, "old", "prepare")
+    directory = _record(artifacts, "prepare", "passed", "passed", flag="repeated")
+    request = json.loads((directory / "request.json").read_text(encoding="utf-8"))
+    _write(directory / "request.json", request | {"fresh": True})
+    _record(artifacts, "old", "passed", "passed", flag="repeated")
+    _record(artifacts, "one", "failed", "failed", text="wrong")
+    _record(artifacts, "two", "passed", "passed")
+    _record(artifacts, "one", "passed", "passed", attempt=2)
+    _record(artifacts, "prepare", "passed", "passed", attempt=2, text="corrected")
+    chosen = [test for test in _saved(artifacts)["tests"] if not test["fixed"]]
+    fresh = {test["name"]: test["fresh"] for test in chosen}
+    assert list(fresh)[:2] == ["old", "two"]
+    assert fresh == {"old": False, "two": True, "one": False, "prepare": True}, "a corrected test keeps its reset"
 
 
 def test_contradicting_results_are_saved(artifacts: Path) -> None:
@@ -505,6 +617,57 @@ def test_failure_of_an_unfinished_agent_is_accounted_for(artifacts: Path) -> Non
     comment = _comment(artifacts)
     assert comment.startswith("### ✅ All 2 tests passed\n")
     assert "- ⚠️ Not tested again, because its script was held back: `lost` fails\n" in comment
+
+
+def test_agent_learns_what_is_known_before_it_starts(artifacts: Path) -> None:
+    """Tell apart what is explained, what still needs an explanation, and what the pull request did not cause."""
+    names = ("described", "repaired")
+    problems = [{"title": f"It is *{name}*", "url": "https://example.org/1", "tests": [name]} for name in names]
+    _earlier(artifacts, *names, problems=problems)
+    for name, *outcomes in (
+        ("described", "failed", "passed"),
+        ("repaired", "passed", "passed"),
+        ("new", "failed", "passed"),
+        ("old", "failed", "failed"),
+    ):
+        _record(artifacts, name, *outcomes, flag="repeated")
+    _write(artifacts / f"build-aarch64-{SHA}/status", "1\n")
+    lines = report.overview(artifacts, replace(CONTEXT, logs="", mode="repeat")).splitlines()
+    assert [line for line in lines if line.startswith(("#", "- ", "❌"))] == [
+        f"# Commit {SHA} before you start",
+        "## Earlier runs",
+        "- 2026-01-01, tests of commit another one: Some tests failed | https://example.org/report",
+        "❌ aarch64: The build failed.",
+        "## Open problems of the pull request",
+        "- It is *described* | described | https://example.org/1",
+        "- `build` fails | build | nobody has explained it yet",
+        "- `new` fails | new | nobody has explained it yet",
+        "## Fixed since the earlier runs",
+        "- It is *repaired* | repaired | https://example.org/1",
+        "## Old bugs, which the published packages have too",
+        "- `old` fails | old",
+        "## Tests so far",
+    ], "titles as they are, because the agent has to use them again"
+    assert "| `described` | ❌ failed, published: passed | not run | Why |" in lines, "what ran, without links"
+
+
+@pytest.mark.parametrize("another_has_finished", [False, True])
+def test_agent_learns_what_nobody_could_repeat(artifacts: Path, *, another_has_finished: bool) -> None:
+    """Name a failure whose script was not saved until a test of that name settles it."""
+    _earlier(artifacts, "lost", held_back=True, problems=[])
+    if another_has_finished:
+        runs = artifacts / "pull-request/earlier/runs"
+        (runs / "1-1.json").rename(runs / "0-1.json")
+        _earlier(artifacts, started="2026-01-02T00:00:00Z")
+
+    def overview() -> str:
+        return report.overview(artifacts, replace(CONTEXT, logs="", mode="repeat"))
+
+    heading = "## Failures that nobody could repeat, because their scripts were not saved"
+    assert f"\n\n{heading}\n\n- `lost` fails | lost | x86_64\n\n" in overview()
+    assert "Open problems" not in overview(), "it is in one list only"
+    _record(artifacts, "lost", "failed", "passed", flag="repeated")
+    assert heading not in overview(), "now there is a script"
 
 
 def test_report_does_without_the_page_if_that_was_not_uploaded(artifacts: Path) -> None:

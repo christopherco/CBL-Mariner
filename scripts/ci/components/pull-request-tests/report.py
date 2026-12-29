@@ -4,9 +4,10 @@
 
 Reads the artifacts of the workflow in the current directory and writes one of these:
 
-  page     all logs as one HTML page, which the links in the comment lead to
-  comment  the report as Markdown
-  status   a directory with the results and the scripts of the tests, for Pull Request Status
+  page      all logs as one HTML page, which the links in the comment lead to
+  comment   the report as Markdown
+  status    a directory with the results and the scripts of the tests, for Pull Request Status
+  overview  what is known before the agent starts, for the agent
 
 vm.py recorded every outcome. The agent contributes the names, reasons and scripts of its
 tests, the text in block quotes and the titles of the problems that they found.
@@ -29,7 +30,7 @@ import json
 import os
 import re
 import sys
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -37,12 +38,22 @@ from typing import TYPE_CHECKING, Any
 sys.path.append(str(Path(__file__).resolve().parents[1] / "pull-request-status"))
 
 from markup import QUIET_HOST, code, inline, one_line, plain, quiet, readable
-from problems import ICONS, Problem, find, label
+from problems import ICONS, Problem, find, label, newest
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
 ARCHITECTURES = ("x86_64", "aarch64")
 VERDICTS = {"failed": "Failed", "unknown": "Incomplete", "known": "Nothing new found", "passed": "Passed"}
+# What a run can say about the pull request: its level, and how the report puts it.
+KINDS = {
+    "failed": ("failed", "Failed"),
+    "broken": ("failed", "Failed with both builds, although an earlier commit had fixed it"),
+    "no result": ("unknown", "No result"),
+    "disturbed": ("unknown", "Failed with both builds, like tests that passed before, so something else may be wrong"),
+    "skipped": ("unknown", "Skipped"),
+    "known": ("known", "Failed, but with the published packages too"),
+    "passed": ("passed", "Passed in the end, after a run that failed only with the pull request"),
+}
 LOGS = {
     "script.sh": "Script",
     "pull-request.log": "Output with the packages of the pull request",
@@ -127,6 +138,10 @@ class Run:
     directory: Path
     request: dict[str, Any]
     result: dict[str, Any]
+    # How a repeated test ended in the last run of the workflow that found out something.
+    before: dict[str, Any] = field(default_factory=dict)
+    # Whether something else than the packages seemed to be wrong when the tests were repeated.
+    is_suspect: bool = False
 
     def outcome(self, build: str) -> str | None:
         """Tell what happened with the packages of a build, if the run got that far."""
@@ -138,25 +153,43 @@ class Run:
         return outcome
 
     @property
-    def level(self) -> str:
-        """What the run says about the pull request."""
-        candidate, published = self.outcome("pull-request"), self.outcome("published")
-        if candidate == "passed":
-            return "passed"
-        if candidate is None or candidate == "skipped" or candidate == published == "did not start":
-            return "unknown"
-        # An old failure excuses neither another kind of failure nor a new kernel warning.
-        return "known" if (published or "").startswith(candidate) else "failed"
+    def is_sign(self) -> bool:
+        """Whether something else than the packages may be wrong, because this has passed with both builds so far.
+
+        If it goes on like this with the next commit, the test or the published packages are to blame.
+        """
+        passed_before = self.before.get("pull-request") == self.before.get("published") == "passed"
+        fails = all(self.outcome(build) not in {"passed", "skipped", None} for build in ("pull-request", "published"))
+        return passed_before and self.before.get("is_recent", False) and fails
 
     @property
-    def skipped(self) -> bool:
-        """Whether the test found that it does not apply to this architecture."""
-        return self.outcome("pull-request") == "skipped"
+    def kind(self) -> str:
+        """What the run says about the pull request."""
+        candidate, published = self.outcome("pull-request"), self.outcome("published")
+        if candidate in {"passed", "skipped"}:
+            return candidate
+        if candidate is None or candidate == published == "did not start":
+            return "no result"
+        if self.is_sign or (self.is_suspect and self.before and published not in {"passed", "skipped"}):
+            return "disturbed"
+        # An old failure excuses neither another kind of failure nor a new kernel warning.
+        if not (published or "").startswith(candidate):
+            return "failed"
+        # It fails with both builds. That is an old bug, unless the pull request had fixed it.
+        had_fixed = self.before.get("pull-request") == "passed" != self.before.get("published")
+        return "broken" if had_fixed else "known"
+
+    @property
+    def level(self) -> str:
+        """How bad that is."""
+        return KINDS[self.kind][0]
 
     @property
     def label(self) -> str:
         """The outcome in words."""
-        return label(self.outcome("pull-request"), self.outcome("published"))
+        words = label(self.outcome("pull-request"), self.outcome("published"))
+        is_surprise = self.kind in {"broken", "disturbed"} and self.before.get("pull-request") == "passed"
+        return f"{words}, but passed before" if is_surprise else words
 
     @property
     def anchor(self) -> str:
@@ -180,19 +213,19 @@ class Test:
     # Whether it shows a problem that is still open. Then the published packages are no excuse.
     is_problem: bool = False
 
-    def level_of(self, run: Run) -> str:
+    def kind_of(self, run: Run) -> str:
         """What one of its runs says about the pull request."""
-        return "failed" if self.is_problem and run.level == "known" else run.level
+        return "failed" if self.is_problem and run.kind == "known" else run.kind
+
+    def level_of(self, run: Run) -> str:
+        """How bad that is."""
+        return KINDS[self.kind_of(run)][0]
 
     @property
     def level(self) -> str:
         """The worst level on any architecture that did not skip it."""
-        return worst([self.level_of(runs[-1]) for runs in self.runs.values() if not runs[-1].skipped] or ["unknown"])
-
-    @property
-    def has_failed(self) -> bool:
-        """Whether it fails with the packages of the pull request."""
-        return any(runs[-1].level in {"failed", "known"} for runs in self.runs.values())
+        last = (runs[-1] for runs in self.runs.values())
+        return worst([self.level_of(run) for run in last if run.kind != "skipped"] or ["unknown"])
 
     @property
     def reason(self) -> str:
@@ -203,6 +236,11 @@ class Test:
     def started(self) -> float:
         """When the runs that count began."""
         return min(runs[-1].request["started"] for runs in self.runs.values())
+
+    def without_agent(self) -> Test:
+        """Leave out what the agent did with a test that was also repeated."""
+        repeated = {arch: [run for run in runs if run.request.get("repeated")] for arch, runs in self.runs.items()}
+        return replace(self, runs={arch: repeated[arch] or runs for arch, runs in self.runs.items()})
 
     def contradiction(self, arch: str) -> Run | None:
         """Find an earlier run of the same script that ended differently. Then the test depends on chance."""
@@ -284,6 +322,11 @@ def pull_request(artifacts: Path) -> dict[str, Any]:
     return json.loads((artifacts / "pull-request/pull-request.json").read_text(encoding="utf-8"))
 
 
+def earlier_runs(artifacts: Path) -> list[dict[str, Any]]:
+    """Read the records of all earlier runs for the pull request."""
+    return [json.loads(read(file)) for file in artifacts.glob("pull-request/earlier/runs/*.json")]
+
+
 def load(artifacts: Path) -> list[Test]:
     """Read all tests, in the order in which they started."""
     runs = [
@@ -293,8 +336,24 @@ def load(artifacts: Path) -> list[Test]:
     runs.sort(key=lambda run: run.request["started"])
     found: dict[str, dict[str, list[Run]]] = {}
     for run in runs:
-        found.setdefault(run.request["name"], {}).setdefault(run.request["arch"], []).append(run)
-    return [Test(name, {arch: by[arch] for arch in ARCHITECTURES if arch in by}) for name, by in found.items()]
+        earlier = found.setdefault(run.request["name"], {}).setdefault(run.request["arch"], [])
+        # The agent can run a repeated test again as it is.
+        same = [other.before for other in earlier if other.script == run.script]
+        earlier.append(replace(run, before=run.request.get("before") or next(iter(same), {})))
+    # An outage makes all tests fail. It must not look as if the pull request had caused some of that.
+    last = [[run for run in runs if run.request.get("repeated")][-1:] for by in found.values() for runs in by.values()]
+    suspect = {run.request["arch"] for runs in last for run in runs if run.is_sign}
+    return [
+        Test(
+            name,
+            {
+                arch: [replace(run, is_suspect=arch in suspect) for run in by[arch]]
+                for arch in ARCHITECTURES
+                if arch in by
+            },
+        )
+        for name, by in found.items()
+    ]
 
 
 def built(artifacts: Path, sha: str) -> dict[str, str]:
@@ -327,12 +386,20 @@ def gaps(artifacts: Path, builds: dict[str, str], tests: list[Test], logs: str) 
 def written(agent_output: Path) -> dict[str, str]:
     """Find the text of the agent. There is none if it stopped early."""
     items = json.loads(read(agent_output) or "{}").get("items", [])
-    return next((item for item in items if item.get("type") == "publish_report"), {})
+    text = next((item for item in items if item.get("type") == "publish_report"), {})
+    # In .../issues/1#issuecomment-2, gh-aw takes a part for a reference to an issue and quotes it.
+    quoted = r"(https?://[^\s`]+/)``([^\s`]+)``"
+    return {field: re.sub(quoted, r"\1\2", value) for field, value in text.items()}
 
 
-def described(text: str, tests: list[Test]) -> list[dict[str, Any]]:
+def failing(tests: list[dict[str, Any]]) -> set[str]:
+    """Name the recorded tests that fail with the packages of the pull request. The build is one of them."""
+    levels = {test["name"]: {result["level"] for result in test["results"].values()} for test in tests}
+    return {name for name, found in levels.items() if found & {"failed", "known"}}
+
+
+def described(text: str, failed: set[str]) -> list[dict[str, Any]]:
     """Read the problems that the agent describes, one on each line: what goes wrong | tests | link."""
-    failed = {test.name for test in tests if test.has_failed}
     found = []
     for number, line in enumerate(text.splitlines(), 1):
         title, *fields = (field.strip() for field in line.split("|"))
@@ -373,6 +440,9 @@ def entries(builds: dict[str, str], tests: list[Test], logs: str, *, held_back: 
     for test in sorted(tests, key=lambda test: test.started):
         last = {arch: runs[-1] for arch, runs in test.runs.items()}
         requests = [run.request for run in last.values()]
+        # When they are repeated, the tests of each agent start with new VMs, like here.
+        is_first = test.origin == "new" and all(entry["origin"] != "new" for entry in found)
+        was_fresh = any(run.request.get("fresh") for runs in test.runs.values() for run in runs)
         results = {arch: outcomes(run, logs) for arch, run in last.items()}
         for arch, result in results.items():
             if other := test.contradiction(arch):
@@ -384,7 +454,7 @@ def entries(builds: dict[str, str], tests: list[Test], logs: str, *, held_back: 
                 "origin": test.origin,
                 "reason": test.reason if test.cleared or not held_back else "",
                 "minutes": max(request["minutes"] for request in requests),
-                "fresh": any(request.get("fresh") for request in requests),
+                "fresh": is_first or was_fresh,
                 "reboot": any(request.get("reboot") for request in requests),
                 "results": results,
             }
@@ -395,8 +465,7 @@ def entries(builds: dict[str, str], tests: list[Test], logs: str, *, held_back: 
 def collect(artifacts: Path, context: Context) -> Results:
     """Read everything that belongs into the report."""
     pull, logs = pull_request(artifacts), quiet(context.logs)
-    earlier = [json.loads(read(file)) for file in artifacts.glob("pull-request/earlier/runs/*.json")]
-    earlier = [run for run in earlier if run["workflow"] == "tests"]
+    earlier = [run for run in earlier_runs(artifacts) if run["workflow"] == "tests"]
     known = {test["name"] for run in earlier for test in run["tests"]}
     tests = [replace(test, is_known=test.name in known) for test in load(artifacts)]
     builds = built(artifacts, pull["head"]["sha"])
@@ -417,11 +486,14 @@ def collect(artifacts: Path, context: Context) -> Results:
             silence += f" The reasons, scripts and output of its tests are held back too. They are {place}."
         missing["agent"] = ("unknown", silence)
         agent = {}
+        # Nobody has checked its runs, so they must not hide what the repeated ones have shown.
+        tests = [test.without_agent() for test in tests]
 
     now = datetime.now(UTC).timestamp()
     started = min(
         (run.request["started"] for test in tests for runs in test.runs.values() for run in runs), default=now
     )
+    recorded = entries(builds, tests, context.logs, held_back=held_back)
     record = {
         "workflow": "tests",
         "mode": context.mode,
@@ -430,8 +502,8 @@ def collect(artifacts: Path, context: Context) -> Results:
         "commit": pull["head"]["sha"],
         "started": iso(started),
         "finished": iso(now),
-        "problems": described(agent.get("problems", ""), tests),
-        "tests": entries(builds, tests, context.logs, held_back=held_back),
+        "problems": described(agent.get("problems", ""), failing(recorded)),
+        "tests": recorded,
     }
     found = find([*earlier, record], pull["head"]["sha"])
     shown_by = {name for problem in found if problem.state == "open" for name in problem.tests}
@@ -507,31 +579,23 @@ def headline(results: Results) -> str:
 def notes(results: Results) -> str:
     """List everything that is not simply a pass."""
     lines = [f"- {ICONS[level]} {name}: {reason}" for name, (level, reason) in results.missing.items()]
-    remarks = {
-        "failed": "Failed",
-        "unknown": "No result",
-        "skipped": "Skipped",
-        "known": "Failed, but with the published packages too",
-        "passed": "Passed in the end, after a run that failed only with the pull request",
-    }
-    for kind, remark in remarks.items():
+    for kind, (level, remark) in KINDS.items():
         affected = []
         for test in results.tests:
-            last = {arch: runs[-1] for arch, runs in test.runs.items()}
-            archs = [arch for arch, run in last.items() if ("skipped" if run.skipped else test.level_of(run)) == kind]
+            archs = [arch for arch, runs in test.runs.items() if test.kind_of(runs[-1]) == kind]
             if kind == "passed":
-                archs = [arch for arch in archs if any(run.level == "failed" for run in test.runs[arch][:-1])]
+                archs = [arch for arch in archs if any(run.kind == "failed" for run in test.runs[arch][:-1])]
             if archs:
                 affected.append(f"`{test.name}`" if len(archs) == len(ARCHITECTURES) else f"`{test.name}` ({archs[0]})")
         if affected:
-            lines.append(f"- {ICONS['failed' if kind == 'failed' else 'unknown']} {remark}: {', '.join(affected)}")
+            lines.append(f"- {ICONS['failed' if level == 'failed' else 'unknown']} {remark}: {', '.join(affected)}")
     return "\n".join(lines)
 
 
 def problem_list(results: Results) -> str:
     """List the problems, and say what became of those that earlier runs found."""
     known = {name for problem in results.before or [] if problem.state == "open" for name in problem.tests}
-    failed = {test.name for test in results.tests if test.has_failed}
+    failed = failing(results.record["tests"])
 
     def remark(problem: Problem) -> str:
         was_open = bool(known & problem.tests.keys())
@@ -689,6 +753,52 @@ def comment(artifacts: Path, context: Context) -> str:
     return "\n\n".join(filter(None, parts)) + "\n"
 
 
+def overview(artifacts: Path, context: Context) -> str:
+    """Sum up for the agent what the fixed checks and the tests of earlier runs show."""
+    results = collect(artifacts, context)
+    head = results.pull["head"]["sha"]
+    runs = earlier_runs(artifacts)
+    tests = newest([*runs, results.record], head)
+
+    def state(problem: Problem) -> str:
+        """Treat a problem as unconfirmed if only scripts that were not saved have shown it."""
+        found = [result for name in problem.tests for result in tests[name]["results"].values()]
+        failures = [result for result in found if result["level"] in {"failed", "unconfirmed"}]
+        return "unconfirmed" if failures and all(result["unchecked"] for result in failures) else problem.state
+
+    def known(wanted: str) -> str:
+        lines = []
+        for problem in results.problems:
+            if state(problem) != wanted:
+                continue
+            note = problem.url
+            if wanted == "unconfirmed":
+                note = ", ".join(problem.architectures)
+            elif wanted == "open" and problem.reason:
+                note = "nobody has explained it yet"
+            lines.append(" | ".join(filter(None, (f"- {problem.title}", ", ".join(problem.tests), note))))
+        return "\n".join(lines)
+
+    headings = {
+        "open": "Open problems of the pull request",
+        "unconfirmed": "Failures that nobody could repeat, because their scripts were not saved",
+        "fixed": "Fixed since the earlier runs",
+        "old": "Old bugs, which the published packages have too",
+    }
+    earlier = "\n".join(
+        f"- {run['finished'][:10]}, {run['workflow']} of commit {run['commit']}: {run['headline']} | {run['report']}"
+        for run in sorted(runs, key=lambda run: run["finished"])
+    )
+    parts = [
+        f"# Commit {head} before you start",
+        f"## Earlier runs\n\n{earlier}" if earlier else "",
+        *(f"{ICONS[level]} {name}: {reason}" for name, (level, reason) in results.missing.items()),
+        *(f"## {heading}\n\n{lines}" for wanted, heading in headings.items() if (lines := known(wanted))),
+        f"## Tests so far\n\n{table(results.tests, '', held_back=False)}" if results.tests else "",
+    ]
+    return "\n\n".join(filter(None, parts)) + "\n"
+
+
 def record(results: Results, context: Context) -> dict[str, Any]:
     """Describe the run the way Pull Request Status keeps it."""
     return {
@@ -762,7 +872,7 @@ def page(artifacts: Path) -> str:
 def main() -> None:
     """Write one of the documents."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("page", "comment", "status"))
+    parser.add_argument("command", choices=("page", "comment", "status", "overview"))
     parser.add_argument("target", type=Path, help="File to write, or the new directory for `status`")
     args = parser.parse_args()
 
@@ -770,6 +880,8 @@ def main() -> None:
         write(args.target, page(Path()))
     elif args.command == "comment":
         write(args.target, comment(Path(), Context.read()))
+    elif args.command == "overview":
+        write(args.target, overview(Path(), Context.read()))
     else:
         save(Path(), Context.read(), args.target)
 

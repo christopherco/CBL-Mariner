@@ -1,0 +1,89 @@
+name: Repeat Pull Request Tests
+run-name: "Repeat the tests of microsoft/azurelinux#${{ inputs.pull_request }}"
+
+# Tests the newest commit of a pull request in microsoft/azurelinux again, without AI: with the
+# fixed checks and every test that agents have chosen in earlier runs of
+# test-upstream-pull-request. Pull Request Status starts this when there is a new commit.
+on:
+  workflow_dispatch:
+    inputs:
+      pull_request:
+        description: Number of a pull request in microsoft/azurelinux that was tested before
+        required: true
+        type: string
+
+concurrency:
+  # Nobody needs the results for an older commit any more. Trials on other branches cancel
+  # nothing here.
+  group: repeat-pull-request-tests-${{ github.ref }}-${{ inputs.pull_request }}
+  cancel-in-progress: true
+
+permissions: {}
+
+# See build-upstream-pull-request.yml.
+cache-mode: none
+
+jobs:
+  packages:
+    if: github.repository == 'christopherco/CBL-Mariner'
+    uses: $/.github/workflows/build-upstream-pull-request.yml
+    permissions:
+      actions: read # Look for the packages of an earlier run.
+      contents: read
+      issues: write # Create the issue.
+    with:
+      pull_request: ${{ inputs.pull_request }}
+      repeat: true
+  tests:
+    needs: [packages]
+    name: tests
+    runs-on: ubuntu-24.04
+    # GitHub allows no more. The last test can start after 260 minutes and take another 60.
+    timeout-minutes: 360
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the helpers
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            scripts/ci/components/pull-request-status
+            scripts/ci/components/pull-request-tests
+          persist-credentials: false
+      - name: Download the earlier tests, the packages and the disks
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: '{pull-request,build-*,system-*}'
+          path: artifacts
+      - name: Create the VMs and run the fixed checks
+        working-directory: artifacts
+        run: bash "$GITHUB_WORKSPACE/scripts/ci/components/pull-request-tests/setup-vms.sh"
+      - name: Repeat the earlier tests
+        run: |
+          set -euo pipefail
+          . scripts/ci/components/pull-request-tests/stop-commands.sh
+          python3 scripts/ci/components/pull-request-tests/vm.py repeat artifacts/pull-request --minutes 260
+      - name: Share the results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: results
+          path: ${{ runner.temp }}/gh-aw/pull-request-tests/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+  publish:
+    # If packages do not build or VMs do not start, that is a result to report. But if one of
+    # these jobs fails, Pull Request Status can only try again if there is no report.
+    needs: [packages, tests]
+    name: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write # Publish the report.
+    steps:
+      - uses: $/.github/actions/publish-pull-request-tests
+        with:
+          pull-request: ${{ inputs.pull_request }}
+          mode: repeat
