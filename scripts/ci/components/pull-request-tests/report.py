@@ -408,18 +408,20 @@ def comment(artifacts: Path, agent_output: Path, conclusion: str, run: str, logs
     tests = load(artifacts)
     missing = gaps(artifacts, sha, tests, logs)
     agent = written(agent_output)
-    held_back = bool(agent) and conclusion != "success"
+    # The check for threats only looks at the text. Without one, nothing has checked the agent.
+    held_back = not agent or conclusion != "success"
     if held_back:
-        agent = {}
-        place = f"on [the page with all logs]({logs})" if logs else "in the artifacts of that run"
         silence = (
-            "Its text is held back, because the check for threats flagged it or could not check it. "
-            f"See [the run]({run}). The reasons, scripts and output of its tests are held back too. They are {place}."
+            "Its text is held back, because the check for threats flagged it or could not check it."
+            if agent
+            else "It did not finish, or nothing could check its text. It may have planned more tests."
         )
+        silence += f" See [the run]({run})."
+        if not all(test.fixed for test in tests):
+            place = f"on [the page with all logs]({logs})" if logs else "in the artifacts of that run"
+            silence += f" The reasons, scripts and output of its tests are held back too. They are {place}."
         missing["agent"] = ("unknown", silence)
-    elif not agent:
-        silence = f"It stopped before it wrote its part, and may have planned more tests. See [the run]({run})."
-        missing["agent"] = ("unknown", silence)
+        agent = {}
     summary, findings, untested = (quote(agent.get(field, "")) for field in ("summary", "findings", "not_tested"))
     if not untested:
         untested = f"The agent's list of what the tests leave out is missing. These limits always apply:\n\n{LIMITS}"

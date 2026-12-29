@@ -230,11 +230,9 @@ jobs:
   agent:
     # Creating the VMs and the fixed checks come on top of the agent's own time.
     timeout-minutes: 330
-  detection:
-    # Without credits spent, the agent never started. Then there is nothing to publish.
-    if: needs.agent.outputs.aic > 0
   publish-without-agent:
-    # An agent that fails or runs out of credits leaves its results behind.
+    # If the agent does not start or stops early, there are still the results so far. gh-aw
+    # only allows this after the check for threats, even if there is nothing to check.
     needs: [agent, detection]
     if: ${{ !cancelled() && !contains(needs.agent.outputs.output_types, 'publish_report') }}
     runs-on: ubuntu-24.04
