@@ -1,0 +1,39 @@
+# Start Pull Request Status again after a while, because GitHub leaves out most runs of a schedule.
+# This is a workflow of its own, so that no run of Pull Request Status looks unfinished while it waits.
+# scripts/ci/components/pull-request-status/README.md describes how to turn it on.
+name: Pull Request Status Timer
+
+# Pull Request Status starts this itself, so that one is always waiting.
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  # There is never more than one. A new one only starts if none is waiting, or if one is overdue.
+  group: pull-request-status-timer-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  wait:
+    name: Start Pull Request Status
+    if: github.repository == 'christopherco/CBL-Mariner'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write # Start Pull Request Status.
+    environment:
+      # Its wait timer holds this job back, and until then it uses no runner.
+      name: pull-request-status-timer
+      deployment: false
+    steps:
+      - name: Start Pull Request Status
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # If GitHub has a problem just now, everything would stop. Two calls do no harm.
+          for _ in 1 2 3 4; do
+            gh workflow run pull-request-status.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" && exit
+            sleep 30
+          done
+          exit 1

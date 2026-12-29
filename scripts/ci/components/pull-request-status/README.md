@@ -16,9 +16,18 @@ Three workflows deliver results:
 | [Repeat Pull Request Tests](../pull-request-tests/README.md#how-tests-are-repeated) | Repeats these tests for a new commit, without AI. |
 | Check Compatibility | Compares the interfaces of the packages with the published ones. |
 
-Pull Request Status runs whenever one of them starts or ends, every 30 minutes, and by hand.
-GitHub does not tell it when a repeat ends that it has started itself. So the last job of each
-repeat starts it with the number of that run, and it waits until the run has ended.
+Pull Request Status runs whenever one of them starts or ends, and by hand. GitHub does not tell
+it when a repeat ends that it has started itself. So the last job of each repeat starts it with
+the number of that run, and it waits until the run has ended.
+
+Nothing tells it about new commits, so it also has to run from time to time. GitHub leaves out
+most runs of its schedule: in the first twelve hours, it started only one. So each call makes
+sure that one run of
+[Pull Request Status Timer](../../../../.github/workflows/pull-request-status-timer.yml) is
+waiting. After 30 minutes, that starts the next call, and until then, it uses no runner. If it
+breaks off, the next call starts another one. If somebody [turns it off](#operating-the-workflow),
+it can take hours until a new commit is noticed.
+
 Each call handles everything that is new:
 
 1. It adds the results of finished runs to the branch `pull-request-data`.
@@ -36,6 +45,7 @@ Each call handles everything that is new:
 | `overview.py` | Sums up all runs in the title, labels and text of an issue. |
 | `dashboard.py`, `dashboard.css` | Show all pull requests on web pages. |
 | `issue.py` | Finds or creates the issue, and adds comments. All of these workflows use it. |
+| `start_timer.py` | Makes sure that a run of the timer waits. |
 | `markup.py`, `github.py` | Make foreign text harmless, and talk to GitHub. |
 
 ## Rules
@@ -77,6 +87,12 @@ Each call handles everything that is new:
 
 - The issues have the label `pr-status`, one of `problems`, `unclear` and `passed`, and
   `outdated` or `running` if that applies.
+- To turn off the timer, delete the environment `pull-request-status-timer` in the settings of the
+  repository. To turn it on again, create the environment with a wait timer of 30 minutes, there or
+  with this command:
+  `gh api --method PUT repos/christopherco/CBL-Mariner/environments/pull-request-status-timer -F wait_timer=30`.
+  With less than 10 minutes, the timer stays off. Otherwise, the two workflows would start each
+  other all the time.
 - To have the pull requests of more people tested by themselves, name all of them:
   `gh variable set TRUSTED_AUTHORS --body '<login> <login>'`. This replaces the earlier list.
 - Only runs from the default branch count. To add others, start the workflow with their numbers:

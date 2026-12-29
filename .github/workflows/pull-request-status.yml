@@ -13,7 +13,8 @@ on: # zizmor: ignore[dangerous-triggers]
       - Check Compatibility
     types: [requested, completed]
   schedule:
-    # Nothing tells this repository about a new commit in another one.
+    # Nothing tells this repository about a new commit in another one. GitHub leaves out most of
+    # these runs, so there is also a timer. These start it again if it has stopped.
     - cron: '7,37 * * * *'
   workflow_dispatch:
     inputs:
@@ -42,7 +43,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
-      actions: write # Read the results, and start the workflow that repeats tests.
+      actions: write # Read the results, repeat tests, and start the timer.
       contents: write # Keep the results on a branch of their own.
       issues: write # Write the issues.
       pages: read # Find out whether GitHub Pages is on, and what it shows.
@@ -57,6 +58,13 @@ jobs:
             .github/workflows
             scripts/ci/components/pull-request-status
           persist-credentials: false
+      - name: Make sure that another call follows
+        # This comes first, so that it does not depend on the rest. If it fails, the issues still
+        # have to be updated.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/components/pull-request-status/start_timer.py
       - name: Handle everything that is new
         id: update
         env:
@@ -68,7 +76,8 @@ jobs:
           read -ra runs <<< "$RUNS"
           python3 scripts/ci/components/pull-request-status/status.py "${runs[@]}"
       - name: Share the dashboard with whoever started this
-        if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
+        # Workflows start it, too, and do not need that.
+        if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.event.sender.type == 'User' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dashboard
