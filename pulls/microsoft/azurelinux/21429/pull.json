@@ -6,14 +6,14 @@
       "run": 52536981362,
       "started": "2026-12-29T14:03:54Z",
       "commit": "b4b3cf6a8ce44b64b53abb860b628ea150641f94",
-      "conclusion": null,
-      "ended": null
+      "conclusion": "failure",
+      "ended": "2026-12-29T14:16:19Z"
     }
   ],
   "title": "[AutoPR- Security] Patch gawk for CVE-2026-40467 [HIGH]",
   "author": "azurelinux-ci-jwt-app[bot]",
   "state": "open",
   "head": "b4b3cf6a8ce44b64b53abb860b628ea150641f94",
-  "issue": null,
+  "issue": 108,
   "trusted": true
 }
