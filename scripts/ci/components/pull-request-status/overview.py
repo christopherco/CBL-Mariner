@@ -98,10 +98,8 @@ class Overview:
         ]
         self.fixed += [(title, commit, None) for title, commit in self._fixed_breaks()]
         self.outdated = [subject for subject, run in self.newest.items() if run["commit"] != self.head]
-        self.behind = sum(
-            all(result["commit"] != self.head for result in test["results"].values())
-            for test in newest(pull.runs, self.head).values()
-        )
+        # Without any run of the tests, none of them waits.
+        self.waiting = len(pull.waiting) if "tests" in self.newest else 0
         self._compare(fixed)
 
     def _fixed_breaks(self) -> list[tuple[str, str]]:
@@ -134,13 +132,13 @@ class Overview:
 
     @property
     def unfinished(self) -> list[str]:
-        """Say what has not finished. Without that, nobody can say that nothing is wrong."""
+        """Say what has not finished, apart from tests of the newest commit."""
         reasons = []
         tests, agents = self.newest.get("tests"), [run for run in self.pull.runs if run["mode"] == "agent"]
         if not self.newest:
             reasons.append("No run has finished yet.")
-        # A repeat does not make up for that.
-        if agents and all(run["held_back"] for run in agents):
+        # Only another agent makes up for that, and no repeat.
+        if agents and agents[-1]["held_back"]:
             reasons.append(
                 "The agent stopped before it had run all tests that it wanted to."
                 if agents[-1]["stopped_early"]
@@ -153,18 +151,23 @@ class Overview:
         return reasons
 
     @property
+    def is_finished(self) -> bool:
+        """Whether nothing is missing. Otherwise, nobody can say that nothing is wrong."""
+        return not (self.unfinished or self.waiting or "tests" in self.outdated)
+
+    @property
     def result(self) -> str:
         """The result in one word."""
         if self.open or self.breaks:
             return "problems"
-        return "unclear" if self.unfinished or self.review else "passed"
+        return "passed" if self.is_finished and not self.review else "unclear"
 
     @property
     def summary(self) -> str:
         """The result in a few words."""
         if self.result == "problems":
             return counted(len(self.open) + len(self.breaks), "problem")
-        if self.unfinished:
+        if not self.is_finished:
             return "not finished"
         return "needs a review" if self.review else "nothing new found"
 
@@ -231,7 +234,7 @@ class Overview:
         about = self.newest.get("tests") or self.newest.get("compatibility")
         if self.result == "problems":
             text = f"**{self.summary} open{self.changes}** in"
-        elif self.unfinished:
+        elif not self.is_finished:
             text = "**Not everything has finished** for"
         elif self.review:
             text = f"**A person has to judge {counted(len(self.review), 'finding')}** in"
@@ -245,9 +248,9 @@ class Overview:
         else:
             sentences = [f"{text} commit {self._commit(about['commit'])} of {name}.", self._newest_commit()]
         sentences += self.unfinished
-        if about and about["commit"] == self.head and self.behind:
-            verb = "has" if self.behind == 1 else "have"
-            sentences.append(f"{counted(self.behind, 'test')} {verb} only run with an older commit.")
+        if about and about["commit"] == self.head and self.waiting:
+            verb = "has" if self.waiting == 1 else "have"
+            sentences.append(f"{counted(self.waiting, 'test')} {verb} no result for this commit yet.")
         if about and about["commit"] == self.head and self.outdated:
             sentences.append("The compatibility check is about an older commit.")
         if self.pull.info["state"] != "open":

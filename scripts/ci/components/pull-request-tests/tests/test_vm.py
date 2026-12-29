@@ -432,6 +432,48 @@ def test_corrected_test_is_only_compared_with_itself(
     assert ("pull-request" in saved["before"]["x86_64"]) == is_known
 
 
+@pytest.mark.parametrize("before", ["passed", "failed"])
+@pytest.mark.parametrize("name", ["upgrade", "boot", "kernel-log", "install"])
+def test_fixed_check_tries_twice_if_something_changed(
+    vm: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str, before: str
+) -> None:
+    """Treat a fixed check like a test of an earlier run. Its second try begins where the first one began."""
+    restart = ["shut_down published", "shut_down pull-request"]
+    disks = {"upgrade": ["reset pull-request published"], "install": ["reset pull-request"]}
+    checks = {path.read_text(encoding="utf-8"): check for check, path in vm.CHECKS.items()}
+    done: list[str] = []
+
+    def execute(machine: Any, script: str, *_: object) -> dict[str, Any]:  # noqa: ANN401 - a VM
+        is_broken = machine.build == "pull-request" and checks[script] == name
+        done.extend([name] if is_broken else [])
+        outcome = "failed" if is_broken else "passed"
+        return {"outcome": outcome, "exit_code": 0, "seconds": 1.0, "kernel_warning": False}
+
+    monkeypatch.setattr(vm, "STATE", tmp_path)
+    monkeypatch.setattr(vm.VM, "execute", execute)
+    monkeypatch.setattr(vm.VM, "answers", lambda _: True)
+    for step in ("pack", "start", "snapshot", "reset", "shut_down"):
+        monkeypatch.setattr(vm.VM, step, lambda vm, *disk, step=step: done.append(" ".join((step, vm.build, *disk))))
+    result = {"pull-request": before, "published": "passed", "level": before}
+    result["script"] = vm.version(vm.CHECKS[name].read_bytes())
+    entry = {"name": name, "origin": "fixed", "reason": "", "results": {"x86_64": result}}
+    run = {"commit": "a", "started": 1, "finished": 1, "mode": "repeat", "held_back": False, "tests": [entry]}
+    for path, text in (
+        ("x86_64/packages/base/foo.rpm", ""),
+        ("pull-request.json", json.dumps({"head": {"sha": "b"}})),
+        ("earlier/runs/1-1.json", json.dumps(run)),
+        ("gh-aw/pull-request-tests/nothing", ""),
+    ):
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(text, encoding="utf-8")
+    vm.setup("x86_64", tmp_path)
+    tries = [index for index, step in enumerate(done) if step == name]
+    assert done[tries[0] + 1 : tries[-1]] == (disks.get(name, restart) if before == "passed" else [])
+    assert len(tries) == (2 if before == "passed" else 1)
+    [request, *_] = vm.SHARED.glob(f"results/x86_64/{name}/*/request.json")
+    assert json.loads(request.read_text(encoding="utf-8"))["before"]["pull-request"] == before, "for the report"
+
+
 def test_repeat_stops_when_the_time_is_up(repeated: Callable[..., list[dict[str, Any]]]) -> None:
     """Record which tests did not run any more."""
     (result,) = repeated(minutes=0, late={"position": 1})

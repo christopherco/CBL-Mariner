@@ -111,11 +111,20 @@ def test_saved_version_that_ran_again_corrects_nothing() -> None:
     assert _states(*runs, again, _version(_run(4, a="passed failed"), "1 2")) == {"`a` fails": "open"}
 
 
+def test_agent_that_did_not_know_a_correction_does_not_undo_it() -> None:
+    """If two run in a row, the second one can repeat the old version, and run it itself elsewhere."""
+    corrected = _version(_run(2, a="failed passed"), "2 1", "changed")
+    late = _version(_run(3, a="passed passed"), "1", "changed")
+    late["tests"][0]["results"]["x86_64"]["repeated"] = True
+    assert _states(_version(_run(1, a="passed passed"), "1", "new"), corrected, late) == {"`a` fails": "open"}
+
+
 def test_test_that_no_longer_applies_shows_no_problem() -> None:
     """Agree with the reports, in which a test that skips one architecture and passes on the other has passed."""
     first = _run(1, a="passed failed")
     assert _states(first, _run(2, a="passed skipped")) == {"`a` fails": "fixed"}
     assert _states(first, _run(2, a="failed skipped")) == {"`a` fails": "open"}
+    assert _states(first, _run(2, a="known skipped")) == {"`a` fails": "open"}, "an old bug is no pass"
     assert _states(first, _run(2, a="skipped skipped")) == {"`a` fails": "open"}, "it has passed nowhere"
 
 
@@ -157,7 +166,8 @@ def test_old_failure_counts_only_if_the_agent_calls_it_a_problem() -> None:
     assert _states(old, _run(2, a="passed passed")) == {}, "it never was a problem"
     assert _states(old, _run(2, a="failed known")) == {"`a` fails": "open"}, "now it is one"
     assert _states(_run(1, _described("The fix does not work", "a"), a="known")) == {"The fix does not work": "open"}
-    assert _states(old, _run(2, _described("The fix does not work", "a"))) == {"The fix does not work": "open"}
+    described = _run(2, _described("The fix does not work", "a"), a="known known")
+    assert _states(old, described) == {"The fix does not work": "open"}
 
 
 def test_old_failure_keeps_no_problem_open() -> None:
@@ -174,6 +184,39 @@ def test_old_failure_keeps_no_problem_open() -> None:
     assert problems.find(renamed)[0].architectures == ["x86_64", "aarch64"], "an earlier description still counts"
     [problem] = problems.find([_run(1, a="known failed")])
     assert (problem.tests, problem.architectures) == ({"a": "a-aarch64-1"}, ["aarch64"]), "the log that matters"
+
+
+def test_description_is_about_what_its_own_run_shows() -> None:
+    """Let no older failure on the other architecture decide what the agent means."""
+    first = _run(1, _described("It crashes", "a"), a="failed known")
+    second = _run(2, _described("The fix does not work", "a"), a="unknown known")
+    assert _states(first, second, _run(3, a="passed known")) == {"The fix does not work": "open"}
+    assert _states(first, second, _run(3, a="passed passed")) == {"The fix does not work": "fixed"}
+
+
+def test_corrected_test_no_longer_blames_the_pull_request() -> None:
+    """Do not keep a problem open forever that only a wrong test has shown."""
+    wrong = _version(_run(1, a="failed"), "1", "new")
+    corrected = _version(_run(2, a="known"), "2", "changed")
+    assert _states(wrong, corrected) == {"`a` fails": "old"}
+    assert not problems.find([wrong, corrected])[0].is_fixed, "it never was a problem"
+    assert _states(wrong, _version(_run(2, a="unknown"), "2", "changed")) == {"`a` fails": "open"}, "it shows nothing"
+    assert _states(wrong, _version(_run(2, a="known"), "1")) == {"`a` fails": "open"}, "that is the same version"
+
+
+def test_lost_fix_is_no_old_bug() -> None:
+    """Notice it, although the run did not know that an earlier commit had fixed this."""
+    fixed = _version(_run(1, a="passed"), "1")
+    fixed["tests"][0]["results"]["x86_64"]["published"] = "failed"
+    skipped, lost = _version(_run(2, a="skipped passed"), "1"), _version(_run(3, a="known"), "1")
+    assert _states(fixed, lost) == {"`a` fails": "open"}
+    assert _states(fixed, skipped, lost, _version(_run(4, a="known"), "1")) == {"`a` fails": "open"}, "still lost"
+    assert _states(fixed, _version(_run(3, a="known"), "2", "changed")) == {"`a` fails": "old"}, "another test"
+    described = _version(_run(3, _described("The fix does not work", "a"), a="known known"), "1")
+    partly = _version(_run(4, a="passed known"), "1")
+    assert _states(fixed, described, partly) == {"The fix does not work": "open"}, "that can be about aarch64"
+    fixed["tests"][0]["results"]["x86_64"]["published"] = "passed"
+    assert _states(fixed, lost) == {"`a` fails": "old"}, "the published packages got it, too"
 
 
 def test_failure_that_nobody_could_repeat_can_be_an_old_one() -> None:
@@ -205,6 +248,15 @@ def test_every_failure_belongs_to_one_problem() -> None:
     }, "the newest description counts"
     assert found["First"].reason is None, "it has a description"
     assert (found["`d` fails"].reason, found["`d` fails"].architectures) == ("Reason 2", ["aarch64"])
+
+
+def test_test_can_show_several_problems() -> None:
+    """Lose none of them, unless a later agent describes what the same test shows in another way."""
+    first = _run(1, _described("It hangs", "a"), _described("It crashes", "a", "b"), a="failed", b="failed")
+    assert _states(first) == {"It hangs": "open", "It crashes": "open"}
+    assert _states(first, _run(2, a="passed")) == {"It crashes": "open", "It hangs": "fixed"}
+    later = _run(2, _described("It hangs or crashes", "a"), a="failed")
+    assert _states(first, later) == {"It crashes": "open", "It hangs or crashes": "open"}
 
 
 def test_same_title_is_the_same_problem() -> None:

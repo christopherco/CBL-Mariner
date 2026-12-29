@@ -205,7 +205,7 @@ def unfinished(runs: Iterable[dict[str, Any]], trouble: Trouble) -> dict[Name, l
         if workflow.subject == "tests":
             with trouble.about(f"Nobody knows which commit {run['html_url']} is about"):
                 commit = records.tested_commit(run)
-        details = {"run": run["id"], "started": run["created_at"], "commit": commit}
+        details = {"run": run["id"], "started": run["run_started_at"], "commit": commit}
         found.setdefault(about, []).append({"subject": workflow.subject, "mode": workflow.mode, **details})
     return found
 
@@ -219,14 +219,14 @@ def without_result(pull: Pull, runs: Iterable[dict[str, Any]]) -> list[dict[str,
         if not workflow or records.subject(run) != (pull.name, pull.number) or run["id"] in known:
             continue
         if run["status"] == "completed" and (run["conclusion"] != "cancelled" or is_overdue(run["id"])):
-            details = {"run": run["id"], "started": run["created_at"], "ended": run["updated_at"]}
+            details = {"run": run["id"], "started": run["run_started_at"], "ended": run["updated_at"]}
             found.append({"subject": workflow.subject, "mode": workflow.mode, **details})
     return found
 
 
 def needs_repeat(pull: Pull, running: list[dict[str, Any]]) -> bool:
     """Tell whether a test has no result for the newest commit yet, and nobody runs the tests already."""
-    if pull.info["state"] != "open" or not pull.info["trusted"] or pull.is_tested:
+    if pull.info["state"] != "open" or not pull.info["trusted"] or not pull.waiting:
         return False
     # A run that does not know its commit yet will take the newest one.
     if any(run["subject"] == "tests" and run["commit"] in {pull.info["head"], None} for run in running):

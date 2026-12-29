@@ -377,6 +377,7 @@ def test_saved_results_match_the_report(artifacts: Path) -> None:
                 "level": "failed",
                 "log": f"{LOGS}#x86_64-new-2",
                 "script": version((artifacts / "status/tests/new/x86_64.sh").read_bytes()),
+                "repeated": False,
             }
         },
     }
@@ -402,6 +403,18 @@ def test_what_passed_before_is_no_old_bug(artifacts: Path, published_before: str
     assert _saved(artifacts, mode="repeat")["result"] == result
     _record(artifacts, "known", "failed", "failed", attempt=2)
     assert _saved(artifacts)["result"] == result, "the agent only ran it once more"
+
+
+@pytest.mark.parametrize(
+    ("published_before", "levels"), [("failed", ["failed"] * 2), ("passed", ["unknown", "failed"])]
+)
+def test_fixed_check_is_compared_with_the_last_run(artifacts: Path, published_before: str, levels: list[str]) -> None:
+    """Notice that the pull request has lost its own fix, and take no accident for an old bug."""
+    _record(artifacts, "boot", "failed", "failed", flag="fixed", before=_ended("passed", published_before))
+    alone = {"pull-request": "passed", "published": None, "failed_since": False}
+    _record(artifacts, "upgrade", "failed", flag="fixed", before=alone)
+    saved = _saved(artifacts, mode="repeat")
+    assert [_levels(saved, name)["x86_64"] for name in ("boot", "upgrade")] == levels, "nothing excuses the upgrade"
 
 
 @pytest.mark.parametrize(
@@ -545,8 +558,10 @@ def _earlier(artifacts: Path, *names: str, **changes: object) -> None:
 
 def test_only_what_the_agent_wrote_is_saved(artifacts: Path) -> None:
     """Tell a corrected test from another one of the same name, and let no old script replace a newer one."""
-    _earlier(artifacts, "old", "corrected")
+    _earlier(artifacts, "old", "corrected", "again")
     _record(artifacts, "old", "passed", "passed", text="old", flag="repeated")
+    _record(artifacts, "again", "failed", "passed", text="old", flag="repeated")
+    _record(artifacts, "again", "failed", "passed", attempt=2, text="old")
     _record(artifacts, "corrected", "failed", "failed", attempt=1, text="old", flag="repeated")
     _record(artifacts, "corrected", "passed", "passed", attempt=2, text="corrected")
     _record(artifacts, "corrected", "passed", "passed", arch="aarch64", text="old", flag="repeated")
@@ -554,7 +569,7 @@ def test_only_what_the_agent_wrote_is_saved(artifacts: Path) -> None:
     _record(artifacts, "new", "passed", "passed", arch="aarch64", text="other")
     origins = {test["name"]: test["origin"] for test in _saved(artifacts)["tests"]}
     fixed = dict.fromkeys(("build", "upgrade", "boot"), "fixed")
-    assert origins == fixed | {"old": "repeated", "corrected": "changed", "new": "new"}
+    assert origins == fixed | {"old": "repeated", "corrected": "changed", "again": "repeated", "new": "new"}
     assert _scripts(artifacts) == {
         "corrected/x86_64.sh": "corrected",
         "new/x86_64.sh": "new",
@@ -713,13 +728,25 @@ def test_failure_of_an_unfinished_agent_is_accounted_for(artifacts: Path) -> Non
     """Say what became of it, because nobody can repeat its test."""
     _earlier(artifacts, "lost", held_back=True, problems=[])
     comment = _comment(artifacts)
-    assert comment.startswith("### ✅ All 2 tests passed\n")
+    assert comment.startswith("### ⚠️ Incomplete: 2 of 2 tests passed\n")
     note = "- ⚠️ Not tested again, because its script was held back: `lost` fails\n"
     assert note in comment
     runs = artifacts / "pull-request/earlier/runs"
     (runs / "1-1.json").rename(runs / "0-1.json")
     _earlier(artifacts, started="2026-01-02T00:00:00Z")
     assert note in _comment(artifacts), "until a person or an agent has looked at it"
+
+
+def test_report_is_no_better_than_what_earlier_runs_found(artifacts: Path) -> None:
+    """Do not say that everything passed while a problem is open that this run could not test."""
+    _earlier(artifacts, "lost")
+    comment = _comment(artifacts, mode="repeat")
+    assert comment.startswith("### ❌ 2 of 2 tests passed, but an earlier problem is still open\n")
+    saved = _saved(artifacts, mode="repeat")
+    assert (saved["result"], saved["earlier"]) == ("problems", [0]), "and it says what it knew"
+    shutil.rmtree(artifacts / "results")
+    comment = _comment(artifacts, mode="repeat")
+    assert comment.startswith("### ❌ Nothing was tested, but an earlier problem is still open\n")
 
 
 def test_agent_learns_what_is_known_before_it_starts(artifacts: Path) -> None:

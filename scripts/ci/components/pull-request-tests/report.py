@@ -140,9 +140,9 @@ class Run:
     directory: Path
     request: dict[str, Any]
     result: dict[str, Any]
-    # How a repeated test ended in the last run of the workflow that found out something.
+    # How a repeated test or a fixed check ended in the last run of the workflow that found out something.
     before: dict[str, Any] = field(default_factory=dict)
-    # Whether something else than the packages seemed to be wrong when the tests were repeated.
+    # Whether something else than the packages seemed to be wrong before the agent began.
     is_suspect: bool = False
 
     def outcome(self, build: str) -> str | None:
@@ -174,7 +174,7 @@ class Run:
             return "no result"
         # Without a network, for example, a test fails, but it does not crash the system.
         crashes = CRASH.search(candidate) and not CRASH.search(published or "")
-        may_be_disturbed = self.is_suspect and self.before and published not in {"passed", "skipped"}
+        may_be_disturbed = self.is_suspect and self.before and published not in {"passed", "skipped", None}
         if (self.is_sign or may_be_disturbed) and not crashes:
             return "disturbed"
         # An old failure excuses neither another kind of failure nor a new kernel warning.
@@ -278,6 +278,11 @@ class Test:
         same = [run for run in reversed(earlier) if run.script == last.script and run.label != last.label]
         return next((run for run in same if "unknown" not in {run.level, last.level}), None)
 
+    def is_own(self, arch: str) -> bool:
+        """Tell whether the last script on an architecture is from the agent of this run, and not an earlier one."""
+        repeated = {run.script for run in self.runs[arch] if run.request.get("repeated")}
+        return self.runs[arch][-1].script not in repeated
+
     def is_all(self, *flags: str) -> bool:
         """Tell whether vm.py set one of these flags for every run."""
         return all(any(run.request.get(flag) for flag in flags) for runs in self.runs.values() for run in runs)
@@ -302,7 +307,7 @@ class Test:
         """Whether it always runs, comes from an earlier run as it is or changed by the agent, or is new."""
         if self.fixed:
             return "fixed"
-        if all(runs[-1].request.get("repeated") for runs in self.runs.values()):
+        if not any(map(self.is_own, self.runs)):
             return "repeated"
         return "changed" if self.is_known else "new"
 
@@ -328,8 +333,10 @@ class Results:
 
     @property
     def level(self) -> str:
-        """The worst level of anything."""
-        return worst([*(test.level for test in self.tests), *(level for level, _ in self.missing.values())])
+        """The worst level of anything, also of problems that only earlier runs could show."""
+        levels = {"open": "failed", "unconfirmed": "unknown"}
+        left = [levels[problem.state] for problem in self.problems if problem.state in levels]
+        return worst([*(test.level for test in self.tests), *(level for level, _ in self.missing.values()), *left])
 
 
 def worst(levels: Iterable[str]) -> str:
@@ -382,7 +389,7 @@ def load(artifacts: Path) -> list[Test]:
             tries.remove(same[-1])
             tries.append(same[-1])
     # An outage makes all tests fail. It must not look as if the pull request had caused some of that.
-    last = [[run for run in runs if run.request.get("repeated")][-1:] for by in found.values() for runs in by.values()]
+    last = [[run for run in runs if "before" in run.request][-1:] for by in found.values() for runs in by.values()]
     suspect = {run.request["arch"] for runs in last for run in runs if run.is_sign}
     return [
         Test(
@@ -485,6 +492,7 @@ def entries(builds: dict[str, str], tests: list[Test], logs: str, *, held_back: 
         chosen = [run.request for runs in test.runs.values() for run in runs if not run.request.get("repeated")]
         results = {arch: outcomes(run, test.level_of(run), logs) for arch, run in last.items()}
         for arch, result in results.items():
+            result["repeated"] = not test.is_own(arch)
             if other := test.contradiction(arch):
                 result["unstable"] = outcomes(other, other.level, logs)
         found.append(
@@ -543,6 +551,7 @@ def collect(artifacts: Path, context: Context) -> Results:
         "held_back": held_back,
         "run": context.run,
         "commit": pull["head"]["sha"],
+        "earlier": sorted({run["run"] for run in earlier}),
         "started": iso(started),
         "finished": iso(now),
         "problems": problems,
@@ -604,15 +613,15 @@ def headline(results: Results) -> str:
     """Say in one line whether the pull request passed."""
     tests = results.tests
     passed, failed = (sum(test.level == wanted for test in tests) for wanted in ("passed", "failed"))
+    counts = f"{passed} of {len(tests)} tests passed" if tests else "nothing was tested"
     if results.level == "failed":
         builds = " and ".join(arch for arch, (level, _) in results.missing.items() if level == "failed")
         failures = [f"the build on {builds}"] if builds else []
         failures += [f"{failed} of {len(tests)} tests"] if failed else []
-        text = f"{' and '.join(failures)} failed"
+        text = f"{' and '.join(failures)} failed" if failures else f"{counts}, but an earlier problem is still open"
         return text[0].upper() + text[1:]
     if results.level == "passed":
         return f"All {passed} tests passed"
-    counts = f"{passed} of {len(tests)} tests passed" if tests else "nothing was tested"
     if results.level == "known":
         old = len(tests) - passed
         counts += f", and {old} {'fails' if old == 1 else 'fail'} with the published packages too"
@@ -876,11 +885,11 @@ def save(artifacts: Path, context: Context, directory: Path) -> None:
     directory.mkdir()
     write(directory / "status.json", json.dumps(record(results, context), indent=2) + "\n")
     for test in results.tests:
-        # Those that were only repeated are there already, and may have been corrected meanwhile.
+        # Those of earlier runs are there already, and may have been corrected meanwhile.
         if test.origin in {"new", "changed"} and not results.held_back:
             (directory / "tests" / test.name).mkdir(parents=True)
             for arch, runs in test.runs.items():
-                if not runs[-1].request.get("repeated"):
+                if test.is_own(arch):
                     write(directory / "tests" / test.name / f"{arch}.sh", runs[-1].script)
 
 

@@ -33,7 +33,7 @@ sys.path.append(str(Path(__file__).resolve().parents[1] / "pull-request-status")
 from problems import in_order, is_unchecked, newest, version
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
 STATE = Path("/var/lib/pull-request-tests")
 SHARED = Path(os.environ["RUNNER_TEMP"]) / "gh-aw/pull-request-tests"
@@ -442,19 +442,32 @@ def record(script: str, deadline: float | None = None, **details: Any) -> dict[s
     return results
 
 
-def check(arch: str, name: str, reason: str, builds: tuple[str, ...], *, defaults: bool = False) -> str:
-    """Run one of the fixed checks. Return its outcome with the pull request."""
-    script = CHECKS[name].read_text(encoding="utf-8")
-    details = {"name": name, "arch": arch, "reason": reason, "builds": builds, "minutes": 60, "fixed": True}
-    return record(script, **details, defaults=defaults)["pull-request"]["outcome"]
+def prepare(arch: str, before: dict[str, dict[str, Any]]) -> str:
+    """Create both VMs and run the fixed checks. Return why tests cannot run, if so.
 
-
-def prepare(arch: str) -> str:
-    """Create both VMs and run the fixed checks. Return why tests cannot run, if so."""
+    `before` says how the checks ended in the last run.
+    """
     published, candidate = VM(arch, "published"), VM(arch, "pull-request")
     if not any((published.directory / "packages").glob("*/*.rpm")):
         return "The packages of the pull request do not build."
     published.pack()
+
+    def shut_down() -> None:
+        for vm in (published, candidate):
+            if vm.answers():
+                vm.shut_down()
+
+    def check(name: str, reason: str, start_over: Callable[[], None], *, both: bool = False) -> str:
+        """Run a check with the kernel's defaults if it compares both VMs. Return its outcome with the pull request."""
+        script = CHECKS[name].read_text(encoding="utf-8")
+        details = {"name": name, "arch": arch, "reason": reason, "minutes": 60, "fixed": True, "before": before[name]}
+        details |= {"builds": BUILDS if both else BUILDS[:1], "defaults": both}
+        results = record(script, **details)
+        if not as_before(results, before[name]):
+            # Try once more, like the tests of earlier runs.
+            start_over()
+            results = record(script, **details)
+        return results["pull-request"]["outcome"]
 
     # The first start does work that later ones skip, so it belongs in the snapshot.
     published.reset("system")
@@ -462,28 +475,31 @@ def prepare(arch: str) -> str:
     published.snapshot()
     candidate.reset("published")
 
-    outcome = check(arch, "upgrade", "Users get the packages by upgrading from the published ones.", BUILDS[:1])
+    reason = "Users get the packages by upgrading from the published ones."
+    outcome = check("upgrade", reason, lambda: candidate.reset("published"))
     if outcome not in {"passed", "kernel warning"}:
         return "Upgrading to the packages of the pull request failed."
     candidate.snapshot()
-    # Both VMs are off now, so these start them with the kernel's defaults.
-    outcome = check(arch, "boot", "The system still starts, with all its services.", BUILDS, defaults=True)
+    # Both VMs are off now, so this starts them.
+    outcome = check("boot", "The system still starts, with all its services.", shut_down, both=True)
     if outcome == "did not start":
         return "The system does not start with the packages of the pull request."
-    check(arch, "kernel-log", "Starting the system triggers no kernel warnings.", BUILDS, defaults=True)
+    check("kernel-log", "Starting the system triggers no kernel warnings.", shut_down, both=True)
     with ThreadPoolExecutor() as pool:
         list(pool.map(VM.reset, (published, candidate)))
         list(pool.map(VM.start, (published, candidate)))
     reason = "Every package that gets published can still be installed, not only the upgraded ones."
-    check(arch, "install", reason, BUILDS[:1])
+    check("install", reason, candidate.reset)
     return ""
 
 
-def setup(arch: str) -> None:
+def setup(arch: str, artifact: Path) -> None:
     """Prepare the VMs, and record whether tests can use them."""
     problem = ""
     try:
-        problem = prepare(arch)
+        scripts = {name: dict.fromkeys(MACHINES, path.read_text(encoding="utf-8")) for name, path in CHECKS.items()}
+        before = {name: ends[arch] for name, ends in last_results(artifact, scripts).items()}
+        problem = prepare(arch, before)
     except Exception as error:
         problem = f"The test environment failed: {error}"
         raise
@@ -509,9 +525,40 @@ def validate(name: str, reason: str) -> None:
         sys.exit(f"The reason must be plain text of up to {REASON_LIMIT} characters, without links or Markdown.")
 
 
+def last_results(artifact: Path, scripts: dict[str, dict[str, str]]) -> dict[str, dict[str, dict[str, Any]]]:
+    """Find out how scripts, given by test and architecture, ended in the last run that found out something."""
+    head = json.loads((artifact / "pull-request.json").read_text(encoding="utf-8"))["head"]["sha"]
+    runs = in_order(
+        (json.loads(path.read_text(encoding="utf-8")) for path in artifact.glob("earlier/runs/*.json")), head
+    )
+    # Where a test has failed with an earlier commit since its last result, for whatever reason.
+    failed_since = set()
+    for run in runs:
+        for test in run["tests"]:
+            own = {} if is_unchecked(run, test) else scripts.get(test["name"], {})
+            # Only compare a script with itself. The first runs did not note its version.
+            test["results"] = {
+                arch: result
+                for arch, result in test["results"].items()
+                if arch in own and result.get("script") in {None, version(own[arch].encode())}
+            }
+            for arch, result in test["results"].items():
+                has_run = not (result["pull-request"] or "skipped").startswith(("skipped", "did not start"))
+                if result["level"] != "unknown":
+                    failed_since.discard((test["name"], arch))
+                elif run["commit"] != head and has_run:
+                    failed_since.add((test["name"], arch))
+    results = {name: test["results"] for name, test in newest(runs, head).items()}
+    return {
+        name: {
+            arch: results.get(name, {}).get(arch, {}) | {"failed_since": (name, arch) in failed_since} for arch in own
+        }
+        for name, own in scripts.items()
+    }
+
+
 def saved(artifact: Path) -> list[dict[str, Any]]:
     """Read the tests of earlier runs, in the order in which they ran, with their last results."""
-    head = json.loads((artifact / "pull-request.json").read_text(encoding="utf-8"))["head"]["sha"]
     tests = {}
     for path in artifact.glob("earlier/tests/*/test.json"):
         name = path.parent.name
@@ -522,33 +569,8 @@ def saved(artifact: Path) -> list[dict[str, Any]]:
         scripts = {file.stem: file.read_text(encoding="utf-8") for file in path.parent.glob("*.sh")}
         test["script"] = {arch: scripts.get(arch) or scripts["script"] for arch in test["architectures"]}
         tests[name] = test
-
-    runs = in_order(
-        (json.loads(path.read_text(encoding="utf-8")) for path in artifact.glob("earlier/runs/*.json")), head
-    )
-    # Where a test has failed with an earlier commit since its last result, for whatever reason.
-    failed_since = set()
-    for run in runs:
-        for test in run["tests"]:
-            scripts = {} if is_unchecked(run, test) else tests.get(test["name"], {}).get("script", {})
-            # Only compare a script with itself. The first runs did not note its version.
-            test["results"] = {
-                arch: result
-                for arch, result in test["results"].items()
-                if arch in scripts and result.get("script") in {None, version(scripts[arch].encode())}
-            }
-            for arch, result in test["results"].items():
-                has_run = not (result["pull-request"] or "skipped").startswith(("skipped", "did not start"))
-                if result["level"] != "unknown":
-                    failed_since.discard((test["name"], arch))
-                elif run["commit"] != head and has_run:
-                    failed_since.add((test["name"], arch))
-    results = {name: test["results"] for name, test in newest(runs, head).items()}
-    for name, test in tests.items():
-        test["before"] = {
-            arch: results.get(name, {}).get(arch, {}) | {"failed_since": (name, arch) in failed_since}
-            for arch in test["architectures"]
-        }
+    for name, before in last_results(artifact, {name: test["script"] for name, test in tests.items()}).items():
+        tests[name]["before"] = before
     return sorted(tests.values(), key=lambda test: (test["position"], test["name"]))
 
 
@@ -638,7 +660,9 @@ def main() -> None:
     """Run one command."""
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("setup").add_argument("arch", choices=MACHINES)
+    command = commands.add_parser("setup")
+    command.add_argument("arch", choices=MACHINES)
+    command.add_argument("artifact", type=Path, help="The pull request, with its earlier runs in `earlier`")
     commands.add_parser("execute").add_argument("arch", choices=MACHINES)
     commands.add_parser("wait")
     commands.add_parser("reset")
@@ -659,7 +683,7 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.command == "setup":
-        setup(args.arch)
+        setup(args.arch, args.artifact)
     elif args.command == "execute":
         execute_next(args.arch)
     elif args.command == "wait":
