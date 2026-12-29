@@ -473,6 +473,12 @@ jobs:
   safe_outputs:
     if: needs.judge.outputs.verdict == 'approve'
 pre-agent-steps:
+  # gh-aw 1.4.8 cannot reach the tools below while no container uses Docker's standard network:
+  # https://github.com/github/gh-aw/issues/91396. From gh-aw 1.4.9 on, this step can go.
+  - name: Activate Docker's network for the tools
+    run: |
+      sudo ip link add keep-docker0 type dummy
+      sudo ip link set keep-docker0 master docker0 up
   - name: Checkout the helpers
     uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     with:
