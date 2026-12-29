@@ -1,9 +1,10 @@
 [components.libarchive]
 
-# Upstream release tarball; same SHA512 as the v3.8.9 GitHub release asset and
-# the Fedora rawhide sources file.
+# Upstream release tarball; same SHA512 as the v3.8.12 GitHub release asset. Its
+# signature was verified with the release manager's OpenPGP key,
+# 659C84C0E23EA1FA97E0B58CC040B508D63D2B36.
 [[components.libarchive.source-files]]
-filename = "libarchive-3.8.9.tar.gz"
-hash = "4f3975dfdbd05ef2c6e0cd7534a3174542ed99dbd3ea8ced6cc0b65358f912bf3d695a63316293a2d37b2420db918774145f8d6634dbe012eaa9c30d6721bfb9"
+filename = "libarchive-3.8.12.tar.gz"
+hash = "f61876c6e95f57cf900d13ccc1f87b36aab44b13ccab138387c4735e16dbf50f975d565715910740bf2a750f0d49443de3f47c5aa8b9908abf9ca9dd47f62047"
 hash-type = "SHA512"
-origin = { type = "download", uri = "https://libarchive.org/downloads/libarchive-3.8.9.tar.gz" }
+origin = { type = "download", uri = "https://libarchive.org/downloads/libarchive-3.8.12.tar.gz" }
