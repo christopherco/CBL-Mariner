@@ -1,0 +1,856 @@
+{
+  "version": 1,
+  "workflow": "tests",
+  "mode": "repeat",
+  "stopped_early": false,
+  "held_back": false,
+  "repository": "microsoft/azurelinux",
+  "number": 21386,
+  "run": 52578343807,
+  "attempt": 1,
+  "commit": "bc642b1250aea276060d8ca8a04f7bffa03a0554",
+  "started": "2026-12-29T17:51:55Z",
+  "finished": "2026-12-29T18:14:40Z",
+  "result": "problems",
+  "verdict": "Failed",
+  "complete": true,
+  "untested": [],
+  "headline": "8 of 32 tests failed",
+  "review": [],
+  "problems": [],
+  "report": "https://github.com/christopherco/CBL-Mariner/issues/94#issuecomment-8195266076",
+  "logs": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134",
+  "credits": 0,
+  "tests": [
+    {
+      "name": "build",
+      "fixed": true,
+      "origin": "fixed",
+      "reason": "All packages can be built.",
+      "minutes": 0,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "passed",
+          "published": null,
+          "level": "passed",
+          "log": ""
+        },
+        "aarch64": {
+          "pull-request": "passed",
+          "published": null,
+          "level": "passed",
+          "log": ""
+        }
+      }
+    },
+    {
+      "name": "upgrade",
+      "fixed": true,
+      "origin": "fixed",
+      "reason": "Users get the packages by upgrading from the published ones.",
+      "minutes": 60,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "passed",
+          "published": null,
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#x86_64-upgrade-1",
+          "script": "f89ab2524d946f5d16b45ca8fc356a0bc07c79a8f06904eb5d71cf23cf606049"
+        },
+        "aarch64": {
+          "pull-request": "passed",
+          "published": null,
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#aarch64-upgrade-1",
+          "script": "f89ab2524d946f5d16b45ca8fc356a0bc07c79a8f06904eb5d71cf23cf606049"
+        }
+      }
+    },
+    {
+      "name": "boot",
+      "fixed": true,
+      "origin": "fixed",
+      "reason": "The system still starts, with all its services.",
+      "minutes": 60,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#x86_64-boot-1",
+          "script": "f511ef7d9eb0fc8c275f1952fac8006270f7806fccf54774aa00fb850461d450"
+        },
+        "aarch64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#aarch64-boot-1",
+          "script": "f511ef7d9eb0fc8c275f1952fac8006270f7806fccf54774aa00fb850461d450"
+        }
+      }
+    },
+    {
+      "name": "kernel-log",
+      "fixed": true,
+      "origin": "fixed",
+      "reason": "Starting the system triggers no kernel warnings.",
+      "minutes": 60,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#x86_64-kernel-log-1",
+          "script": "cd3a6ec12133ece7885480cfd66694abb398cd30a5b240052eca931707478027"
+        },
+        "aarch64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#aarch64-kernel-log-1",
+          "script": "cd3a6ec12133ece7885480cfd66694abb398cd30a5b240052eca931707478027"
+        }
+      }
+    },
+    {
+      "name": "install",
+      "fixed": true,
+      "origin": "fixed",
+      "reason": "Every package that gets published can still be installed, not only the upgraded ones.",
+      "minutes": 60,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "passed",
+          "published": null,
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#x86_64-install-1",
+          "script": "0cd5aa885e7239992555a143cf56d54ad0f5fe38a4e4812b1b5e4669597ee9e6"
+        },
+        "aarch64": {
+          "pull-request": "passed",
+          "published": null,
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#aarch64-install-1",
+          "script": "0cd5aa885e7239992555a143cf56d54ad0f5fe38a4e4812b1b5e4669597ee9e6"
+        }
+      }
+    },
+    {
+      "name": "library-users",
+      "fixed": false,
+      "origin": "repeated",
+      "reason": "ostree, CMake, CPack, rpmbuild and rpm2archive, which were built against the older library, still read and write correct archives with the new one.",
+      "minutes": 30,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#x86_64-library-users-1",
+          "script": "ce8a74886abfa61a7cd47a312465bdf1019d9900f9622653908750bf25d0e267"
+        },
+        "aarch64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#aarch64-library-users-1",
+          "script": "ce8a74886abfa61a7cd47a312465bdf1019d9900f9622653908750bf25d0e267"
+        }
+      }
+    },
+    {
+      "name": "malformed-archives",
+      "fixed": false,
+      "origin": "repeated",
+      "reason": "Archives that upstream fixed between the published 3.8.4 and 3.8.9 are handled safely. Must fail with the published packages, otherwise users would not get the fixes.",
+      "minutes": 30,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "passed",
+          "published": "failed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#x86_64-malformed-archives-1",
+          "script": "c88ea557bfe8f74eed749f7d25986c99f2fa2b112e718f006c2cf007f4a96dec"
+        },
+        "aarch64": {
+          "pull-request": "passed",
+          "published": "failed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#aarch64-malformed-archives-1",
+          "script": "c88ea557bfe8f74eed749f7d25986c99f2fa2b112e718f006c2cf007f4a96dec"
+        }
+      }
+    },
+    {
+      "name": "devel-sparse-file",
+      "fixed": false,
+      "origin": "repeated",
+      "reason": "A program built with libarchive-devel extracts a sparse file that ends in a hole. This failed with a seek error in 3.8.8, which 3.8.9 fixed.",
+      "minutes": 30,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#x86_64-devel-sparse-file-1",
+          "script": "f3a7b791b9f8bd736881d9888e5867ad7d796e44069ce433333c2d8fac1aaaa2"
+        },
+        "aarch64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#aarch64-devel-sparse-file-1",
+          "script": "f3a7b791b9f8bd736881d9888e5867ad7d796e44069ce433333c2d8fac1aaaa2"
+        }
+      }
+    },
+    {
+      "name": "default-acl-mode",
+      "fixed": false,
+      "origin": "repeated",
+      "reason": "A directory with only a default ACL keeps its mode through bsdtar.",
+      "minutes": 30,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "failed",
+          "published": "failed",
+          "level": "known",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#x86_64-default-acl-mode-1",
+          "script": "c3d068659d2fcf5bf6a6fab093181ddf8ff2e81bf367bce3b989086ed81f922c"
+        },
+        "aarch64": {
+          "pull-request": "failed",
+          "published": "failed",
+          "level": "known",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#aarch64-default-acl-mode-1",
+          "script": "c3d068659d2fcf5bf6a6fab093181ddf8ff2e81bf367bce3b989086ed81f922c"
+        }
+      }
+    },
+    {
+      "name": "ustar-long-name",
+      "fixed": false,
+      "origin": "repeated",
+      "reason": "bsdtar exits with an error if it leaves out a file whose name does not fit the ustar format.",
+      "minutes": 30,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "failed",
+          "published": "failed",
+          "level": "known",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#x86_64-ustar-long-name-1",
+          "script": "366db2ccdad812f119a22cf5a35b215e55efde4dece72fa4b5fc1cf6a22dc744"
+        },
+        "aarch64": {
+          "pull-request": "failed",
+          "published": "failed",
+          "level": "known",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#aarch64-ustar-long-name-1",
+          "script": "366db2ccdad812f119a22cf5a35b215e55efde4dece72fa4b5fc1cf6a22dc744"
+        }
+      }
+    },
+    {
+      "name": "time-before-1970",
+      "fixed": false,
+      "origin": "repeated",
+      "reason": "A time before 1970 with a fraction of a second survives from bsdtar to GNU tar.",
+      "minutes": 30,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "failed",
+          "published": "failed",
+          "level": "known",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#x86_64-time-before-1970-1",
+          "script": "4f5ff2f27fdc3a5ffe827d44f85643730af0c40f4dfba6697bdeeadad5467c68"
+        },
+        "aarch64": {
+          "pull-request": "failed",
+          "published": "failed",
+          "level": "known",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#aarch64-time-before-1970-1",
+          "script": "4f5ff2f27fdc3a5ffe827d44f85643730af0c40f4dfba6697bdeeadad5467c68"
+        }
+      }
+    },
+    {
+      "name": "file-metadata",
+      "fixed": false,
+      "origin": "repeated",
+      "reason": "ACLs, extended attributes, devices, hard links, times and sparse files survive, and extraction stays in its directory. 3.8.9 changed the ACL, pax and sparse file code.",
+      "minutes": 30,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#x86_64-file-metadata-1",
+          "script": "3d5db65fe12d0e879356d2d6b82f5aec5bc2b5ffcc7053ffb4740e9153457267"
+        },
+        "aarch64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#aarch64-file-metadata-1",
+          "script": "3d5db65fe12d0e879356d2d6b82f5aec5bc2b5ffcc7053ffb4740e9153457267"
+        }
+      }
+    },
+    {
+      "name": "archive-tools",
+      "fixed": false,
+      "origin": "repeated",
+      "reason": "bsdtar, bsdcpio, bsdcat and bsdunzip exchange archives with GNU tar, cpio, zip and the compressors, because 3.8.9 changed most format readers and writers.",
+      "minutes": 30,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#x86_64-archive-tools-1",
+          "script": "0715732d2f1c7136f62e8d5867b7d0daacc75f283566a89c264884ec828735ff"
+        },
+        "aarch64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#aarch64-archive-tools-1",
+          "script": "0715732d2f1c7136f62e8d5867b7d0daacc75f283566a89c264884ec828735ff"
+        }
+      }
+    },
+    {
+      "name": "unzip-parent-link",
+      "fixed": false,
+      "origin": "repeated",
+      "reason": "bsdunzip restores a relative symlink through .. that stays inside the target directory.",
+      "minutes": 30,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "failed",
+          "published": "passed",
+          "level": "failed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#x86_64-unzip-parent-link-1",
+          "script": "9e34da1f54212ecd6a34329a0cba43e3549e528ec0211ba627d3534c9cc1d839"
+        },
+        "aarch64": {
+          "pull-request": "failed",
+          "published": "passed",
+          "level": "failed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#aarch64-unzip-parent-link-1",
+          "script": "9e34da1f54212ecd6a34329a0cba43e3549e528ec0211ba627d3534c9cc1d839"
+        }
+      }
+    },
+    {
+      "name": "malformed-archives-2",
+      "fixed": false,
+      "origin": "repeated",
+      "reason": "Reads damaged archives that must be refused without a hang or crash, because the update brings many fixes for them.",
+      "minutes": 25,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "passed",
+          "published": "failed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#x86_64-malformed-archives-2-1",
+          "script": "5f6d767278f7e2e5ffc14e094306f9cab3fbe55e9d991eda173f2a75e37d5ec6"
+        },
+        "aarch64": {
+          "pull-request": "passed",
+          "published": "failed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#aarch64-malformed-archives-2-1",
+          "script": "5f6d767278f7e2e5ffc14e094306f9cab3fbe55e9d991eda173f2a75e37d5ec6"
+        }
+      }
+    },
+    {
+      "name": "encrypted-zip",
+      "fixed": false,
+      "origin": "repeated",
+      "reason": "Extracts AES-256 encrypted ZIP files with bzip2, LZMA, PPMd, xz and zstd, which upstream made work between the two versions.",
+      "minutes": 15,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "passed",
+          "published": "failed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#x86_64-encrypted-zip-1",
+          "script": "b84f62c57fe61666d49a7823f49e7a74c4cfb2c0e627bdc218c4e6d761856571"
+        },
+        "aarch64": {
+          "pull-request": "passed",
+          "published": "failed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#aarch64-encrypted-zip-1",
+          "script": "b84f62c57fe61666d49a7823f49e7a74c4cfb2c0e627bdc218c4e6d761856571"
+        }
+      }
+    },
+    {
+      "name": "unzip-symlinks",
+      "fixed": false,
+      "origin": "repeated",
+      "reason": "Checks that bsdunzip creates no symlinks to a parent directory, which the new version refuses for security.",
+      "minutes": 15,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "passed",
+          "published": "failed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#x86_64-unzip-symlinks-1",
+          "script": "f2e788cdbb7c30daa83d64840409787cf955bf3b577b2d511425895cc5801f22"
+        },
+        "aarch64": {
+          "pull-request": "passed",
+          "published": "failed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#aarch64-unzip-symlinks-1",
+          "script": "f2e788cdbb7c30daa83d64840409787cf955bf3b577b2d511425895cc5801f22"
+        }
+      }
+    },
+    {
+      "name": "truncated-rar5",
+      "fixed": false,
+      "origin": "repeated",
+      "reason": "Reads a solid RAR5 archive whole and cut off, because upstream has a report of an endless loop in this version.",
+      "minutes": 15,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "failed",
+          "published": "passed",
+          "level": "failed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#x86_64-truncated-rar5-1",
+          "script": "cb1e910c21b15c0f36dbb22484e9400801c83829b4155f5bd408c98c5929199f"
+        },
+        "aarch64": {
+          "pull-request": "failed",
+          "published": "passed",
+          "level": "failed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#aarch64-truncated-rar5-1",
+          "script": "cb1e910c21b15c0f36dbb22484e9400801c83829b4155f5bd408c98c5929199f"
+        }
+      }
+    },
+    {
+      "name": "zip-over-4gib",
+      "fixed": false,
+      "origin": "repeated",
+      "reason": "Reads a ZIP file with an entry over 4 GiB as macOS writes it, because the new version checks sizes more strictly.",
+      "minutes": 40,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "failed",
+          "published": "passed",
+          "level": "failed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#x86_64-zip-over-4gib-1",
+          "script": "837b4b768ef095803909477bfd2cba661c5b290849e785856642c0bdcab36404"
+        },
+        "aarch64": {
+          "pull-request": "failed",
+          "published": "passed",
+          "level": "failed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#aarch64-zip-over-4gib-1",
+          "script": "837b4b768ef095803909477bfd2cba661c5b290849e785856642c0bdcab36404"
+        }
+      }
+    },
+    {
+      "name": "cabinet-files",
+      "fixed": false,
+      "origin": "repeated",
+      "reason": "Unpacks 155 real Microsoft cabinets and checks the content, because the update rewrote much of the LZX decoder.",
+      "minutes": 40,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#x86_64-cabinet-files-1",
+          "script": "b210b12fc99b63050794d4ec75e7dc006f0e825665e126d384709b6856c70a72"
+        },
+        "aarch64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#aarch64-cabinet-files-1",
+          "script": "b210b12fc99b63050794d4ec75e7dc006f0e825665e126d384709b6856c70a72"
+        }
+      }
+    },
+    {
+      "name": "self-extracting-cabinet",
+      "fixed": false,
+      "origin": "repeated",
+      "reason": "Lists a self-extracting Microsoft installer, because the new version searches the start of such files differently.",
+      "minutes": 20,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "failed",
+          "published": "passed",
+          "level": "failed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#x86_64-self-extracting-cabinet-1",
+          "script": "8cdb55922936fb18ce269318c6e84fc6897955ff8eb5584b47799955a7ce88fc"
+        },
+        "aarch64": {
+          "pull-request": "failed",
+          "published": "passed",
+          "level": "failed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#aarch64-self-extracting-cabinet-1",
+          "script": "8cdb55922936fb18ce269318c6e84fc6897955ff8eb5584b47799955a7ce88fc"
+        }
+      }
+    },
+    {
+      "name": "library-api",
+      "fixed": false,
+      "origin": "repeated",
+      "reason": "Builds a program with libarchive-devel that writes and reads archives in memory, because developers get new headers and a new library.",
+      "minutes": 20,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#x86_64-library-api-1",
+          "script": "ffacd4ae7747bc14d0907e9cfb7c424cd7a72e1a254b703ba802ebbd40aaf123"
+        },
+        "aarch64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#aarch64-library-api-1",
+          "script": "ffacd4ae7747bc14d0907e9cfb7c424cd7a72e1a254b703ba802ebbd40aaf123"
+        }
+      }
+    },
+    {
+      "name": "consumers",
+      "fixed": false,
+      "origin": "repeated",
+      "reason": "Uses CMake, rpm2archive, ostree and osinfo-db-import, which were built with an older libarchive and load the new library.",
+      "minutes": 45,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#x86_64-consumers-1",
+          "script": "141cf8b18cdf5d9d1bb5c66f3a9c3282e876ee5868e584ed7f4bae8bee8c251b"
+        },
+        "aarch64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#aarch64-consumers-1",
+          "script": "141cf8b18cdf5d9d1bb5c66f3a9c3282e876ee5868e584ed7f4bae8bee8c251b"
+        }
+      }
+    },
+    {
+      "name": "relative-symlinks",
+      "fixed": false,
+      "origin": "repeated",
+      "reason": "Extracts a ZIP with harmless relative links, as in packages and source trees, because the update changes which links bsdunzip accepts.",
+      "minutes": 15,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "failed",
+          "published": "passed",
+          "level": "failed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#x86_64-relative-symlinks-1",
+          "script": "469146f811f26b53889bdcd85b111aa2384530f70cfd4d28c0f74c3faf6b9f9a"
+        },
+        "aarch64": {
+          "pull-request": "failed",
+          "published": "passed",
+          "level": "failed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#aarch64-relative-symlinks-1",
+          "script": "469146f811f26b53889bdcd85b111aa2384530f70cfd4d28c0f74c3faf6b9f9a"
+        }
+      }
+    },
+    {
+      "name": "round-trip",
+      "fixed": false,
+      "origin": "repeated",
+      "reason": "Packs and unpacks real files with metadata in the common formats and compares with GNU tar, cpio, zip and unzip, because the update changes all of these readers and writers.",
+      "minutes": 40,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#x86_64-round-trip-1",
+          "script": "e00b15f715b75e0102d769f15942966c25d3c0367731edd73681ab28f4e9455f"
+        },
+        "aarch64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#aarch64-round-trip-1",
+          "script": "e00b15f715b75e0102d769f15942966c25d3c0367731edd73681ab28f4e9455f"
+        }
+      }
+    },
+    {
+      "name": "zip-from-pipe",
+      "fixed": false,
+      "origin": "repeated",
+      "reason": "Reads ZIP archives with several compression methods and with encryption from a pipe and from a file and compares the content, because the update changed how ZIP entries are read as a stream.",
+      "minutes": 20,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#x86_64-zip-from-pipe-1",
+          "script": "b053146035caaeba004d64119e9a0a34ce80baa1d83134480234eac30c4a0615"
+        },
+        "aarch64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#aarch64-zip-from-pipe-1",
+          "script": "b053146035caaeba004d64119e9a0a34ce80baa1d83134480234eac30c4a0615"
+        }
+      }
+    },
+    {
+      "name": "old-times-7z",
+      "fixed": false,
+      "origin": "repeated",
+      "reason": "Stores files with dates before and after 1970 in a 7z archive and compares the dates after extraction, because the update replaced the code that converts times.",
+      "minutes": 20,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "failed",
+          "published": "passed",
+          "level": "failed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#x86_64-old-times-7z-1",
+          "script": "1d90c36be03cee93c9b32ce9aebdec24ee7067c816afa0040953b071948f271a"
+        },
+        "aarch64": {
+          "pull-request": "failed",
+          "published": "passed",
+          "level": "failed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#aarch64-old-times-7z-1",
+          "script": "1d90c36be03cee93c9b32ce9aebdec24ee7067c816afa0040953b071948f271a"
+        }
+      }
+    },
+    {
+      "name": "samba-client-tar",
+      "fixed": false,
+      "origin": "repeated",
+      "reason": "Backs up a Samba share with smbclient -Tc and restores it with -Tx, because the Samba client uses libarchive for this and no other test covers it.",
+      "minutes": 25,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#x86_64-samba-client-tar-1",
+          "script": "2eac39882bd3175d1b91bfa79ac70307f76beaaa278ac9949bb498d56e4971b8"
+        },
+        "aarch64": {
+          "pull-request": "passed",
+          "published": "passed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#aarch64-samba-client-tar-1",
+          "script": "2eac39882bd3175d1b91bfa79ac70307f76beaaa278ac9949bb498d56e4971b8"
+        }
+      }
+    },
+    {
+      "name": "edit-archives",
+      "fixed": false,
+      "origin": "repeated",
+      "reason": "Appends to, updates, merges, renames and converts archives with bsdtar and copies a tree with bsdcpio, and compares with GNU tar, because no other test covers these modes.",
+      "minutes": 20,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "passed",
+          "published": "failed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#x86_64-edit-archives-1",
+          "script": "e9768d8cb20b8c066af50391ae49f1bf0d9157110bb880453c20dec432d6b903"
+        },
+        "aarch64": {
+          "pull-request": "passed",
+          "published": "failed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#aarch64-edit-archives-1",
+          "script": "e9768d8cb20b8c066af50391ae49f1bf0d9157110bb880453c20dec432d6b903"
+        }
+      }
+    },
+    {
+      "name": "append-to-file",
+      "fixed": false,
+      "origin": "repeated",
+      "reason": "Appends the output of bsdtar -xO and bsdcat to a file that already has content, as scripts do, because 3.8.8 added a check of the file position after writing.",
+      "minutes": 20,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "failed",
+          "published": "passed",
+          "level": "failed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#x86_64-append-to-file-1",
+          "script": "a0e28234e44c6611ad6b39fe50c89c00836721d998b74175a52a13c6362d87d7"
+        },
+        "aarch64": {
+          "pull-request": "failed",
+          "published": "passed",
+          "level": "failed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#aarch64-append-to-file-1",
+          "script": "a0e28234e44c6611ad6b39fe50c89c00836721d998b74175a52a13c6362d87d7"
+        }
+      }
+    },
+    {
+      "name": "rar5-link-to-stdout",
+      "fixed": false,
+      "origin": "repeated",
+      "reason": "Writes upstream's small RAR5 sample with a file and a hard link to standard output, because the update changed the function that writes entries there. The sample holds 5 bytes of data.",
+      "minutes": 20,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "failed",
+          "published": "failed",
+          "level": "known",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#x86_64-rar5-link-to-stdout-2",
+          "script": "84ddf8e692fee68145aca023dc00778e1ac9aa9e052dcd43c329c0c18d24359f",
+          "unstable": {
+            "pull-request": "failed",
+            "published": "passed",
+            "level": "failed",
+            "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#x86_64-rar5-link-to-stdout-1",
+            "script": "84ddf8e692fee68145aca023dc00778e1ac9aa9e052dcd43c329c0c18d24359f"
+          }
+        },
+        "aarch64": {
+          "pull-request": "failed",
+          "published": "failed",
+          "level": "known",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#aarch64-rar5-link-to-stdout-1",
+          "script": "84ddf8e692fee68145aca023dc00778e1ac9aa9e052dcd43c329c0c18d24359f"
+        }
+      }
+    },
+    {
+      "name": "fixed-decoders",
+      "fixed": false,
+      "origin": "repeated",
+      "reason": "Extracts upstream's samples of a RAR3 file and an LZX cabinet that 3.8.4 cannot decode, and compares the content with upstream's tests, because the update corrects both decoders.",
+      "minutes": 20,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "passed",
+          "published": "failed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#x86_64-fixed-decoders-1",
+          "script": "fca58a9324c2c9f477b5f2d3db60422528b5b489c92f51a93030a4c31928abd5"
+        },
+        "aarch64": {
+          "pull-request": "passed",
+          "published": "failed",
+          "level": "passed",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#aarch64-fixed-decoders-1",
+          "script": "fca58a9324c2c9f477b5f2d3db60422528b5b489c92f51a93030a4c31928abd5"
+        }
+      }
+    },
+    {
+      "name": "links-to-stdout",
+      "fixed": false,
+      "origin": "repeated",
+      "reason": "Writes the files of archives that also contain a symbolic link to a pipe and to a file with bsdtar -xO, because the update added a check of the declared size of each entry there.",
+      "minutes": 20,
+      "fresh": false,
+      "reboot": false,
+      "results": {
+        "x86_64": {
+          "pull-request": "failed",
+          "published": "failed",
+          "level": "known",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#x86_64-links-to-stdout-1",
+          "script": "cbcf9ff928737a752eddf48fa6a4387d338da03cafddfceb492d26cd4eb62880"
+        },
+        "aarch64": {
+          "pull-request": "failed",
+          "published": "failed",
+          "level": "known",
+          "log": "https://github.com/christopherco/CBL-Mariner/actions/runs/52578343807/artifacts/18170308134#aarch64-links-to-stdout-1",
+          "script": "cbcf9ff928737a752eddf48fa6a4387d338da03cafddfceb492d26cd4eb62880"
+        }
+      }
+    }
+  ]
+}
