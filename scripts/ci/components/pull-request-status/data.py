@@ -61,12 +61,22 @@ class Pull:
         """The tests that can be repeated."""
         return {file.parent.name: _read(file) for file in self.directory.glob("tests/*/test.json")}
 
-    @property
-    def attempts(self) -> list[dict[str, Any]]:
-        """The repeats for the newest commit without a result, except for those that a newer commit had canceled."""
+    def _repeats(self, *, with_result: bool) -> list[dict[str, Any]]:
+        """List the repeats for the newest commit that left a result, or those that did not."""
         done = {run["run"] for run in self.runs}
         repeats = [entry for entry in self.info["repeats"] if entry["commit"] == self.info["head"]]
-        return [entry for entry in repeats if entry["run"] not in done and entry["conclusion"] != "replaced"]
+        return [entry for entry in repeats if (entry["run"] in done) == with_result]
+
+    @property
+    def last_repeat(self) -> str:
+        """When the last repeat for the newest commit began that left a result, if there is one."""
+        return max((entry["started"] for entry in self._repeats(with_result=True)), default="")
+
+    @property
+    def attempts(self) -> list[dict[str, Any]]:
+        """The repeats for the newest commit since then, except for those that a newer commit had canceled."""
+        failed = [entry for entry in self._repeats(with_result=False) if entry["conclusion"] != "replaced"]
+        return [entry for entry in failed if entry["started"] > self.last_repeat]
 
     def _script(self, name: str) -> Path:
         """Return where the script of a test is."""
