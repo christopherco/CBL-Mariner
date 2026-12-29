@@ -6,9 +6,13 @@ on:
   workflow_dispatch:
     inputs:
       pull_request:
-        description: "Pull request for Azure Linux 4.0: a number from microsoft/azurelinux, such as 20048, or a link. Leave the other field empty."
+        description: "Pull request for Azure Linux 4.0: a number from microsoft/azurelinux, such as 20048, or a link. Leave the other text field empty."
         required: true
         type: string
+      explain:
+        description: "Let an AI explain the findings in a comment below the report"
+        default: true
+        type: boolean
 run-name: "Compatibility: ${{ inputs.pull_request }}"
 if: github.repository == 'christopherco/CBL-Mariner'
 concurrency:
@@ -216,6 +220,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        arch: [x86_64, aarch64]
         include:
           - arch: x86_64
             runner: ubuntu-24.04
@@ -327,6 +332,7 @@ jobs:
       - name: Publish the report
         id: publish
         env:
+          EXPLAIN: ${{ inputs.explain }}
           GH_TOKEN: ${{ github.token }}
           RESULT_URL: ${{ steps.share.outputs.artifact-url }}
         run: python3 scripts/ci/components/compatibility/publish.py publish --result result.json
@@ -389,7 +395,11 @@ safe-outputs:
           required: true
           type: string
         in_short:
-          description: Only for the first finding, but about all of them. One or two sentences for people who read nothing else. They say what happened, who is affected and what to do. If the check did not finish, they must not sound like an all-clear, and say what a person has to check instead.
+          description: Only for the first finding, but about all of them. One or two sentences for people who read nothing else. They say what happened and who is affected. If the check did not finish, they must not sound like an all-clear, and say what a person has to check instead.
+          required: false
+          type: string
+        next_step:
+          description: Only for the first finding, but about all of them. What the maintainer has to decide or do next, in one short sentence. It appears behind "Next step:", so it starts with a verb in lower case, such as "decide whether to ship `libwget.so.4` in a compat package or to tell customers to rebuild."
           required: false
           type: string
         cause:
@@ -405,7 +415,7 @@ safe-outputs:
           required: true
           type: string
         fix:
-          description: The smallest change that makes the pull request compatible, or that makes the break safe, in one or two short sentences.
+          description: The smallest change that makes the pull request compatible, or that makes the break safe, in one or two short sentences. If only some of the changes in the finding matter, say that the others need no change.
           required: true
           type: string
       steps:
@@ -444,9 +454,12 @@ The result is final. You cannot change it, and you do not have to repeat it.
   - `today` has the packages that a merged pull request broke. If one is `true`, it works again
     with everything that is published by now, so customers only have to update it. If it is
     `false`, it is still broken. If `today` is empty, nothing is known about that.
-  - `symbols` lists the exported functions that this reaches. If `outdated` has some of them,
-    only these old versions changed, and programs that were built with the published package
-    use other ones.
+  - `symbols` lists the exported functions and variables that this reaches. The details in
+    `items` are only about those in `described`, because each changed type is shown once. If
+    `outdated` has some of them, only these old versions changed, and programs that were built
+    with the published package do not use them. For programs that were built with an older
+    version of the library, the change can also be a repair. So compare it with the version of
+    the library in which the old symbol was the default.
   - `users` lists the published packages that use them, each with the symbols that it uses.
     For headers, it lists the packages that need the headers to build. Their lists are empty,
     because nobody checked whether they use what changed. If `users` itself is empty, no other
@@ -456,8 +469,10 @@ The result is final. You cannot change it, and you do not have to repeat it.
     loads them. If it is `null` although a library changed, or if `unchecked` is not 0, nobody
     looked for such modules. Then only say that no package which is linked to the library uses
     it, and not that no package does.
-  - `components` has the versions: `published` is what the pull request was compared with,
-    `after` is what it makes of that, and `now` is what customers can install today.
+  - `components` has the `versions` for each architecture: `published` is what the pull request
+    was compared with, `after` is what it makes of that, and `now` is what customers can install
+    today. If `pending` is `true`, they cannot install `after` or anything newer yet. That can
+    differ between the architectures, and then say for which one your advice is.
   - `notes` says more about the comparison, for example which packages customers have from
     another component so far.
   - `checks` says for each check what it looked at, and in `unfinished` what did not work.
@@ -481,7 +496,7 @@ Go through the findings in their order. For each one:
    the named packages in the same pull request, to backport only the needed fix instead of a
    new version, to keep the old library in a package of its own, or to add an `Obsoletes`,
    `Provides` or `Requires`. If the change is right and nobody has to do anything, say why.
-   Look at `state` in `pull_request` before you give advice: if it is `merged`, customers may
+   If only some of the changes in a finding matter, say that the others need no change. Look at `state` in `pull_request` before you give advice: if it is `merged`, customers may
    already have the new version, and `now` can be even newer. Then say what helps them now. To
    stay on the old version is no option any more.
 
@@ -492,7 +507,8 @@ Then call `explain_finding` for it. If there are more than 25 findings, explain 
 All calls together become one comment below the report. It has to be short: at most 250 words,
 or 50 for each finding if there are more than five, and less if there are only a few.
 
-- Start with `in_short` in the first call. Many people read only that.
+- Start with `in_short` and `next_step` in the first call. Many people read only these. The next
+  step is what the maintainer has to decide or do now, and not a summary of all fixes.
 - If `result` is `INCONCLUSIVE`, the check did not finish, and `reason` says why. A script puts
   that above your text. More can be wrong than the findings say, so `in_short` must not sound
   like an all-clear, such as `Nothing needs fixing`. Say what a person has to check instead,

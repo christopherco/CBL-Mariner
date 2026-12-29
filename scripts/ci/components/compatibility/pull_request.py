@@ -13,6 +13,7 @@ around, and runs nothing from the PR. The result is a plan that all later jobs f
     changes_channels            whether it changes the repositories that later builds go to
     specs                       the packages whose specs it changes. Production builds from these
     components                  what the PR changes: added, changed or deleted, by name
+    notes                       what a reader has to know about the PR
     problem                     why there is nothing to compare, if so
 """
 
@@ -51,6 +52,9 @@ CHANNELS = "base/comps/components-publish-channels.toml"
 VERSION = ".azldev-version"
 # The directory of a package has its name, with %2B for a plus sign. It can also be a link.
 SPEC = re.compile(r"specs/[^/]+/([^/]+)(?:/.*)?", re.DOTALL)
+# Where the files of a package are from which azldev makes these, and its lock file.
+SOURCE = re.compile(r"base/comps/([\w.+-]+)/")
+LOCK = re.compile(r"locks/([\w.+-]+)\.lock")
 # Who wrote a commit: name, e-mail, time and subject. Rebasing keeps that.
 Origin = tuple[str, str, int, str]
 # The exit code of container.sh if it refuses the PR.
@@ -170,13 +174,33 @@ def choose_commits(plan: dict[str, Any], checkout: Path) -> None:
     plan["after"] = merge.stdout.strip()
 
 
+def without_effect(paths: list[str], specs: list[str]) -> str:
+    """Say of which packages the PR changes files, but neither the spec nor the lock file."""
+    sources = {match[1] for match in map(SOURCE.match, paths) if match}
+    names = sorted(sources - {match[1] for match in map(LOCK.fullmatch, paths) if match} - {*specs})
+    if not names:
+        return ""
+    listed = some_of(list(map(code, names)), MAX_COMPONENTS)
+    one = len(names) == 1
+    lacking = f"{'its spec' if one else 'their specs'} in `specs/` nor {'its lock file' if one else 'their lock files'}"
+    name = names[0] if one else "<name>"
+    commands = f"{code(f'azldev comp update -p {name}')} and {code(f'azldev comp render -p {name}')}"
+    return (
+        f"This PR changes files of {listed}, but neither {lacking}. If {'the' if one else 'a'} package should change, "
+        f"run {commands}, because this check and the builds in production only go by these two."
+    )
+
+
 def look_at_files(checkout: Path, before: str, after: str) -> dict[str, Any]:
     """Ask git what the PR changes, because nothing in the PR has an influence on that."""
     paths = _git(checkout, "diff", "--name-only", "--no-renames", "-z", before, after).split("\0")
+    specs = sorted({unquote(spec[1]) for spec in map(SPEC.fullmatch, paths) if spec})
+    note = without_effect(paths, specs)
     return {
         "changes_azldev": VERSION in paths,
         "changes_channels": CHANNELS in paths,
-        "specs": sorted({unquote(spec[1]) for spec in map(SPEC.fullmatch, paths) if spec}),
+        "specs": specs,
+        "notes": [note] if note else [],
     }
 
 
@@ -273,9 +297,10 @@ def main() -> int:
                 text = f"PR {plan['number']} changes no package, so there is nothing to check."
                 if plan["changes_channels"]:
                     text += " It changes the repositories that later builds go to, which this check does not cover."
+                text = " ".join([text, *plan["notes"]])
                 set_output("report", "false")
                 # A later step shows this, because the runner obeys no commands in this one.
-                set_output("notice", text)
+                set_output("notice", text.replace("`", ""))
                 add_summary(text)
     except RejectedError as error:
         # The last step of the job fails with this.

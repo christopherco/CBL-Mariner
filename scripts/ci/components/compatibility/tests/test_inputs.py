@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from libraries import Side
-from packages import Package
+from packages import File, Package
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -21,6 +21,8 @@ if TYPE_CHECKING:
 inputs = pytest.importorskip("inputs")
 test_dependencies = pytest.importorskip("test_dependencies")
 PUBLISHED = ("bios-data", "tool-doc", "tool-firmware")
+# Most tests replace this.
+ADD_SIDE = inputs.Inputs.add_side
 
 
 def read(path: Path, repository: str) -> Package:
@@ -223,6 +225,26 @@ def test_what_customers_have(
     assert names(data.pair("before")[0]) == names(old) - {f"{rival.ours.name}-1" for rival in taken}
 
 
+@pytest.mark.parametrize(
+    ("later", "expected"),
+    [([], ("3-1", True)), (["3.5"], ("3.5-1", True)), (["4"], ("4-1", False)), (["4", "5"], ("5-1", False))],
+)
+def test_build_that_is_not_published_yet(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, later: list[str], expected: tuple[str, bool]
+) -> None:
+    """What customers get today can still be older than a merged PR, also if there was another build since."""
+    packages = [published(f"ruby/ruby-{version}") for version in ("3", *later)]
+    base = inputs.repositories.Repository("base", "", "", packages[:1], packages[1:])
+    empty = inputs.repositories.Repository("", "", "", [])
+    monkeypatch.setattr(inputs.Inputs, "load", lambda _, name, *_path, **_files: base if name == "base" else empty)
+    solver = SimpleNamespace(add=lambda *_: None, add_sources=lambda *_: None)
+    data = inputs.Inputs("x86_64", ["ruby"], 1, tmp_path, solver)
+    build = [Package("ruby", "4", "1", source="ruby-4-1.src.rpm")]
+    inputs._find_published(data, {"before": [], "after": build})  # noqa: SLF001 - The rest needs real packages.
+    now = data.versions["ruby"]["now"]
+    assert (now["version"], now["is_older"]) == expected
+
+
 def test_packages_from_other_components_are_named() -> None:
     """The report says where customers have them from, without those that were not built."""
 
@@ -267,3 +289,25 @@ def test_question_about_today(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, l
     assert all(names == ["gem-1", "ruby-4"] for names in written.values())
     data.add_repositories(solver, tmp_path / "then")
     assert written["then/base"] == written["then/sources/base"] == ["gem-1", "ruby-3"]
+
+
+def test_linker_script_behind_a_link(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """It can have any name and be in another package. Without its content, the library in it would not be public."""
+    unpacked: dict[str, list[str]] = {}
+
+    def unpack(package: Path, _target: Path, wanted: Any) -> None:  # noqa: ANN401 - A function.
+        unpacked[package.name] = [path for path in ("/usr/lib64/a.ld", "/usr/lib64/b.ld") if wanted(path)]
+
+    monkeypatch.setattr(inputs.rpms, "unpack", unpack)
+    monkeypatch.setattr(inputs.rpms, "unpack_debug", lambda *_: None)
+    monkeypatch.setattr(inputs, "find_libraries", lambda _: [])
+    packages = [
+        Package(
+            "a-devel", "1", "1", files={"/usr/lib64/liba.so": File(0o120777, link="a.ld")}, path=tmp_path / "devel"
+        ),
+        Package("a-libs", "1", "1", files={"/usr/lib64/a.ld": File(0o100644)}, path=tmp_path / "libs"),
+    ]
+    for package in packages:
+        package.path.touch()
+    ADD_SIDE(inputs.Inputs("x86_64", ["a"], None, tmp_path, None), "after", packages, [])
+    assert unpacked == {"devel": ["/usr/lib64/a.ld"], "libs": ["/usr/lib64/a.ld"]}

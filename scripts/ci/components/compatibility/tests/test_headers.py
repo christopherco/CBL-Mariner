@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 from typing import TYPE_CHECKING
@@ -87,7 +88,7 @@ def test_formatting_is_no_difference(old: str, new: str) -> None:
         ("BINARY_AGE 1", "BINARY_AGE 2", ("listed", "version-macro", "WIDGET_BINARY_AGE")),
         ('WidgetReleaseDate "1"', 'WidgetReleaseDate "2"', ("listed", "version-macro", "WidgetReleaseDate")),
         ('#define WIDGET_VERSION "1.0"', "", ("review", "macro-gone", "WIDGET_VERSION")),
-        ("RED, GREEN", "RED, GREEN, BLUE", None),
+        ("RED, GREEN", "RED, GREEN, BLUE", ("listed", "header-added", "BLUE")),
         ("#endif", "int widget_close(void);\n#endif", ("listed", "header-added", "widget_close")),
     ],
 )
@@ -216,8 +217,47 @@ def test_macros_of_the_system(name: str, *, is_public: bool) -> None:
 )
 def test_new_values_of_an_enum(text: str, old: str, new: str, *, is_addition: bool) -> None:
     """They change nothing if the old ones are still worth the same, wherever the new ones stand."""
-    levels = {level for level, _, _ in compare(text.format(old), text.format(new))}
-    assert ("review" in levels) != is_addition
+    changes = compare(text.format(old), text.format(new))
+    assert ("review" in {level for level, _, _ in changes}) != is_addition
+    if is_addition:
+        names = [set(re.findall(r"(?:^|, )([A-Z]+)(?= =|,|$)", values, re.MULTILINE)) for values in (old, new)]
+        assert changes == {("listed", "header-added", name) for name in names[1] - names[0]}
+
+
+@pytest.mark.parametrize(
+    ("text", "is_listed"),
+    [
+        ("struct item {{ enum {{ {} }}; }};", True),
+        ("class item {{ enum {{ {} }}; }};", False),
+        ("class item : public base {{ enum {{ {} }}; }};", False),
+        ("template <class T> struct item {{ enum {{ {} }}; }};", True),
+        ("template <class T> class item {{ enum {{ {} }}; }};", False),
+        ("class item {{ int a; public: enum {{ {} }}; }};", True),
+        ("class item {{ protected: enum {{ {} }}; }};", True),
+        ("struct item {{ int a; private: enum {{ {} }}; }};", False),
+        ("class item {{ public: int a; private Q_SLOTS: void b(); enum {{ {} }}; }};", False),
+        # What counts is the access to every type around it.
+        ("class item {{ public: struct part {{ private: int a; }}; enum {{ {} }}; }};", True),
+        ("class item {{ public: struct part {{ private: enum {{ {} }}; }}; }};", False),
+        ("class item {{ struct part {{ enum {{ {} }}; }}; }};", False),
+    ],
+)
+def test_new_value_of_a_private_enum(text: str, *, is_listed: bool) -> None:
+    """Only the class itself can use it, so it is no addition for programs."""
+    changes = compare(text.format("A"), text.format("A, B"))
+    assert changes == ({("listed", "header-added", "B")} if is_listed else set())
+
+
+def test_names_of_new_values() -> None:
+    """The report shows what programs can write, and says where it is."""
+    old = "enum color { RED DEPRECATED = 1 };\nstruct item { enum { A }; };\nenum _hidden { B };"
+    new = old.replace("= 1", "= 1, BLUE SINCE(2) = 2, MORE(X, Y)").replace("A }", "A, C }").replace("B }", "B, D }")
+    changes = headers.compare(SAME, {"w.h": old}, {"w.h": new}, NOTHING)
+    assert {(change.kind, change.item, change.detail) for change in changes} == {
+        ("header-added", "BLUE", "a new value in color"),
+        ("header-added", "MORE ( X , Y )", "a new value in color"),
+        ("header-added", "C", "a new value in item"),
+    }
 
 
 @pytest.mark.parametrize(

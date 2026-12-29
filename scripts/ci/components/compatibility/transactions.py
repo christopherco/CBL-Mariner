@@ -27,7 +27,7 @@ from problems import UnfinishedError
 from rules import Change, group
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
+    from collections.abc import Iterable, Iterator, Sequence
 
 TIMEOUT = 45 * 60
 # The container is new, so there is nothing at this place. A random name would end up in messages.
@@ -128,6 +128,15 @@ class System:
             raise UnfinishedError(f"it was stopped by {signal.Signals(-result.returncode).name}")
         return result.returncode, text
 
+    def erase(self, names: Iterable[str]) -> None:
+        """Remove packages, but nothing that needs them."""
+        command = ["rpm", f"--root={self.root}", "--erase", "--nodeps", *names]
+        result = subprocess.run(
+            command, check=False, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8"
+        )
+        if result.returncode:
+            raise UnfinishedError(f"rpm could not remove a package, {code(result.stdout.strip()[-300:])}")
+
     def versions(self, names: Iterable[str]) -> dict[str, str]:
         """Look up the installed versions of packages. Those that are not installed have none.
 
@@ -182,16 +191,21 @@ def install(system: System, side: str, packages: dict[str, str]) -> Iterator[set
         yield _outcome(system, "removal-failed", problem, dict.fromkeys(present, ""))
 
 
-def update(system: System, side: str, old: dict[str, str], new: dict[str, str]) -> Iterator[set[Change]]:
+def update(
+    system: System, side: str, old: dict[str, str], new: dict[str, str], dropped: Sequence[str] = ()
+) -> Iterator[set[Change]]:
     """Update a system from the published to the new packages, and go back. Return what goes wrong step by step.
 
-    A package without a new version disappeared, which is a finding of another check.
+    A package without a new version disappeared, which is a finding of another check. Some of these are left out,
+    even if another published package brings them along.
     """
     broken = _outcome(system, "update-untested", system.dnf("install", sorted(old), PUBLISHED), old)
     present = system.versions(old)
     yield {change for change in broken if set(change.item.split(" ")) & (old.keys() - present.keys())}
     if not present:
         return
+    if dropped and (brought := system.versions(dropped)):
+        system.erase(brought)
     # A scriptlet that already fails when the published package is installed is no difference.
     known = {(change.item, change.identity) for change in broken if change.identity}
     expected = {name: new[name] for name in present if name in new}
@@ -208,7 +222,8 @@ def _try(system: System, task: dict[str, Any], side: str) -> Iterator[set[Change
     """Install a group of packages in the versions of a side, or update the published ones to these."""
     versions, names = task["versions"], task["names"]
     if task["action"] == "update":
-        yield from update(system, side, {name: versions[PUBLISHED][name] for name in names}, versions[side])
+        old = {name: versions[PUBLISHED][name] for name in names}
+        yield from update(system, side, old, versions[side], task["dropped"])
     elif packages := {name: versions[side][name] for name in names if versions[side].get(name)}:
         yield from install(system, side, packages)
 
@@ -253,7 +268,7 @@ def changing(task: dict[str, Any]) -> set[str]:
     return names if task["action"] == "install" else {name for name in names if new[name] != old.get(name)}
 
 
-def describe(attempts: list[tuple[str, int, int]], untried: list[str]) -> str:
+def describe(attempts: list[tuple[str, int, int]], untried: list[str], dropped: Sequence[str] = ()) -> str:
     """Say how many packages were tried, how many of them worked if that is not the same, and what was not tried."""
     texts = []
     for action, words in (("install", "installed and removed"), ("update", "updated and downgraded")):
@@ -264,6 +279,9 @@ def describe(attempts: list[tuple[str, int, int]], untried: list[str]) -> str:
     if untried:
         names = some_of(list(map(code, untried)), MAX_NAMES)
         result += f"; {names} not tried, because dnf prefers another package with the same name"
+    if dropped:
+        which = "it is for a feature" if len(dropped) == 1 else "they are for features"
+        result += f"; {counted(len(dropped), 'package')} left out, because {which} that a Rust crate dropped"
     return result
 
 
@@ -291,7 +309,7 @@ def main() -> int:
         is_certain = not results[2] and failed <= set(task["names"])
         attempts.append((task["action"], len(tried), len(tried - failed) if is_certain else 0))
     result = {
-        "examined": describe(attempts, plan["untried"]),
+        "examined": describe(attempts, plan["untried"], plan["dropped"]),
         "unfinished": unfinished,
         "findings": [asdict(finding) for finding in group(caused)],
         "existing": [asdict(finding) for finding in group(existing)],

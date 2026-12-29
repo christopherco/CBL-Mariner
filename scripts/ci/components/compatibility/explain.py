@@ -37,6 +37,7 @@ cannot change it.
 UNFINISHED = """> [!WARNING]
 > **The check did not finish.** {reason} So there can be more problems, and this comment only explains the findings.
 """
+SUMMARY = {"in_short": "In short", "next_step": "Next step"}
 PARTS = {"cause": "Cause", "affected": "Affected", "fix": "Smallest fix"}
 
 
@@ -89,9 +90,10 @@ def write(result: dict[str, Any], items: list[dict[str, Any]], run_url: str) -> 
     calls = [item for item in items if item.get("type") == TOOL]
     explained = {str(item.get("finding", "")).strip(): item for item in calls}
     commits = find_commits(result, calls)
-    summary = next((text for item in calls if (text := prose(str(item.get("in_short") or ""), commits))), "")
     sections = [UNFINISHED.format(reason=result["reason"])] if result["result"] == "INCONCLUSIVE" else []
-    sections += [f"**In short:** {summary}\n"] if summary else []
+    for name, heading in SUMMARY.items():
+        text = next((text for item in calls if (text := prose(str(item.get(name) or ""), commits))), "")
+        sections += [f"**{heading}:** {text}\n"] if text else []
     sections.append(NOTE.format(run_url=run_url))
     missing = []
     start = len(sections)
@@ -100,7 +102,7 @@ def write(result: dict[str, Any], items: list[dict[str, Any]], run_url: str) -> 
         if item is None or sum(map(len, sections)) > MAX_LENGTH - 5 * MAX_TEXT:
             missing.append(str(number))
             continue
-        lines = [f"### {number}. {finding['title']}", ""]
+        lines = [f"### Finding {number}: {finding['title']}", ""]
         for name, heading in PARTS.items():
             text = prose(str(item.get(name) or ""), commits) or "The AI gave no answer."
             commit = str(item.get("upstream_commit") or "").strip()
