@@ -1,0 +1,10 @@
+{
+  "repository": "microsoft/azurelinux",
+  "number": 20072,
+  "repeats": [],
+  "title": "fix(specs): restore all Koji compatibility symlinks",
+  "author": "christopherco",
+  "state": "merged",
+  "head": "4b7b767acce74a504771e79a1ffd5a58b46eebf4",
+  "issue": 105
+}

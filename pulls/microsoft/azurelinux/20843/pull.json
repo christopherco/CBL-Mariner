@@ -1,0 +1,10 @@
+{
+  "repository": "microsoft/azurelinux",
+  "number": 20843,
+  "repeats": [],
+  "title": "chore(javassist): convert to lockless rendering",
+  "author": "ddstreet",
+  "state": "open",
+  "head": "d1f7c8059d363936cb8af636602ef095238eec2f",
+  "issue": 107
+}
