@@ -1,0 +1,376 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+"""Sum up what is known about a pull request in the title, labels and text of its issue.
+
+Other tools rely on some parts of the issue. The README lists them.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import TYPE_CHECKING, Any
+
+from github import repository
+from issue import TITLE_LIMIT, first_line, reference
+from markup import QUIET_HOST, inline, one_line, quiet
+from problems import ICONS, STATES, find, in_order, label, newest
+from records import ARCHITECTURES
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from data import Pull
+    from problems import Problem
+
+RESULTS = {"problems": "❌", "unclear": "⚠️", "passed": "✅"}
+SUBJECTS = {"tests": "Package tests", "compatibility": "Compatibility"}
+MODES = {"agent": "Tests chosen by an agent", "repeat": "Repeated tests", "script": "Compatibility check"}
+# GitHub accepts 65,536 characters.
+BODY_LIMIT = 60_000
+LIST_LIMIT = 30
+OLD = "These tests fail with the published packages too, so the pull request is not to blame. What they check:"
+UNCONFIRMED = "The test was not saved, because its agent stopped early or its text is held back."
+LABELS = {
+    "pr-status": ("5319e7", "Sums up the tests and checks of a pull request"),
+    "problems": ("d73a4a", "The pull request has open problems"),
+    "unclear": ("fbca04", "Something has not finished, or a person has to judge it"),
+    "passed": ("0e8a16", "Nothing new was found"),
+    "outdated": ("bfbfbf", "The pull request has changed since"),
+    "running": ("1d76db", "A test or check is running"),
+}
+
+
+def counted(number: int, thing: str) -> str:
+    """Say how many there are of something."""
+    return f"{number} {thing}{'' if number == 1 else 's'}"
+
+
+def when(time: str) -> str:
+    """Show a time."""
+    return f"{datetime.fromisoformat(time):%Y-%m-%d %H:%M} UTC"
+
+
+def bounded(lines: list[str]) -> str:
+    """Join the lines of a list, and leave out the last ones of a very long one."""
+    left_out = len(lines) - LIST_LIMIT
+    return "\n".join([*lines[:LIST_LIMIT], *([f"- {left_out} more, see the reports"] if left_out > 0 else [])])
+
+
+class Overview:
+    """What all runs together say about a pull request."""
+
+    def __init__(
+        self, pull: Pull, running: list[dict[str, Any]], broken: Iterable[dict[str, Any]] = (), *, trial: bool
+    ) -> None:
+        """Work out the state from the records of all finished runs, and from the runs that have not finished.
+
+        Those that broke off change nothing, but the text mentions them.
+        """
+        self.pull, self.running, self.broken, self.trial = pull, running, broken, trial
+        self.head: str = pull.info["head"]
+        # The last one of each kind stays.
+        self.newest = {run["workflow"]: run for run in in_order(pull.runs, self.head)}
+        problems = find(pull.runs, self.head)
+        self.open, unconfirmed, self.old, fixed = (
+            [problem for problem in problems if problem.state == state] for state in STATES
+        )
+        compatibility = self.newest.get("compatibility", {"problems": [], "review": []})
+        self.breaks = [entry["title"] for entry in compatibility["problems"]]
+        # What a person has to judge, with a log if there is one.
+        self.review = [(entry["title"], "") for entry in compatibility["review"]]
+        self.review += [
+            (f"{problem.title}. {UNCONFIRMED}", log) for problem in unconfirmed for log in problem.tests.values()
+        ]
+        # Their titles, and since which commit they are.
+        self.fixed = [(problem.title, problem.since["commit"]) for problem in fixed]
+        self.fixed += self._fixed_breaks()
+        self.outdated = [subject for subject, run in self.newest.items() if run["commit"] != self.head]
+        self.behind = sum(
+            all(result["commit"] != self.head for result in test["results"].values())
+            for test in newest(pull.runs, self.head).values()
+        )
+        self._compare(fixed)
+
+    def _fixed_breaks(self) -> list[tuple[str, str]]:
+        """Find what the compatibility check found once but not anymore, and since which commit."""
+        since: dict[str, str] = {}
+        for run in in_order((run for run in self.pull.runs if run["workflow"] == "compatibility"), self.head):
+            for title, commit in since.items():
+                # An unfinished check could have missed something.
+                if run["complete"] and not commit:
+                    since[title] = run["commit"]
+            since.update((entry["title"], "") for entry in run["problems"])
+        return [(title, commit) for title, commit in since.items() if commit]
+
+    def _compare(self, fixed: list[Problem]) -> None:
+        """Find out what has changed since the earlier commits. Before a second one, there is nothing to compare."""
+        earlier = [run for run in self.pull.runs if run["commit"] != self.newest[run["workflow"]]["commit"]]
+        compared = {run["workflow"] for run in earlier}
+        tests = {name for problem in find(earlier) if problem.state == "open" for name in problem.tests}
+        titles = {entry["title"] for run in earlier if run["workflow"] == "compatibility" for entry in run["problems"]}
+        self.new = [problem.title for problem in self.open if "tests" in compared and not tests & problem.tests.keys()]
+        self.new += [title for title in self.breaks if "compatibility" in compared and title not in titles]
+        self.fixed_now = sum(bool(tests & problem.tests.keys()) for problem in fixed)
+        if "compatibility" in compared:
+            commit = self.newest["compatibility"]["commit"]
+            self.fixed_now += sum(since == commit for _, since in self._fixed_breaks())
+        self.changes = f", {self.fixed_now or 'none'} fixed, {len(self.new) or 'none'} new" if compared else ""
+
+    @property
+    def unfinished(self) -> list[str]:
+        """Say what has not finished. Without that, nobody can say that nothing is wrong."""
+        reasons = []
+        tests, agents = self.newest.get("tests"), [run for run in self.pull.runs if run["mode"] == "agent"]
+        if not self.newest:
+            reasons.append("No run has finished yet.")
+        # A repeat does not make up for that.
+        if agents and all(run["held_back"] for run in agents):
+            reasons.append(
+                "The agent stopped before it had run all tests that it wanted to."
+                if agents[-1]["stopped_early"]
+                else "The text of the agent is held back, because the check for threats did not clear it."
+            )
+        elif tests and not tests["complete"]:
+            reasons.append("The newest run of the tests is incomplete.")
+        if not self.newest.get("compatibility", {"complete": True})["complete"]:
+            reasons.append("The compatibility check could not finish.")
+        return reasons
+
+    @property
+    def result(self) -> str:
+        """The result in one word."""
+        if self.open or self.breaks:
+            return "problems"
+        return "unclear" if self.unfinished or self.review else "passed"
+
+    @property
+    def summary(self) -> str:
+        """The result in a few words."""
+        if self.result == "problems":
+            return counted(len(self.open) + len(self.breaks), "problem")
+        if self.unfinished:
+            return "not finished"
+        return "needs a review" if self.review else "nothing new found"
+
+    @property
+    def labels(self) -> set[str]:
+        """The labels that belong to this state."""
+        extra = {"outdated": self.outdated, "running": self.running}
+        return {"pr-status", self.result, *(label for label, applies in extra.items() if applies)}
+
+    @property
+    def title(self) -> str:
+        """The title of the issue. The list of issues and the pull request itself show it."""
+        words = [self.summary]
+        if self.outdated:
+            # After a new commit, only the tests repeat by themselves.
+            words.append("outdated" if len(self.outdated) == len(self.newest) else f"{self.outdated[0]} outdated")
+        if self.running:
+            words.append("running")
+        about = f"PR {self.pull.number} {quiet(one_line(self.pull.info['title']))}"
+        title = f"{'Trial: ' if self.trial else ''}{RESULTS[self.result]} {', '.join(words)}: {about}"
+        # GitHub removes spaces at the end, and then every pass would change it again.
+        return title[:TITLE_LIMIT].strip()
+
+    @property
+    def is_open(self) -> bool:
+        """Whether the issue is open: as long as the pull request is."""
+        return self.pull.info["state"] == "open"
+
+    def _link(self, text: str, address: str) -> str:
+        """Link to something without leaving a trace there, except for places on this issue."""
+        here = f"https://github.com/{repository()}/issues/{self.pull.info['issue']}#"
+        return f"[{text}]({address if address.startswith(here) else quiet(address)})" if address else text
+
+    def _commit(self, sha: str) -> str:
+        """Link to a commit of the pull request."""
+        return f"[`{sha[:10]}`]({QUIET_HOST}/{self.pull.name}/commit/{sha})"
+
+    def _run(self, text: str, run: int) -> str:
+        """Link to the page of a run."""
+        return f"[{text}]({QUIET_HOST}/{repository()}/actions/runs/{run})"
+
+    def _newest_commit(self) -> str:
+        """Say what is known about the newest commit, if it is not the one that the results are about."""
+        text = f"The pull request is now at {self._commit(self.head)}"
+        if any(run["commit"] in {self.head, None} for run in self.running if run["subject"] == "tests"):
+            return f"{text}, and its tests are running."
+        attempts = [entry for entry in self.pull.info["repeats"] if entry["commit"] == self.head]
+        if not attempts:
+            return f"{text}, which nobody has tested yet."
+        links = " and ".join(self._run(f"attempt {index}", entry["run"]) for index, entry in enumerate(attempts, 1))
+        return f"{text}, which **could not be tested**: {links} ended without a result."
+
+    def _state(self) -> str:
+        """Sum up everything in a few sentences."""
+        name = reference(self.pull.name, self.pull.number, self.pull.info["author"], trial=self.trial)
+        about = self.newest.get("tests") or self.newest.get("compatibility")
+        if self.result == "problems":
+            text = f"**{self.summary} open{self.changes}** in"
+        elif self.unfinished:
+            text = "**Not everything has finished** for"
+        elif self.review:
+            text = f"**A person has to judge {counted(len(self.review), 'finding')}** in"
+        else:
+            fixed = f", {counted(self.fixed_now, 'problem')} fixed" if self.fixed_now else ""
+            text = f"**Nothing new was found{fixed}** in"
+        if about is None:
+            sentences = [f"{text} {name}."]
+        elif about["commit"] == self.head:
+            sentences = [f"{text} commit {self._commit(self.head)}, the newest one of {name}."]
+        else:
+            sentences = [f"{text} commit {self._commit(about['commit'])} of {name}.", self._newest_commit()]
+        sentences += self.unfinished
+        if about and about["commit"] == self.head and self.behind:
+            verb = "has" if self.behind == 1 else "have"
+            sentences.append(f"{counted(self.behind, 'test')} {verb} only run with an older commit.")
+        if about and about["commit"] == self.head and self.outdated:
+            sentences.append("The compatibility check is about an older commit.")
+        if self.pull.info["state"] != "open":
+            sentences.append(f"The pull request is {self.pull.info['state']}.")
+        return " ".join(sentences)
+
+    def _table(self) -> str:
+        """Show the newest result of each kind in its own words."""
+        rows = [("", "Result", "Commit", "Finished", ""), ("---",) * 5]
+        for subject, name in SUBJECTS.items():
+            run = self.newest.get(subject)
+            if run is None:
+                rows.append((name, "not run", "", "", ""))
+                continue
+            commit = f"{self._commit(run['commit'])}{' (older)' if subject in self.outdated else ''}"
+            links = " · ".join(
+                self._link(*link) for link in (("Report", run["report"]), ("Logs", run["logs"])) if link[1]
+            )
+            headline = f"{RESULTS[run['result']]} {inline(run['headline'], in_table=True)}"
+            rows.append((name, headline, commit, when(run["finished"]), links))
+        return "\n".join(f"| {' | '.join(row)} |" for row in rows)
+
+    def _others(self, state: str) -> Iterable[str]:
+        """Name the runs without a result, except for those that the first sentences mention."""
+        for run in self.running:
+            yield f"⏳ {self._run(MODES[run['mode']], run['run'])}: running since {when(run['started'])}."
+        for run in self.broken:
+            # An agent repeats the tests too, but nothing else replaces its report.
+            results = [
+                known["finished"]
+                for known in self.pull.runs
+                if known["workflow"] == run["subject"] and known["mode"] in {"agent", run["mode"]}
+            ]
+            if run["ended"] > max(results, default="") and f"/actions/runs/{run['run']})" not in state:
+                link = self._run(MODES[run["mode"]], run["run"])
+                yield f"⚠️ {link}: started {when(run['started'])}, but ended without a result."
+
+    def _problems(self) -> Iterable[str]:
+        """List the open problems, with the logs that show them."""
+        for problem in self.open:
+            mark = "New: " if problem.title in self.new else ""
+            explanation = f" ({self._link('explanation', problem.url)})" if problem.url else ""
+            tests = ", ".join(self._link(f"`{name}`", log) for name, log in problem.tests.items())
+            place = f" on {problem.architectures[0]}" if len(problem.architectures) == 1 else ""
+            check = f" What it checks: {inline(problem.reason)}" if problem.reason else ""
+            yield f"- {mark}**{inline(problem.title)}**{explanation}<br>Shown by {tests}{place}.{check}"
+        for title in self.breaks:
+            yield f"- {'New: ' if title in self.new else ''}**{inline(title)}**<br>Found by the compatibility check."
+
+    def _outcome(self, result: dict[str, Any] | None) -> str:
+        """Show a result of a test, and a contradicting one from the same run."""
+        if result is None:
+            return "not run"
+        link = self._link(label(result["pull-request"], result["published"]), result["log"])
+        other = f"<br>{self._outcome(result['unstable'])}" if "unstable" in result else ""
+        return f"{ICONS[result['level']]} {link}{other}"
+
+    def _tests(self, room: int) -> str:
+        """List all tests with their newest results, the failures first, as long as there is room."""
+        broken = {name for problem in self.open for name in problem.tests}
+        rows = []
+        for name, test in newest(self.pull.runs, self.head).items():
+            results = test["results"]
+            for result in results.values():
+                # The published packages are no excuse for what is a problem.
+                if result["level"] == "known" and name in broken:
+                    result["level"] = "failed"
+            levels = {result["level"] for result in results.values() if result["pull-request"] != "skipped"}
+            unstable = any("unstable" in result for result in results.values())
+            rank = min(map(list(ICONS).index, levels or {"unknown"}))
+            row = (
+                f"`{name}`{' (unstable)' if unstable else ''}",
+                *(self._outcome(results.get(arch)) for arch in ARCHITECTURES),
+                " ".join(map(self._commit, dict.fromkeys(result["commit"] for result in results.values()))),
+                inline(test["reason"], in_table=True),
+            )
+            rows.append((rank > 0, not unstable, rank, row))
+        # Those that are equally bad stay in the order in which they ran.
+        rows.sort(key=lambda row: row[:3])
+        table = [("Test", *ARCHITECTURES, "Commit", "What it checks"), ("---",) * 5, *(row for *_, row in rows)]
+        lines = [f"<details><summary>{counted(len(rows), 'test')}, each with its newest result</summary>", ""]
+        for number, row in enumerate(table):
+            line = f"| {' | '.join(row)} |"
+            room -= len(line) + 1
+            if room < 0:
+                lines += ["", f"{len(table) - number} more did not fit here. See the reports."]
+                break
+            lines.append(line)
+        return "\n".join([*lines, "", "</details>"])
+
+    def _history(self) -> str:
+        """List all runs, the newest first."""
+        rows = [("Finished", "Run", "Commit", "Result"), ("---",) * 4]
+        for run in self.pull.runs[: -LIST_LIMIT - 1 : -1]:
+            result = self._link(f"{RESULTS[run['result']]} {inline(run['headline'], in_table=True)}", run["report"])
+            rows.append(
+                (when(run["finished"]), self._run(MODES[run["mode"]], run["run"]), self._commit(run["commit"]), result)
+            )
+        return "\n".join(f"| {' | '.join(row)} |" for row in rows)
+
+    def _again(self) -> str:
+        """Say how to run the tests again."""
+        actions = f"{QUIET_HOST}/{repository()}/actions/workflows"
+        test = f"[Test Upstream Pull Request]({actions}/test-upstream-pull-request.lock.yml)"
+        repeat = f"[Repeat Pull Request Tests]({actions}/repeat-pull-request-tests.yml)"
+        return (
+            f"- To let an agent look for new problems, start {test} with the number {self.pull.number}. After the "
+            "build, that takes from 20 minutes to two hours, and up to 500 AI credits.\n"
+            "- After a new commit, the tests of the earlier runs repeat by themselves, without AI. "
+            f"{repeat} starts that by hand."
+        )
+
+    def _page(self) -> str:
+        """Link to the page of the workflow that writes the issue."""
+        return f"[Pull Request Status]({QUIET_HOST}/{repository()}/actions/workflows/pull-request-status.yml)"
+
+    @property
+    def own_text(self) -> str:
+        """A short text for the issue without anything from pull requests, packages or agents."""
+        line = first_line(self.pull.name, self.pull.number, trial=self.trial)
+        reason = "The rest is left out, because it would notify people or show up elsewhere."
+        return f"{line}\n{self._state()}\n\n{reason} The last run of {self._page()} says what it is."
+
+    @property
+    def body(self) -> str:
+        """The text of the issue."""
+        old = [
+            f"- {self._link(f'`{name}`', log)}: {inline(problem.reason or '')}"
+            for problem in self.old
+            for name, log in problem.tests.items()
+        ]
+        fixed = [f"- {inline(title)}: fixed since {self._commit(commit)}" for title, commit in self.fixed]
+        logs = [f" ({self._link('log', log)})" if log else "" for _, log in self.review]
+        review = [f"- {inline(title)}{log}" for (title, _), log in zip(self.review, logs, strict=True)]
+        line, state = first_line(self.pull.name, self.pull.number, trial=self.trial), self._state()
+        start = [f"{line}\n{state}", self._table(), *self._others(state)]
+        sections = {
+            "Open problems": bounded(list(self._problems())),
+            "For a person to judge": bounded(review),
+            "Fixed problems": bounded(fixed),
+            "Old bugs": f"{OLD}\n\n{bounded(old)}" if old else "",
+            "All tests": "",
+            "All runs": self._history() if self.pull.runs else "",
+            "Test again": self._again(),
+        }
+        page = self._page()
+        end = f"<sub>{page} writes this text and overwrites other changes to it. The reports are in the comments.</sub>"
+        if "tests" in self.newest:
+            sections["All tests"] = self._tests(BODY_LIMIT - sum(map(len, [*start, *sections.values(), end])))
+        return "\n\n".join([*start, *(f"### {title}\n\n{text}" for title, text in sections.items() if text), end])

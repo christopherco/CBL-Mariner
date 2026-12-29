@@ -1,0 +1,57 @@
+# Keep one issue for each pull request that was tested or checked here, with the results of all runs.
+# scripts/ci/components/pull-request-status/README.md describes the rules.
+name: Pull Request Status
+
+# This never runs or checks out anything from another run. It only reads the results of runs that
+# somebody with write access has started, and treats everything in them as data.
+on: # zizmor: ignore[dangerous-triggers]
+  workflow_run:
+    workflows:
+      - Test Upstream Pull Request
+      - Repeat Pull Request Tests
+      - Check Compatibility
+    types: [requested, completed]
+  schedule:
+    # Nothing tells this repository about a new commit in another one.
+    - cron: '7,37 * * * *'
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: Numbers of finished runs from other branches that count too, separated by spaces
+        required: false
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: pull-request-status-${{ github.ref }}
+  # Each call handles everything that is new, but one that somebody started can name runs.
+  queue: max
+
+jobs:
+  update:
+    name: Update the issues
+    if: github.repository == 'christopherco/CBL-Mariner'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      actions: write # Read the results, and start the workflow that repeats tests.
+      contents: write # Keep the results on a branch of their own.
+      issues: write # Write the issues.
+    steps:
+      - name: Checkout the helpers
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # It only starts workflows that this version of the repository has.
+          sparse-checkout: |
+            .github/workflows
+            scripts/ci/components/pull-request-status
+          persist-credentials: false
+      - name: Handle everything that is new
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNS: ${{ inputs.runs }}
+        run: |
+          set -euo pipefail
+          read -ra runs <<< "$RUNS"
+          python3 scripts/ci/components/pull-request-status/status.py "${runs[@]}"
