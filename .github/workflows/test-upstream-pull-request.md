@@ -142,6 +142,30 @@ jobs:
           path: context/
           if-no-files-found: error
           retention-days: 7
+  issue:
+    # The report becomes a comment on the issue of the pull request. Creating that first shows
+    # that a test is running, and no test runs in vain if GitHub does not allow it.
+    needs: [prepare]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      # Two jobs at once would create two issues.
+      group: pull-request-issue-microsoft/azurelinux-${{ inputs.pull_request }}
+      queue: max
+    permissions:
+      contents: read
+      issues: write # Create the issue.
+    steps:
+      - name: Checkout the helpers
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts/ci/components/pull-request-status
+          persist-credentials: false
+      - name: Find or create the issue of the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ inputs.pull_request }}
+        run: python3 scripts/ci/components/pull-request-status/issue.py ensure microsoft/azurelinux "$NUMBER"
   build:
     needs: [prepare]
     name: build (${{ matrix.arch }})
@@ -250,37 +274,12 @@ jobs:
       contents: read
       issues: write # Publish the report.
     steps: &publish-steps
-      - name: Checkout the helpers
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: scripts/ci/components/pull-request-tests
-          persist-credentials: false
-      - name: Download the pull request, build logs and results
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: '{pull-request,build-*,results}'
-      - name: Put all logs on one page
-        env:
-          NUMBER: ${{ inputs.pull_request }}
-        run: python3 scripts/ci/components/pull-request-tests/report.py page "test-logs-$NUMBER-$GITHUB_RUN_ATTEMPT.html"
-      - name: Share the page
-        id: logs
-        # The report is worth publishing without links, too.
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          path: test-logs-*.html
-          # The report links to places on this page. That needs a file that the browser can open.
-          archive: false
-          if-no-files-found: error
-          retention-days: 90
-      - name: Publish the report
+      - name: Publish the report and save the results
         id: publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-          LOGS_URL: ${{ steps.logs.outputs.artifact-url }}
-          NUMBER: ${{ inputs.pull_request }}
-        run: bash scripts/ci/components/pull-request-tests/publish.sh
+        uses: $/.github/actions/publish-pull-request-tests
+        with:
+          pull-request: ${{ inputs.pull_request }}
+          credits: ${{ needs.agent.outputs.aic }} ${{ needs.detection.outputs.aic }}
 pre-agent-steps:
   - name: Switch to the base of the pull request
     env:
@@ -445,6 +444,14 @@ safe-outputs:
           required: true
           type: string
           max-length: 4000
+        problems:
+          description: >-
+            One line for each problem that the pull request causes, and for each fix in it that does not work,
+            even if its test fails with both builds: what goes wrong | the tests that show it | a link that explains
+            it, if there is one. Leave it out if there is none.
+          required: false
+          type: string
+          max-length: 4000
       steps: *publish-steps
 ---
 
@@ -593,6 +600,15 @@ table.
   The table also shows the failures of tests that you corrected. Name the cause of each of
   them, most of all if it failed only with the pull request.
 - `not_tested`: the parts of the change that no test covers, and what a VM cannot show.
+- `problems`: one line for each problem that the pull request causes. A fix that does not
+  work belongs here too, although its test fails with both builds. These lines become a list
+  that stays until all tests that you name pass, and later runs repeat the tests to find that
+  out. So name every test that shows the problem, and say what goes wrong in up to 100
+  characters, without the cause. Add a link that explains it, if there is one:
+
+  ```text
+  bsdtar never finishes with a truncated RAR5 file | truncated-rar5 | https://github.com/libarchive/libarchive/issues/3492
+  ```
 
 Write for someone who has not seen your work. Claim only what a recorded result or a log
 shows, and name the test in backticks. Say that something is likely if you did not prove it,

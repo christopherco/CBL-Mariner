@@ -9,6 +9,12 @@
         "base/out",
         "specs"
     ],
+    "executionEnvironments": [
+        {
+            "root": "scripts/ci/components/pull-request-tests",
+            "extraPaths": ["scripts/ci/components/pull-request-status"]
+        }
+    ],
     "typeCheckingMode": "standard",
     "pythonVersion": "3.12",
     "pythonPlatform": "Linux",

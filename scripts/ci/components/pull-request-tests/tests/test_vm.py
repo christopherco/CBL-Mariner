@@ -127,7 +127,10 @@ def test_summary_starts_with_the_outcomes(vm: ModuleType, tmp_path: Path) -> Non
     assert "--- published.log" not in vm.summary(tmp_path), "both passed"
 
 
-@pytest.mark.parametrize(("name", "script", "refusal"), [("boot", "true", "fixed check"), ("mine", " \n", "no script")])
+@pytest.mark.parametrize(
+    ("name", "script", "refusal"),
+    [("boot", "true", "fixed check"), ("build", "true", "fixed check"), ("mine", " \n", "no script")],
+)
 def test_refused(vm: ModuleType, monkeypatch: pytest.MonkeyPatch, name: str, script: str, refusal: str) -> None:
     """Do not let a test replace a fixed check, or pass without doing anything."""
     monkeypatch.setattr(sys, "stdin", io.StringIO(script))

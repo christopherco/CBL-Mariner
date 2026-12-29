@@ -30,6 +30,7 @@ jobs:
         dir:
           - scripts/ci/components
           - scripts/ci/components/check-reenablement
+          - scripts/ci/components/pull-request-status
           - scripts/ci/components/pull-request-tests
           - scripts/ci/control-tower
           - scripts/ci/render-specs-check

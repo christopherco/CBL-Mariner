@@ -461,8 +461,8 @@ def submit(args: argparse.Namespace) -> Path:
     else:
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,49}", args.name):
             sys.exit("--name must be 2 to 50 lowercase letters, digits and dashes")
-        if args.name in CHECKS:
-            # The report counts the last run of a name.
+        if args.name in {*CHECKS, "build"}:
+            # The report counts the last run of a name, and lists the builds among the tests.
             sys.exit(f"--name {args.name} belongs to a fixed check")
         reason = " ".join(args.reason.split())
         # It appears in the report as it is.

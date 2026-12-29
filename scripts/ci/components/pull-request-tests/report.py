@@ -6,10 +6,19 @@ Reads the artifacts of the workflow in the current directory and writes one of t
 
   page     all logs as one HTML page, which the links in the comment lead to
   comment  the report as Markdown
-  issue    title and body of the issue that collects the reports, as JSON
+  status   a directory with the results and the scripts of the tests, for Pull Request Status
 
 vm.py recorded every outcome. The agent contributes the names, reasons and scripts of its
-tests and the text in block quotes.
+tests, the text in block quotes and the titles of the problems that they found.
+
+Besides the variables that GitHub sets, these describe the run:
+
+  MODE                        `repeat` if it only repeated the tests of earlier runs
+  GH_AW_AGENT_OUTPUT          what the agent wrote, if it got that far
+  GH_AW_DETECTION_CONCLUSION  has to be `success` for what the agent wrote to be published
+  LOGS_URL                    where the page was uploaded, if it was
+  REPORT_URL                  where the comment was published, if it was
+  CREDITS                     the AI credits that its jobs used, separated by spaces
 """
 
 from __future__ import annotations
@@ -17,18 +26,23 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import os
 import re
-from dataclasses import dataclass
+import sys
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+sys.path.append(str(Path(__file__).resolve().parents[1] / "pull-request-status"))
+
+from markup import QUIET_HOST, code, inline, one_line, plain, quiet, readable
+from problems import ICONS, Problem, find, label
+
 if TYPE_CHECKING:
     from collections.abc import Iterable
-
 ARCHITECTURES = ("x86_64", "aarch64")
-# From the worst to the best. An `unknown` outcome says nothing about the pull request,
-# and a `known` failure happens with the published packages too.
-ICONS = {"failed": "❌", "unknown": "⚠️", "known": "⚠️", "passed": "✅"}
+VERDICTS = {"failed": "Failed", "unknown": "Incomplete", "known": "Nothing new found", "passed": "Passed"}
 LOGS = {
     "script.sh": "Script",
     "pull-request.log": "Output with the packages of the pull request",
@@ -52,17 +66,14 @@ LIMITS = """\
 - Speed, timing and CPU-specific behavior on aarch64: it is emulated.
 - Kernel page table isolation on aarch64: it is off (`kpti=off`), except in `boot` and `kernel-log`."""
 
-# Links through this host do not show up on the pages that they lead to.
-QUIET_HOST = "https://redirect.github.com"
-UPSTREAM = f"{QUIET_HOST}/microsoft/azurelinux"
+REPOSITORY = "microsoft/azurelinux"
+UPSTREAM = f"{QUIET_HOST}/{REPOSITORY}"
 
-# GitHub accepts 65,536 characters in a comment and 256 in a title.
+# GitHub accepts 65,536 characters in a comment.
 COMMENT_LIMIT = 60_000
-TITLE_LIMIT = 250
 AGENT_LIMIT = 8_000
 LOG_LIMIT = 100_000
 LINE_LIMIT = 200
-PLAIN_LIMIT = 300
 SCRIPT_LINES = 60
 PASSED_LINES = 10
 FAILED_LINES = 40
@@ -71,6 +82,42 @@ FAILED_LINES = 40
 KERNEL_PROBLEM = re.compile(
     r"Unable to handle kernel|cut here|BUG:|Oops|Kernel panic|[Cc]all [Tt]race:|general protection fault"
 )
+
+
+@dataclass(frozen=True)
+class Context:
+    """The run of the workflow, as its environment describes it."""
+
+    repository: str
+    run: int
+    attempt: int
+    mode: str = "agent"
+    agent_output: Path = Path()
+    detection: str = ""
+    logs: str = ""
+    report: str = ""
+    credits: str = ""
+
+    @classmethod
+    def read(cls) -> Context:
+        """Read the environment."""
+        value = os.environ.get
+        return cls(
+            repository=os.environ["GITHUB_REPOSITORY"],
+            run=int(os.environ["GITHUB_RUN_ID"]),
+            attempt=int(os.environ["GITHUB_RUN_ATTEMPT"]),
+            mode=value("MODE") or "agent",
+            agent_output=Path(value("GH_AW_AGENT_OUTPUT", "")),
+            detection=value("GH_AW_DETECTION_CONCLUSION", ""),
+            logs=value("LOGS_URL", ""),
+            report=value("REPORT_URL", ""),
+            credits=value("CREDITS", ""),
+        )
+
+    @property
+    def url(self) -> str:
+        """The page of the run."""
+        return f"https://github.com/{self.repository}/actions/runs/{self.run}"
 
 
 @dataclass(frozen=True)
@@ -102,14 +149,14 @@ class Run:
         return "known" if (published or "").startswith(candidate) else "failed"
 
     @property
+    def skipped(self) -> bool:
+        """Whether the test found that it does not apply to this architecture."""
+        return self.outcome("pull-request") == "skipped"
+
+    @property
     def label(self) -> str:
-        """The outcome, and the one with the published packages unless both passed."""
-        candidate, published = self.outcome("pull-request"), self.outcome("published")
-        if candidate is None:
-            return "no result"
-        if published is None or candidate == published == "passed":
-            return candidate
-        return f"{candidate}, published: {published}"
+        """The outcome in words."""
+        return label(self.outcome("pull-request"), self.outcome("published"))
 
     @property
     def anchor(self) -> str:
@@ -128,11 +175,24 @@ class Test:
 
     name: str
     runs: dict[str, list[Run]]
+    # Whether an earlier run has a test of this name, and the agent of this one could know that.
+    is_known: bool = False
+    # Whether it shows a problem that is still open. Then the published packages are no excuse.
+    is_problem: bool = False
+
+    def level_of(self, run: Run) -> str:
+        """What one of its runs says about the pull request."""
+        return "failed" if self.is_problem and run.level == "known" else run.level
 
     @property
     def level(self) -> str:
-        """The worst level on any architecture."""
-        return worst(runs[-1].level for runs in self.runs.values())
+        """The worst level on any architecture that did not skip it."""
+        return worst([self.level_of(runs[-1]) for runs in self.runs.values() if not runs[-1].skipped] or ["unknown"])
+
+    @property
+    def has_failed(self) -> bool:
+        """Whether it fails with the packages of the pull request."""
+        return any(runs[-1].level in {"failed", "known"} for runs in self.runs.values())
 
     @property
     def reason(self) -> str:
@@ -140,9 +200,63 @@ class Test:
         return next(iter(self.runs.values()))[-1].request["reason"]
 
     @property
+    def started(self) -> float:
+        """When the runs that count began."""
+        return min(runs[-1].request["started"] for runs in self.runs.values())
+
+    def contradiction(self, arch: str) -> Run | None:
+        """Find an earlier run of the same script that ended differently. Then the test depends on chance."""
+        *earlier, last = self.runs[arch]
+        same = [run for run in reversed(earlier) if run.script == last.script and run.label != last.label]
+        return next((run for run in same if "unknown" not in {run.level, last.level}), None)
+
+    def is_all(self, *flags: str) -> bool:
+        """Tell whether vm.py set one of these flags for every run."""
+        return all(any(run.request.get(flag) for flag in flags) for runs in self.runs.values() for run in runs)
+
+    @property
     def fixed(self) -> bool:
-        """Whether it always runs, so that nothing in it comes from the agent."""
-        return all(run.request.get("fixed") for runs in self.runs.values() for run in runs)
+        """Whether it always runs."""
+        return self.is_all("fixed")
+
+    @property
+    def cleared(self) -> bool:
+        """Whether nothing in it comes from the agent of this run."""
+        return self.is_all("fixed", "repeated")
+
+    @property
+    def origin(self) -> str:
+        """Whether it always runs, comes from an earlier run as it is or changed by the agent, or is new."""
+        if self.fixed:
+            return "fixed"
+        if all(runs[-1].request.get("repeated") for runs in self.runs.values()):
+            return "repeated"
+        return "changed" if self.is_known else "new"
+
+
+@dataclass(frozen=True)
+class Results:
+    """What a run of the workflow left behind."""
+
+    pull: dict[str, Any]
+    # The worst first, otherwise in the order in which they started.
+    tests: list[Test]
+    # What was not tested as planned, how bad that is, and why.
+    missing: dict[str, tuple[str, str]]
+    # The text of the agent. It is empty if there is none, or if it is held back.
+    agent: dict[str, str]
+    stopped_early: bool
+    held_back: bool
+    # The part of the record of this run that `problems` works on.
+    record: dict[str, Any]
+    # The problems before and after this run. Before the first one, nobody has looked for any.
+    before: list[Problem] | None
+    problems: list[Problem]
+
+    @property
+    def level(self) -> str:
+        """The worst level of anything."""
+        return worst([*(test.level for test in self.tests), *(level for level, _ in self.missing.values())])
 
 
 def worst(levels: Iterable[str]) -> str:
@@ -155,13 +269,23 @@ def read(path: Path) -> str:
     return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
 
 
+def write(path: Path, text: str) -> None:
+    """Write a file."""
+    path.write_text(text, encoding="utf-8", errors="replace", newline="\n")
+
+
+def iso(time: float) -> str:
+    """Write a time the way GitHub does."""
+    return f"{datetime.fromtimestamp(time, UTC):%Y-%m-%dT%H:%M:%SZ}"
+
+
 def pull_request(artifacts: Path) -> dict[str, Any]:
     """Read the pull request as GitHub's API returned it."""
     return json.loads((artifacts / "pull-request/pull-request.json").read_text(encoding="utf-8"))
 
 
 def load(artifacts: Path) -> list[Test]:
-    """Read all tests: the worst first, otherwise in the order in which they started."""
+    """Read all tests, in the order in which they started."""
     runs = [
         Run(request.parent, json.loads(read(request)), json.loads(read(request.with_name("result.json")) or "{}"))
         for request in artifacts.glob("results/results/*/*/*/request.json")
@@ -170,20 +294,24 @@ def load(artifacts: Path) -> list[Test]:
     found: dict[str, dict[str, list[Run]]] = {}
     for run in runs:
         found.setdefault(run.request["name"], {}).setdefault(run.request["arch"], []).append(run)
-    tests = [Test(name, {arch: by[arch] for arch in ARCHITECTURES if arch in by}) for name, by in found.items()]
-    return sorted(tests, key=lambda test: list(ICONS).index(test.level))
+    return [Test(name, {arch: by[arch] for arch in ARCHITECTURES if arch in by}) for name, by in found.items()]
 
 
-def gaps(artifacts: Path, sha: str, tests: list[Test], logs: str) -> dict[str, tuple[str, str]]:
+def built(artifacts: Path, sha: str) -> dict[str, str]:
+    """Tell whether the packages could be built on each architecture, as a level."""
+    statuses = {arch: read(artifacts / f"build-{arch}-{sha}/status").strip() for arch in ARCHITECTURES}
+    return {arch: {"": "unknown", "0": "passed"}.get(status, "failed") for arch, status in statuses.items()}
+
+
+def gaps(artifacts: Path, builds: dict[str, str], tests: list[Test], logs: str) -> dict[str, tuple[str, str]]:
     """Find architectures that were not tested as planned. Return how bad that is, and the reason."""
     found = {}
-    for arch in ARCHITECTURES:
-        status = read(artifacts / f"build-{arch}-{sha}/status").strip()
+    for arch, level in builds.items():
         vms = json.loads(read(artifacts / f"results/vms-{arch}.json") or "{}")
         reasons = []
-        if not status:
+        if level == "unknown":
             reasons.append("The build left no result.")
-        elif status != "0":
+        elif level == "failed":
             reasons.append(link("The build failed.", logs, f"build-{arch}"))
         elif not vms:
             reasons.append("The setup of the VMs left no result.")
@@ -192,7 +320,7 @@ def gaps(artifacts: Path, sha: str, tests: list[Test], logs: str) -> dict[str, t
         if not any(arch in test.runs for test in tests):
             reasons.append("Nothing was tested there.")
         if reasons:
-            found[arch] = ("unknown" if status in {"", "0"} else "failed", " ".join(reasons))
+            found[arch] = ("failed" if level == "failed" else "unknown", " ".join(reasons))
     return found
 
 
@@ -202,16 +330,124 @@ def written(agent_output: Path) -> dict[str, str]:
     return next((item for item in items if item.get("type") == "publish_report"), {})
 
 
-def readable(text: str) -> str:
-    """Show text the way a terminal ends up with it: without control characters or old progress bars."""
-    text = re.sub(r"\x1b(\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[ -/]*[0-~])", "", text)
-    text = "\n".join(line.rstrip("\r").rsplit("\r", 1)[-1] for line in text.split("\n"))
-    return "".join(character for character in text if character in "\n\t" or character.isprintable())
+def described(text: str, tests: list[Test]) -> list[dict[str, Any]]:
+    """Read the problems that the agent describes, one on each line: what goes wrong | tests | link."""
+    failed = {test.name for test in tests if test.has_failed}
+    found = []
+    for number, line in enumerate(text.splitlines(), 1):
+        title, *fields = (field.strip() for field in line.split("|"))
+        # An address can contain the name of a test, too.
+        words = re.findall(r"[a-z0-9-]+", re.sub(r"https?://\S+", " ", " ".join(fields)))
+        shown_by = [name for name in dict.fromkeys(words) if name in failed]
+        if shown_by:
+            urls = [field for field in fields if re.fullmatch(r"https://[^\s<>()\[\]\"'`]+", field)]
+            found.append({"title": re.sub(r"^([-*]|\d+\.) ", "", title), "url": "".join(urls[:1]), "tests": shown_by})
+        elif line.strip():
+            print(f"Line {number} of the problems does not count, because it names no test that failed.")
+    return found
 
 
-def one_line(text: str) -> str:
-    """Join the lines of a text."""
-    return " ".join(readable(text).split())
+def outcomes(run: Run, logs: str) -> dict[str, Any]:
+    """Describe a run of a test for the record."""
+    return {
+        "pull-request": run.outcome("pull-request"),
+        "published": run.outcome("published"),
+        "level": run.level,
+        "log": f"{logs}#{run.anchor}" if logs else "",
+    }
+
+
+def entries(builds: dict[str, str], tests: list[Test], logs: str, *, held_back: bool) -> list[dict[str, Any]]:
+    """Describe the tests for the record, in the order in which a repeat has to run them."""
+    build = {
+        arch: {
+            "pull-request": None if level == "unknown" else level,
+            "published": None,
+            "level": level,
+            "log": f"{logs}#build-{arch}" if level == "failed" and logs else "",
+        }
+        for arch, level in builds.items()
+    }
+    how = {"fixed": True, "origin": "fixed", "minutes": 0, "fresh": False, "reboot": False}
+    found: list[dict[str, Any]] = [{"name": "build", "reason": "All packages can be built.", **how, "results": build}]
+    for test in sorted(tests, key=lambda test: test.started):
+        last = {arch: runs[-1] for arch, runs in test.runs.items()}
+        requests = [run.request for run in last.values()]
+        results = {arch: outcomes(run, logs) for arch, run in last.items()}
+        for arch, result in results.items():
+            if other := test.contradiction(arch):
+                result["unstable"] = outcomes(other, logs)
+        found.append(
+            {
+                "name": test.name,
+                "fixed": test.fixed,
+                "origin": test.origin,
+                "reason": test.reason if test.cleared or not held_back else "",
+                "minutes": max(request["minutes"] for request in requests),
+                "fresh": any(request.get("fresh") for request in requests),
+                "reboot": any(request.get("reboot") for request in requests),
+                "results": results,
+            }
+        )
+    return found
+
+
+def collect(artifacts: Path, context: Context) -> Results:
+    """Read everything that belongs into the report."""
+    pull, logs = pull_request(artifacts), quiet(context.logs)
+    earlier = [json.loads(read(file)) for file in artifacts.glob("pull-request/earlier/runs/*.json")]
+    earlier = [run for run in earlier if run["workflow"] == "tests"]
+    known = {test["name"] for run in earlier for test in run["tests"]}
+    tests = [replace(test, is_known=test.name in known) for test in load(artifacts)]
+    builds = built(artifacts, pull["head"]["sha"])
+    missing = gaps(artifacts, builds, tests, logs)
+    agent = {} if context.mode == "repeat" else written(context.agent_output)
+    stopped_early = context.mode != "repeat" and not agent
+    # The check for threats only looks at the text. Without one, nothing has checked the agent.
+    held_back = stopped_early or (bool(agent) and context.detection != "success")
+    if held_back:
+        silence = (
+            "It did not finish, or nothing could check its text. It may have planned more tests."
+            if stopped_early
+            else "Its text is held back, because the check for threats flagged it or could not check it."
+        )
+        silence += f" See [the run]({quiet(context.url)})."
+        if not all(test.cleared for test in tests):
+            place = f"on [the page with all logs]({logs})" if logs else "in the artifacts of that run"
+            silence += f" The reasons, scripts and output of its tests are held back too. They are {place}."
+        missing["agent"] = ("unknown", silence)
+        agent = {}
+
+    now = datetime.now(UTC).timestamp()
+    started = min(
+        (run.request["started"] for test in tests for runs in test.runs.values() for run in runs), default=now
+    )
+    record = {
+        "workflow": "tests",
+        "mode": context.mode,
+        "held_back": held_back,
+        "run": context.run,
+        "commit": pull["head"]["sha"],
+        "started": iso(started),
+        "finished": iso(now),
+        "problems": described(agent.get("problems", ""), tests),
+        "tests": entries(builds, tests, context.logs, held_back=held_back),
+    }
+    found = find([*earlier, record], pull["head"]["sha"])
+    shown_by = {name for problem in found if problem.state == "open" for name in problem.tests}
+    tests = [replace(test, is_problem=test.name in shown_by) for test in tests]
+    tests.sort(key=lambda test: list(ICONS).index(test.level))
+    return Results(
+        pull=pull,
+        tests=tests,
+        missing=missing,
+        agent=agent,
+        stopped_early=stopped_early,
+        held_back=held_back,
+        record=record,
+        before=find(earlier) if earlier else None,
+        problems=found,
+    )
 
 
 def tail(log: Path) -> tuple[str, int]:
@@ -222,33 +458,6 @@ def tail(log: Path) -> tuple[str, int]:
         omitted = max(0, log.stat().st_size - LOG_LIMIT)
         file.seek(omitted)
         return readable(file.read().decode("utf-8", errors="replace")), omitted
-
-
-def quiet(text: str) -> str:
-    """Keep text from mentioning people, showing up on other issues and containing HTML.
-
-    GitHub recognizes mentions and references even when they are escaped, but not with an
-    invisible character in them.
-    """
-
-    def defuse(match: re.Match[str]) -> str:
-        if match[0][:4].lower() == "http":
-            return re.sub(r"^https?://(www\.)?github\.com(?![\w.-])", QUIET_HOST, match[0], flags=re.IGNORECASE)
-        return f"{match[0]}\u200b"
-
-    url = r"https?://[^\s<>()\[\]\"'`]+"
-    mention = r"(?<![a-z0-9])@(?=[a-z0-9])"
-    reference = r"#(?=\d)|\bgh-(?=\d)"
-    tag = r"<(?=[a-z/!?])(?!https?:)"
-    return re.sub(f"{url}|{mention}|{reference}|{tag}", defuse, text, flags=re.IGNORECASE)
-
-
-def plain(text: str) -> str:
-    """Show text on one line, without any Markdown in it taking effect."""
-    text = one_line(text)
-    if len(text) > PLAIN_LIMIT:
-        text = f"{text[:PLAIN_LIMIT]} [...]"
-    return re.sub(r"([\\`*_~\[\]<>&|$])", r"\\\1", quiet(text))
 
 
 def quote(text: str) -> str:
@@ -266,12 +475,6 @@ def excerpt(text: str, lines: int, *, end: bool) -> str:
     return "\n".join(kept)
 
 
-def code(text: str, language: str) -> str:
-    """Put text into a code block that it cannot close."""
-    fence = "`" * (max([2, *map(len, re.findall("`+", text))]) + 1)
-    return f"{fence}{language}\n{text}\n{fence}"
-
-
 def link(text: str, logs: str, anchor: str) -> str:
     """Link to a place on the page with the logs, if there is such a page."""
     return f"[{text}]({logs}#{anchor})" if logs else text
@@ -282,61 +485,97 @@ def names(tests: Iterable[Test]) -> str:
     return ", ".join(f"`{test.name}`" for test in tests)
 
 
-def headline(tests: list[Test], missing: dict[str, tuple[str, str]]) -> str:
+def headline(results: Results) -> str:
     """Say in one line whether the pull request passed."""
-    level = worst([*(test.level for test in tests), *(level for level, _ in missing.values())])
+    tests = results.tests
     passed, failed = (sum(test.level == wanted for test in tests) for wanted in ("passed", "failed"))
-    if level == "passed":
-        text = f"Passed: all {passed} tests"
-    elif level == "failed":
-        builds = " and ".join(arch for arch, (level, _) in missing.items() if level == "failed")
+    if results.level == "failed":
+        builds = " and ".join(arch for arch, (level, _) in results.missing.items() if level == "failed")
         failures = [f"the build on {builds}"] if builds else []
         failures += [f"{failed} of {len(tests)} tests"] if failed else []
-        text = f"Failed: {' and '.join(failures)}"
-    else:
-        text = f"Incomplete: {passed} of {len(tests)} tests passed" if tests else "Incomplete: nothing was tested"
-    return f"{ICONS[level]} {text}"
+        text = f"{' and '.join(failures)} failed"
+        return text[0].upper() + text[1:]
+    if results.level == "passed":
+        return f"All {passed} tests passed"
+    counts = f"{passed} of {len(tests)} tests passed" if tests else "nothing was tested"
+    if results.level == "known":
+        old = len(tests) - passed
+        counts += f", and {old} {'fails' if old == 1 else 'fail'} with the published packages too"
+    return f"{VERDICTS[results.level]}: {counts}"
 
 
-def notes(tests: list[Test], missing: dict[str, tuple[str, str]]) -> str:
+def notes(results: Results) -> str:
     """List everything that is not simply a pass."""
-    lines = [f"- {ICONS[level]} {name}: {reason}" for name, (level, reason) in missing.items()]
+    lines = [f"- {ICONS[level]} {name}: {reason}" for name, (level, reason) in results.missing.items()]
     remarks = {
         "failed": "Failed",
         "unknown": "No result",
+        "skipped": "Skipped",
         "known": "Failed, but with the published packages too",
         "passed": "Passed in the end, after a run that failed only with the pull request",
     }
-    for level, remark in remarks.items():
+    for kind, remark in remarks.items():
         affected = []
-        for test in tests:
-            archs = [arch for arch, runs in test.runs.items() if runs[-1].level == level]
-            if level == "passed":
+        for test in results.tests:
+            last = {arch: runs[-1] for arch, runs in test.runs.items()}
+            archs = [arch for arch, run in last.items() if ("skipped" if run.skipped else test.level_of(run)) == kind]
+            if kind == "passed":
                 archs = [arch for arch in archs if any(run.level == "failed" for run in test.runs[arch][:-1])]
             if archs:
                 affected.append(f"`{test.name}`" if len(archs) == len(ARCHITECTURES) else f"`{test.name}` ({archs[0]})")
         if affected:
-            lines.append(f"- {ICONS['failed' if level == 'failed' else 'unknown']} {remark}: {', '.join(affected)}")
+            lines.append(f"- {ICONS['failed' if kind == 'failed' else 'unknown']} {remark}: {', '.join(affected)}")
     return "\n".join(lines)
 
 
-def cell(runs: list[Run], logs: str) -> str:
+def problem_list(results: Results) -> str:
+    """List the problems, and say what became of those that earlier runs found."""
+    known = {name for problem in results.before or [] if problem.state == "open" for name in problem.tests}
+    failed = {test.name for test in results.tests if test.has_failed}
+
+    def remark(problem: Problem) -> str:
+        was_open = bool(known & problem.tests.keys())
+        if problem.state == "fixed":
+            return "✅ Fixed: " if was_open else ""
+        if problem.state == "unconfirmed":
+            return "⚠️ Not tested again, because its script was held back: " if was_open else ""
+        if problem.state != "open":
+            return ""
+        if results.before is None:
+            return "❌ "
+        if not was_open:
+            return "❌ New: "
+        return "❌ Still there: " if failed & problem.tests.keys() else "⚠️ Not tested again: "
+
+    lines = []
+    for problem in results.problems:
+        if text := remark(problem):
+            # The title of a problem that nobody described is the name of its test.
+            tests = f" ({', '.join(f'`{name}`' for name in problem.tests)})" if problem.reason is None else ""
+            lines.append(f"- {text}{inline(problem.title)}{tests}")
+    if results.before is None:
+        return "\n".join(["#### Problems", "", *lines]) if lines else ""
+    lines = lines or ["- ✅ Neither the earlier runs nor this one found a problem."]
+    return "\n".join(["#### Compared with the earlier runs", "", *lines])
+
+
+def cell(test: Test, arch: str, logs: str) -> str:
     """Show the last run on an architecture, and earlier ones that ended differently."""
-    if not runs:
+    if arch not in test.runs:
         return "not run"
-    *earlier, last = runs
+    *earlier, last = test.runs[arch]
     different = {(run.label, run.script == last.script): run for run in earlier if run.label != last.label}
     lines = [("", last)]
     lines += [("earlier, same script: " if same else "earlier script: ", run) for (_, same), run in different.items()]
-    return "<br>".join(f"{when}{ICONS[run.level]} {link(run.label, logs, run.anchor)}" for when, run in lines)
+    return "<br>".join(f"{when}{ICONS[test.level_of(run)]} {link(run.label, logs, run.anchor)}" for when, run in lines)
 
 
 def table(tests: list[Test], logs: str, *, held_back: bool) -> str:
     """List every test with its outcome on each architecture."""
     rows = [("Test", *ARCHITECTURES, "Why"), ("---",) * (len(ARCHITECTURES) + 2)]
     for test in tests:
-        cells = (cell(test.runs.get(arch, []), logs) for arch in ARCHITECTURES)
-        rows.append((names([test]), *cells, "held back" if held_back and not test.fixed else plain(test.reason)))
+        cells = (cell(test, arch, logs) for arch in ARCHITECTURES)
+        rows.append((names([test]), *cells, "held back" if held_back and not test.cleared else plain(test.reason)))
     return "\n".join(f"| {' | '.join(row)} |" for row in rows)
 
 
@@ -398,51 +637,46 @@ def evidence(tests: list[Test], room: int) -> str:
     return "\n\n".join(others)
 
 
-def comment(artifacts: Path, agent_output: Path, conclusion: str, run: str, logs: str) -> str:
+def comment(artifacts: Path, context: Context) -> str:
     """Write the report as Markdown."""
-    pull = pull_request(artifacts)
-    number, sha = pull["number"], pull["head"]["sha"]
+    results = collect(artifacts, context)
+    tests, held_back = results.tests, results.held_back
+    number, sha = results.pull["number"], results.pull["head"]["sha"]
     # This also saves the anchors. GitHub's pages follow links to github.com in a script,
     # which drops the anchor if the target redirects, as artifacts do.
-    run, logs = quiet(run), quiet(logs)
-    tests = load(artifacts)
-    missing = gaps(artifacts, sha, tests, logs)
-    agent = written(agent_output)
-    # The check for threats only looks at the text. Without one, nothing has checked the agent.
-    held_back = not agent or conclusion != "success"
-    if held_back:
-        silence = (
-            "Its text is held back, because the check for threats flagged it or could not check it."
-            if agent
-            else "It did not finish, or nothing could check its text. It may have planned more tests."
-        )
-        silence += f" See [the run]({run})."
-        if not all(test.fixed for test in tests):
-            place = f"on [the page with all logs]({logs})" if logs else "in the artifacts of that run"
-            silence += f" The reasons, scripts and output of its tests are held back too. They are {place}."
-        missing["agent"] = ("unknown", silence)
-        agent = {}
-    summary, findings, untested = (quote(agent.get(field, "")) for field in ("summary", "findings", "not_tested"))
-    if not untested:
-        untested = f"The agent's list of what the tests leave out is missing. These limits always apply:\n\n{LIMITS}"
+    run, logs = quiet(context.url), quiet(context.logs)
+    summary, findings, untested = (
+        quote(results.agent.get(field, "")) for field in ("summary", "findings", "not_tested")
+    )
+    always = f"These limits always apply:\n\n{LIMITS}"
+    if context.mode == "repeat":
+        untested = f"What the tests of the earlier runs do not cover, such as new changes in this commit. {always}"
+    elif not untested:
+        untested = f"The agent's list of what the tests leave out is missing. {always}"
 
-    title = one_line(pull["title"]).replace("`", "'")
+    title = one_line(results.pull["title"]).replace("`", "'")
     counts = " and ".join(f"{sum(arch in test.runs for test in tests)} on {arch}" for arch in ARCHITECTURES)
     subject = (
         f"Commit [`{sha[:10]}`]({UPSTREAM}/commit/{sha}) of [pull request {number}]({UPSTREAM}/pull/{number}), "
         f"`{title}`. Tests: {counts}, compared with the published packages."
     )
+    if context.mode == "repeat":
+        subject += " No AI took part in this run. It repeated the tests of the earlier runs."
     parts = [
-        f"### {headline(tests, missing)}",
+        f"### {ICONS['passed' if results.level == 'known' else results.level]} {headline(results)}",
         subject,
-        notes(tests, missing),
+        notes(results),
+        problem_list(results),
         f"The agent that chose the tests writes:\n\n{summary}" if summary else "",
         table(tests, logs, held_back=held_back) if tests else "",
         f"#### Findings\n\n{findings}" if findings else "",
         f"#### Not tested\n\n{untested}",
     ]
+    repeated = sum(test.cleared and not test.fixed for test in tests)
+    earlier_choice = " in earlier runs" if context.mode == "repeat" else f", {repeated} of them in earlier runs"
     origin = (
-        f"These tests always run: {names(test for test in tests if test.fixed)}. An agent chose the others. "
+        f"These tests always run: {names(test for test in tests if test.fixed)}. "
+        f"An agent chose the others{earlier_choice if repeated else ''}. "
         "The outcomes are recorded exit codes and kernel messages, not its judgment. "
     )
     footer = (
@@ -450,9 +684,42 @@ def comment(artifacts: Path, agent_output: Path, conclusion: str, run: str, logs
         f"More files are in the artifacts of [this run]({run}#artifacts).</sub>"
     )
     room = COMMENT_LIMIT - sum(len(part) + 2 for part in (*parts, footer))
-    scripts = evidence([test for test in tests if test.fixed or not held_back], room)
+    scripts = evidence([test for test in tests if test.cleared or not held_back], room)
     parts += [f"#### Scripts and output\n\n{scripts}" if scripts else "", footer]
     return "\n\n".join(filter(None, parts)) + "\n"
+
+
+def record(results: Results, context: Context) -> dict[str, Any]:
+    """Describe the run the way Pull Request Status keeps it."""
+    return {
+        "version": 1,
+        "repository": REPOSITORY,
+        "number": results.pull["number"],
+        "attempt": context.attempt,
+        "result": {"failed": "problems", "unknown": "unclear"}.get(results.level, "passed"),
+        "verdict": VERDICTS[results.level],
+        "headline": headline(results),
+        "complete": not results.missing and all(test.level != "unknown" for test in results.tests),
+        "stopped_early": results.stopped_early,
+        "review": [],
+        "report": context.report,
+        "logs": context.logs,
+        "credits": round(sum(map(float, context.credits.split()))),
+        **results.record,
+    }
+
+
+def save(artifacts: Path, context: Context, directory: Path) -> None:
+    """Write the record of the run, and the scripts that can be repeated."""
+    results = collect(artifacts, context)
+    directory.mkdir()
+    write(directory / "status.json", json.dumps(record(results, context), indent=2) + "\n")
+    for test in results.tests:
+        # Those that were only repeated are there already, and may have been corrected meanwhile.
+        if test.origin in {"new", "changed"} and not results.held_back:
+            newest = max((runs[-1] for runs in test.runs.values()), key=lambda run: run.request["started"])
+            (directory / "tests" / test.name).mkdir(parents=True)
+            write(directory / "tests" / test.name / "script.sh", newest.script)
 
 
 def page(artifacts: Path) -> str:
@@ -491,43 +758,19 @@ def page(artifacts: Path) -> str:
     return "\n".join(parts) + "\n"
 
 
-def issue(artifacts: Path, owner: str, marker: str) -> dict[str, str]:
-    """Describe the issue that collects the reports about a pull request."""
-    pull = pull_request(artifacts)
-    number = pull["number"]
-    # The first form makes GitHub show the issue on the pull request. Others did not ask for that.
-    if pull["user"]["login"].lower() == owner.lower():
-        name = f"microsoft/azurelinux#{number}"
-    else:
-        name = f"[pull request {number}]({UPSTREAM}/pull/{number}) of microsoft/azurelinux"
-    title = f"Tests of upstream pull request {number}: {quiet(one_line(pull['title']))}"
-    body = f"Each comment is a report about one tested commit of {name}. The newest is at the end.\n\n{marker}\n"
-    return {"title": title[:TITLE_LIMIT], "body": body}
-
-
 def main() -> None:
     """Write one of the documents."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("page", "comment", "issue"):
-        commands.add_parser(name).add_argument("file", type=Path, help="File to write")
-    option = commands.choices["comment"].add_argument
-    option("--agent-output", type=Path, required=True, help="May be missing if the agent failed")
-    option("--detection", required=True, help="Conclusion of gh-aw's check for threats in the agent's text")
-    option("--run", required=True, help="URL of the workflow run")
-    option("--logs", required=True, help="URL of the uploaded page, or nothing")
-    option = commands.choices["issue"].add_argument
-    option("--owner", required=True, help="Whose pull requests may show the issue")
-    option("--marker", required=True, help="Text that identifies the issue")
+    parser.add_argument("command", choices=("page", "comment", "status"))
+    parser.add_argument("target", type=Path, help="File to write, or the new directory for `status`")
     args = parser.parse_args()
 
     if args.command == "page":
-        text = page(Path())
+        write(args.target, page(Path()))
     elif args.command == "comment":
-        text = comment(Path(), args.agent_output, args.detection, args.run, args.logs)
+        write(args.target, comment(Path(), Context.read()))
     else:
-        text = json.dumps(issue(Path(), args.owner, args.marker), indent=2) + "\n"
-    args.file.write_text(text, encoding="utf-8", errors="replace")
+        save(Path(), Context.read(), args.target)
 
 
 if __name__ == "__main__":
