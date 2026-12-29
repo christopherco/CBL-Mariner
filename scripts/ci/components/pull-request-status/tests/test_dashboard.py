@@ -224,6 +224,26 @@ def test_problems_lead_to_their_tests_and_runs(tmp_path: Path) -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    ("before", "after", "state", "report"),
+    [([GONE], [], "Fixed in aaaaaaa", "https://example.org/old"), ([], [GONE], "New", CHECKED["report"])],
+)
+def test_same_title_from_two_tools(
+    tmp_path: Path, before: list[dict[str, Any]], after: list[dict[str, Any]], state: str, report: str
+) -> None:
+    """Keep apart what the tests and the compatibility check have found, even if both call it the same."""
+    details = {"problems": [GONE | {"tests": ["a"]}], "tests": [make_test("a", "failed", "failed")]}
+    runs = [make_record(1, commit=OLDER, **details), make_record(2, **details)]
+    old = {"commit": OLDER, "started": "2026-01-04T00:00:00Z", "report": "https://example.org/old"}
+    page = _page(tmp_path, *runs, CHECKED | old | {"problems": before}, CHECKED | {"problems": after})
+    assert _table(page, "Problems")[1:] == [
+        ["lib.so is gone", "a", "Run 2 , Run 1", "Open"],
+        ["lib.so is gone", "Compatibility check", "Report", state],
+    ]
+    assert f'<a href="{report}">Report' in page.text.split("<h2>")[1]
+    assert page.overview.body.count("- New: ") == (state == "New"), "the issue says the same"
+
+
 def test_runs_are_side_by_side(tmp_path: Path) -> None:
     """Show every result in the column of its run, and hide no difference between the architectures."""
     described = [{"title": f"It {name}es", "url": "", "tests": [name]} for name in ("crash", "freez")]

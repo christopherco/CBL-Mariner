@@ -241,11 +241,11 @@ class Page:
         overview = self.overview
         check = overview.newest.get("compatibility", {"review": []})
 
-        def new_or_open(title: str) -> Html:
-            return pill("New" if title in overview.new else "Open", "problems")
+        def new_or_open(found: Problem | str) -> Html:
+            return pill("New" if found in overview.new else "Open", "problems")
 
         for problem in overview.open:
-            yield self._problem(problem, new_or_open(problem.title))
+            yield self._problem(problem, new_or_open(problem))
         for title in overview.breaks:
             yield self._finding(title, new_or_open(title))
         for problem in overview.problems:
@@ -253,10 +253,9 @@ class Page:
                 yield self._problem(problem, pill("To judge", "unclear"))
         for entry in check["review"]:
             yield self._finding(entry["title"], pill("To judge", "unclear"))
-        tested = {problem.title: problem for problem in overview.problems}
-        for title, commit in overview.fixed:
+        for title, commit, problem in overview.fixed:
             state = join((pill("Fixed", "passed"), " in ", self._commit(commit)))
-            yield self._problem(tested[title], state) if title in tested else self._finding(title, state)
+            yield self._problem(problem, state) if problem else self._finding(title, state)
 
     def _problem(self, problem: Problem, state: Html) -> Html:
         """Show a problem that the tests found, and the runs in which they failed."""
