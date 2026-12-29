@@ -64,8 +64,8 @@ class Pull:
         return {file.parent.name: _read(file) for file in self.directory.glob("tests/*/test.json")}
 
     def _repeats(self, *, with_result: bool) -> list[dict[str, Any]]:
-        """List the repeats for the newest commit that left a result, or those that did not."""
-        done = {run["run"] for run in self.runs}
+        """List the repeats for the newest commit that left a complete result, or those that did not."""
+        done = {run["run"] for run in self.runs if run["complete"]}
         repeats = [entry for entry in self.info["repeats"] if entry["commit"] == self.info["head"]]
         return [entry for entry in repeats if (entry["run"] in done) == with_result]
 
