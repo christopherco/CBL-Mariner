@@ -418,8 +418,8 @@ jobs:
           pattern: '{agent,probe-*,verify-*}'
       - name: Install Copilot CLI
         env:
-          SHA256: 9aeb4430e9ac9523546db07b227c7aba179a4710a55f9ac29ad143b0f9e1b325
-          VERSION: 1.0.103
+          SHA256: e01975bf3a73791b0c0adfdf0d7093b8616186db61b78b33604b124806808816
+          VERSION: 1.0.115
         run: |
           set -euo pipefail
           curl --fail --silent --show-error --location --retry 3 --output copilot.tar.gz \
