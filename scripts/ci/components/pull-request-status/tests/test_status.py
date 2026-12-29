@@ -1,0 +1,377 @@
+# Copyright (c) Microsoft Corporation.
+# Licensed under the MIT License.
+"""Check what is started, and what is written where."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any
+
+import pytest
+import status
+from data import Data, Pull
+from overview import Overview
+from samples import HEAD, OLDER, make_record, make_test
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from samples import FakeGitHub
+
+NAME = "microsoft/azurelinux"
+LINE = f"<!-- pull-request-status {NAME} 7 -->"
+TRIAL_LINE = f"<!-- pull-request-status-trial {NAME} 7 -->"
+ISSUES = "repos/owner/fork/issues"
+WORKFLOWS = "repos/owner/fork/actions/workflows"
+TEST, REPEAT = "test-upstream-pull-request.lock.yml", "repeat-pull-request-tests.yml"
+
+
+def _attempt(hours_ago: float, commit: str = HEAD, conclusion: str | None = "failure") -> dict[str, Any]:
+    """Describe an attempt to repeat the tests that took five hours."""
+    started, ended = (
+        f"{datetime.now(UTC) - timedelta(hours=hours):%Y-%m-%dT%H:%M:%SZ}" for hours in (hours_ago + 5, hours_ago)
+    )
+    return {"run": 8, "commit": commit, "started": started, "ended": ended, "conclusion": conclusion}
+
+
+def _active(subject: str, commit: str | None) -> dict[str, Any]:
+    """Describe a run that has not finished."""
+    return {"run": 9, "subject": subject, "mode": "agent", "started": "2026-01-09T00:00:00Z", "commit": commit}
+
+
+@pytest.mark.parametrize(
+    ("info", "tested", "active", "expected"),
+    [
+        ({}, OLDER, [], True),
+        ({}, HEAD, [], False),
+        ({"state": "closed"}, OLDER, [], False),
+        ({}, OLDER, [_active("tests", OLDER)], True),
+        ({}, OLDER, [_active("tests", HEAD)], False),
+        ({}, OLDER, [_active("tests", None)], False),
+        ({}, OLDER, [_active("compatibility", None)], True),
+        ({"repeats": [_attempt(3, OLDER)] * 2}, OLDER, [], True),
+        ({"repeats": [_attempt(3)]}, OLDER, [], True),
+        ({"repeats": [_attempt(0.5)]}, OLDER, [], False),
+        ({"repeats": [_attempt(3, conclusion="cancelled")]}, OLDER, [], False),
+        ({"repeats": [_attempt(3, conclusion="replaced")]}, OLDER, [], True),
+        ({"repeats": [_attempt(5), _attempt(3)]}, OLDER, [], False),
+    ],
+)
+def test_tests_repeat_only_when_that_makes_sense(
+    tmp_path: Path, info: dict[str, Any], tested: str, active: list[dict[str, Any]], *, expected: bool
+) -> None:
+    """Test each new commit once, and give up if that fails twice or somebody does not want it."""
+    pull = Pull(tmp_path, NAME, 7)
+    pull.info |= {"state": "open", "head": HEAD, **info}
+    pull.add(make_record(1, commit=tested), {"new": b"echo"})
+    assert status.needs_repeat(pull, active) == expected
+
+
+def test_tests_that_come_later_run_with_the_newest_commit_too(tmp_path: Path) -> None:
+    """Repeat again if an agent that was busy with an older commit has added tests, but only once."""
+    pull = Pull(tmp_path, NAME, 7)
+    pull.info |= {"state": "open", "head": HEAD, "repeats": [{"run": 1, "commit": HEAD, "started": "2026-01-01"}]}
+    pull.add(make_record(1, mode="repeat"), {"new": b"echo"})
+    assert not status.needs_repeat(pull, [])
+    pull.add(make_record(2, commit=OLDER, held_back=True), {})
+    assert not status.needs_repeat(pull, []), "its tests were not saved"
+    pull.add(make_record(3), {"new": b"echo"})
+    assert not status.needs_repeat(pull, []), "that was about the newest commit itself"
+    pull.add(make_record(4, commit=OLDER, tests=[make_test("other", "failed")]), {"other": b"echo"})
+    assert status.needs_repeat(pull, [])
+    pull.info["repeats"].append({"run": 5, "commit": HEAD, "started": "2026-01-04T01:00:00Z"})
+    pull.add(make_record(5, mode="repeat"), {})
+    assert not status.needs_repeat(pull, [])
+
+
+def test_nothing_repeats_without_tests(tmp_path: Path) -> None:
+    """Do not build a pull request only to run the fixed checks."""
+    pull = Pull(tmp_path, NAME, 7)
+    pull.info |= {"state": "open", "head": HEAD}
+    pull.add(make_record(1, commit=OLDER), {})
+    assert not status.needs_repeat(pull, [])
+
+
+@pytest.fixture
+def remote(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: FakeGitHub) -> str:
+    """Keep the data in a local repository, and describe a pull request with a finished run."""
+    path = str(tmp_path / "remote")
+    subprocess.run(["git", "init", "--quiet", "--bare", path], check=True)
+    monkeypatch.setattr(
+        status,
+        "Data",
+        lambda _root, _remote, branch: Data(tmp_path / f"data-{len(list(tmp_path.iterdir()))}", path, branch),
+    )
+    monkeypatch.setattr("sys.argv", ["status.py"])
+    monkeypatch.setattr(status, "REPEAT", tmp_path / REPEAT)
+    pull = {
+        "title": "fix(foo): bar",
+        "user": {"login": "someone"},
+        "merged": False,
+        "state": "open",
+        "head": {"sha": HEAD},
+    }
+    fake.answers["repos/microsoft/azurelinux/pulls/7"] = pull
+    fake.answers[f"{WORKFLOWS}/{TEST}/runs"] = {"workflow_runs": [_run(3)]}
+    fake.add_artifact(3, "status", {"status.json": json.dumps(make_record(3)), "tests/new/script.sh": "echo"})
+    return path
+
+
+def _run(number: int, state: str = "completed", **changes: object) -> dict[str, Any]:
+    """Describe a run like GitHub."""
+    return {
+        "id": number,
+        "run_attempt": 1,
+        "status": state,
+        "conclusion": "success" if state == "completed" else None,
+        "path": f".github/workflows/{TEST}",
+        "display_title": f"Test {NAME}#7",
+        "html_url": f"https://github.com/owner/fork/actions/runs/{number}",
+        "created_at": "2026-01-09T00:00:00Z",
+        "updated_at": "2026-01-09T01:00:00Z",
+        **changes,
+    }
+
+
+def _call(fake: FakeGitHub, *arguments: str) -> tuple[int, list[tuple[str, dict[str, Any]]]]:
+    """Run the program. Return its exit code and what it changed, except for the labels of the repository."""
+    fake.changes.clear()
+    with pytest.raises(SystemExit) as error:
+        status.main()
+    assert arguments == ()
+    fake.answers["repos/owner/fork/labels"] = [{"name": name} for name in status.LABELS]
+    return int(error.value.code or 0), [change for change in fake.changes if change[0] != "repos/owner/fork/labels"]
+
+
+@pytest.mark.usefixtures("remote")
+def test_issue_is_written_once(fake: FakeGitHub) -> None:
+    """Write the result into the issue, keep the labels of other people, and then leave it alone."""
+    fake.add_issue(5, f"{LINE}\nText", "theirs", "running")
+    fake.add_issue(6, TRIAL_LINE)
+    code, [(path, written)] = _call(fake)
+    assert (code, path) == (0, f"{ISSUES}/5"), "and nothing else"
+    assert written["title"] == "✅ nothing new found: PR 7 fix(foo): bar"
+    assert written["labels"] == ["passed", "pr-status", "theirs"]
+    assert written["state"] == "open"
+    assert written["body"].startswith(f"{LINE}\n"), "the next workflow has to find it"
+    assert _call(fake) == (0, []), "nothing has changed"
+
+    pull = "repos/microsoft/azurelinux/pulls/7"
+    for state, changes in (("closed", {"state": "closed"}), ("open", {"state": "open"}), ("closed", {"merged": True})):
+        fake.answers[pull] |= {"state": state, **changes}
+        code, [(_, written)] = _call(fake)
+        assert (code, written["state"]) == (0, state)
+        fake.requests.clear()
+        assert _call(fake) == (0, []), "nothing has changed"
+        assert pull not in fake.requests, "GitHub limits how many there can be in an hour"
+    assert "The pull request is merged." in written["body"]
+
+
+@pytest.mark.usefixtures("remote")
+def test_second_issue_is_closed(fake: FakeGitHub) -> None:
+    """Keep the older one, and say so on the other one."""
+    fake.add_issue(9, LINE)
+    fake.add_issue(5, LINE)
+    code, changes = _call(fake)
+    assert (code, [path for path, _ in changes]) == (0, [f"{ISSUES}/5", f"{ISSUES}/9/comments", f"{ISSUES}/9"])
+    assert "#5" in changes[1][1]["body"]
+    assert changes[2][1]["state"] == "closed"
+    assert _call(fake) == (0, []), "it stays closed"
+
+
+def test_trial_leaves_real_data_and_issues_alone(
+    fake: FakeGitHub, remote: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Let unfinished versions of the workflows change nothing that people rely on."""
+    fake.add_issue(5, LINE)
+    fake.add_issue(6, TRIAL_LINE)
+    monkeypatch.setenv("GITHUB_REF_NAME", "feature")
+    code, [(path, written)] = _call(fake)
+    assert (code, path) == (0, f"{ISSUES}/6"), "only the trial issue"
+    assert written["title"].startswith("Trial: ")
+    command = ["git", f"--git-dir={remote}", "branch"]
+    branches = subprocess.run(command, check=True, capture_output=True, text=True).stdout
+    assert branches.split() == ["pull-request-data-trial"], "only the trial data"
+
+
+@pytest.mark.usefixtures("remote")
+def test_new_commit_is_tested_again(fake: FakeGitHub, tmp_path: Path) -> None:
+    """Start the repeat once, and show that on the issue."""
+    fake.add_issue(5, LINE)
+    _call(fake)
+    fake.answers["repos/microsoft/azurelinux/pulls/7"]["head"]["sha"] = OLDER
+    assert _call(fake)[1][0][1]["title"].startswith("✅ nothing new found, outdated: "), "the workflow is missing"
+
+    start = f"{WORKFLOWS}/{REPEAT}/dispatches"
+    (tmp_path / REPEAT).touch()
+    fake.answers[start] = {"workflow_run_id": 8, "html_url": "https://github.com/owner/fork/actions/runs/8"}
+    _, [(first, order), (_, written)] = _call(fake)
+    assert (first, order["ref"], order["inputs"]) == (start, "main", {"pull_request": "7"})
+    assert written["title"].startswith("✅ nothing new found, outdated, running: ")
+
+    # GitHub's lists do not show a new run at once.
+    fake.answers["repos/owner/fork/actions/runs/8"] = repeating = _run(8, "in_progress")
+    assert _call(fake) == (0, []), "it is running already, and the issue says so"
+
+    failed = {"status": "completed", "conclusion": "failure", "updated_at": status.now()}
+    fake.answers["repos/owner/fork/actions/runs/8"] = repeating | failed
+    code, [(path, written)] = _call(fake)
+    assert (code, path) == (0, f"{ISSUES}/5"), "the next attempt has to wait"
+    assert "**could not be tested**: [attempt 1](" in written["body"]
+
+
+def test_repeat_finds_the_tests_that_were_just_added(
+    fake: FakeGitHub, remote: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Save the data before anything starts that reads it."""
+    fake.add_issue(5, LINE)
+    fake.answers["repos/microsoft/azurelinux/pulls/7"]["head"]["sha"] = OLDER
+    (tmp_path / REPEAT).touch()
+    saved = []
+
+    def start(pull: Pull, _running: object) -> None:
+        file = f"pull-request-data:pulls/{pull.name}/{pull.number}/tests/new/script.sh"
+        command = ["git", f"--git-dir={remote}", "show", file]
+        saved.append(subprocess.run(command, check=True, capture_output=True, text=True).stdout)
+
+    monkeypatch.setattr(status, "repeat", start)
+    assert _call(fake)[0] == 0
+    assert saved == ["echo"]
+
+
+@pytest.mark.parametrize(
+    ("changes", "is_named"),
+    [
+        ({"conclusion": "failure"}, True),
+        ({"conclusion": "cancelled"}, False),
+        ({"conclusion": "failure", "display_title": f"Test {NAME}#8"}, False),
+        ({"status": "in_progress"}, False),
+    ],
+)
+@pytest.mark.usefixtures("remote")
+def test_broken_run_shows_on_its_issue(fake: FakeGitHub, changes: dict[str, str], *, is_named: bool) -> None:
+    """Say that a run broke off, but not that somebody canceled it."""
+    fake.add_issue(5, LINE)
+    fake.answers[f"{WORKFLOWS}/{TEST}/runs"]["workflow_runs"].insert(0, _run(4, **changes))
+    code, [(_, written)] = _call(fake)
+    assert (code, "/runs/4): started 2026-01-09 00:00 UTC, but ended" in written["body"]) == (0, is_named)
+
+
+@pytest.mark.usefixtures("remote")
+def test_disabled_repeats_stop_nothing_else(
+    fake: FakeGitHub, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Keep the issues up to date if the tests cannot repeat."""
+    fake.add_issue(5, LINE)
+    fake.answers["repos/microsoft/azurelinux/pulls/7"]["head"]["sha"] = OLDER
+    (tmp_path / REPEAT).touch()
+    fake.broken.add(f"{WORKFLOWS}/{REPEAT}/dispatches")
+    code, changes = _call(fake)
+    assert (code, changes[-1][0]) == (0, f"{ISSUES}/5")
+    assert "do not repeat: GitHub" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("artifact", "content"),
+    [("status", "{}"), ("result", '{"pull_request": {}, "result": "PASS", "findings": [], "checks": []}')],
+)
+@pytest.mark.usefixtures("remote")
+def test_one_bad_run_stops_nothing_else(
+    fake: FakeGitHub, capsys: pytest.CaptureFixture[str], artifact: str, content: str
+) -> None:
+    """Complain about malformed results, and go on."""
+    fake.add_issue(5, LINE)
+    fake.add_artifact(2, artifact, {f"{artifact}.json": content})
+    workflow = {"status": TEST, "result": "check-compatibility.lock.yml"}[artifact]
+    runs = [_run(2, path=f".github/workflows/{workflow}"), _run(3)]
+    fake.answers[f"{WORKFLOWS}/{workflow}/runs"] = {"workflow_runs": runs}
+    code, [(path, written)] = _call(fake)
+    assert (code, path) == (0, f"{ISSUES}/5")
+    assert "/runs/2): started 2026-01-09 00:00 UTC, but ended without a result." in written["body"]
+    warning = "::warning::The results of https://github.com/owner/fork/actions/runs/2 cannot be used"
+    assert warning in capsys.readouterr().out
+    fake.requests.clear()
+    assert _call(fake) == (0, []), "nothing has changed"
+    assert "repos/owner/fork/actions/runs/2/artifacts" not in fake.requests, "it will not get better"
+
+
+def test_report_of_a_compatibility_check_is_found(fake: FakeGitHub) -> None:
+    """Link to the comment of its run, not to one that only contains the same line."""
+    fake.add_issue(5, LINE)
+    line, bot = "<!-- run 3-1 -->", {"login": "github-actions[bot]"}
+    bodies = [(f"One\n\n{line}\n", bot), (f"Two\n\n{line}\nThree\n", bot), (f"Four\n\n{line}\n", {"login": "x"})]
+    fake.answers[f"{ISSUES}/5/comments"] = [
+        {"body": body, "user": user, "html_url": f"https://example.org/{number}"}
+        for number, (body, user) in enumerate(bodies, 1)
+    ]
+    record = make_record(3, attempt=2)
+    assert status.report_of(record, fake.issues, trial=False) == "https://example.org/1", "another job ran again"
+    assert not status.report_of(record | {"run": 4}, fake.issues, trial=False)
+
+
+@pytest.mark.usefixtures("remote")
+def test_failed_request_is_tried_again(fake: FakeGitHub) -> None:
+    """Do not give up on the results of a run because GitHub did not answer once."""
+    fake.add_issue(5, LINE)
+    fake.broken.add("repos/owner/fork/actions/artifacts/3/zip")
+    code, [(_, written)] = _call(fake)
+    assert (code, written["title"].startswith("⚠️ not finished: ")) == (0, True)
+    fake.broken.clear()
+    code, [(_, written)] = _call(fake)
+    assert (code, written["title"].startswith("✅ nothing new found: ")) == (0, True)
+
+
+@pytest.mark.usefixtures("remote")
+def test_mistake_in_this_program_stops_nothing_else(
+    fake: FakeGitHub, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Keep the other issues up to date, and fail at the end."""
+    fake.add_issue(5, LINE)
+    fake.add_issue(6, LINE.replace(" 7 ", " 8 "))
+    fake.answers["repos/microsoft/azurelinux/pulls/8"] = fake.answers["repos/microsoft/azurelinux/pulls/7"]
+
+    def fail(pull: Pull, *_: object, trial: bool) -> Overview:
+        return {}["Foreign text"] if pull.number == 8 else Overview(pull, [], trial=trial)  # noqa: PLR2004 - as above
+
+    monkeypatch.setattr(status, "Overview", fail)
+    code, changes = _call(fake)
+    assert (code, [path for path, _ in changes]) == (1, [f"{ISSUES}/5"])
+    output = capsys.readouterr().out
+    assert "::error::The issue about microsoft/azurelinux#8: KeyError in test_status.py:" in output
+    assert "Foreign" not in output, "the runner obeys commands in the log"
+
+
+@pytest.mark.usefixtures("remote")
+def test_log_has_no_foreign_text(fake: FakeGitHub, capsys: pytest.CaptureFixture[str]) -> None:
+    """GitHub's runner obeys `##[...]` anywhere in a line, and `::...::` at its start."""
+    fake.add_issue(5, LINE)
+    fake.answers["repos/microsoft/azurelinux/pulls/7"]["title"] = "Foreign title"
+    fake.add_artifact(3, "status", {"status.json": json.dumps(make_record(3, headline="Foreign headline"))})
+    code, [(_, written)] = _call(fake)
+    assert (code, "Foreign title" in written["title"], "Foreign headline" in written["body"]) == (0, True, True)
+    output = capsys.readouterr().out
+    assert "Updated https://github.com/owner/fork/issues/5" in output
+    assert "Foreign" not in output
+
+
+@pytest.mark.usefixtures("remote")
+def test_unknown_pull_request_stops_nothing_else(fake: FakeGitHub) -> None:
+    """GitHub no longer shows the pull requests of blocked people."""
+    fake.add_issue(5, LINE)
+    fake.add_issue(6, LINE.replace(" 7 ", " 8 "))
+    code, changes = _call(fake)
+    assert (code, [path for path, _ in changes]) == (0, [f"{ISSUES}/5"])
+
+
+@pytest.mark.usefixtures("remote")
+def test_text_that_would_reach_others_is_not_written(fake: FakeGitHub) -> None:
+    """Notify nobody, but do not keep an old title that promises too much."""
+    fake.add_issue(5, LINE)
+    fake.rendered = '<a data-hovercard-type="user" href="https://github.com/somebody">@somebody</a>'
+    code, [(_, written)] = _call(fake)
+    assert code == 1, "the run has to fail visibly"
+    assert written["title"].startswith("✅ nothing new found: ")
+    assert "The rest is left out" in written["body"]
+    assert _call(fake) == (1, []), "nothing has changed"
