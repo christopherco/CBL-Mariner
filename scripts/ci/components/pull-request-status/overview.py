@@ -195,7 +195,7 @@ class Overview:
         text = f"The pull request is now at {self._commit(self.head)}"
         if any(run["commit"] in {self.head, None} for run in self.running if run["subject"] == "tests"):
             return f"{text}, and its tests are running."
-        attempts = [entry for entry in self.pull.info["repeats"] if entry["commit"] == self.head]
+        attempts = self.pull.attempts
         if not attempts:
             return f"{text}, which nobody has tested yet."
         links = " and ".join(self._run(f"attempt {index}", entry["run"]) for index, entry in enumerate(attempts, 1))

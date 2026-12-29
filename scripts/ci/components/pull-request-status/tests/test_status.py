@@ -72,7 +72,8 @@ def test_tests_repeat_only_when_that_makes_sense(
 def test_tests_that_come_later_run_with_the_newest_commit_too(tmp_path: Path) -> None:
     """Repeat again if an agent that was busy with an older commit has added tests, but only once."""
     pull = Pull(tmp_path, NAME, 7)
-    pull.info |= {"state": "open", "head": HEAD, "repeats": [{"run": 1, "commit": HEAD, "started": "2026-01-01"}]}
+    first = {"run": 1, "commit": HEAD, "started": "2026-01-01T00:00:00Z", "conclusion": "success"}
+    pull.info |= {"state": "open", "head": HEAD, "repeats": [first]}
     pull.add(make_record(1, mode="repeat"), {"new": b"echo"})
     assert not status.needs_repeat(pull, [])
     pull.add(make_record(2, commit=OLDER, held_back=True), {})
@@ -81,9 +82,15 @@ def test_tests_that_come_later_run_with_the_newest_commit_too(tmp_path: Path) ->
     assert not status.needs_repeat(pull, []), "that was about the newest commit itself"
     pull.add(make_record(4, commit=OLDER, tests=[make_test("other", "failed")]), {"other": b"echo"})
     assert status.needs_repeat(pull, [])
-    pull.info["repeats"].append({"run": 5, "commit": HEAD, "started": "2026-01-04T01:00:00Z"})
-    pull.add(make_record(5, mode="repeat"), {})
-    assert not status.needs_repeat(pull, [])
+    failed = {"commit": HEAD, "started": "2026-01-04T01:00:00Z", "ended": status.now(), "conclusion": "failure"}
+    pull.info["repeats"].append(failed | {"run": 8})
+    assert not status.needs_repeat(pull, []), "the next attempt has to wait"
+    failed["ended"] = pull.info["repeats"][-1]["ended"] = "2026-01-04T02:00:00Z"
+    assert status.needs_repeat(pull, []), "that repeat left no result"
+    pull.info["repeats"].append(failed | {"run": 9})
+    assert not status.needs_repeat(pull, []), "that was the last attempt"
+    pull.add(make_record(9, mode="repeat"), {})
+    assert not status.needs_repeat(pull, []), "now they have run"
 
 
 def test_nothing_repeats_without_tests(tmp_path: Path) -> None:

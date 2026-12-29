@@ -191,10 +191,9 @@ def needs_repeat(pull: Pull, running: list[dict[str, Any]]) -> bool:
     if pull.info["state"] != "open" or not pull.tests:
         return False
     if any(run["commit"] == head for run in tests):
-        # Since then, an agent that was still busy with an older commit can have added tests.
-        since = max((entry["started"] for entry in pull.info["repeats"] if entry["commit"] == head), default=now())
-        agents = [run for run in tests if run["mode"] == "agent" and not run["held_back"]]
-        if not any(run["commit"] != head and run["finished"] > since for run in agents):
+        # Since the last repeat, an agent that was still busy with an older commit can have added tests.
+        others = [run for run in tests if run["commit"] != head and run["mode"] == "agent" and not run["held_back"]]
+        if not pull.last_repeat or not any(run["finished"] > pull.last_repeat for run in others):
             return False
     # A run that does not know its commit yet will take the newest one.
     if any(run["subject"] == "tests" and run["commit"] in {head, None} for run in running):
