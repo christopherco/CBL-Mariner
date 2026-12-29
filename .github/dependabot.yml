@@ -42,9 +42,11 @@ updates:
         patterns:
           - "*"
 
-  # GitHub Actions used by PR-check workflows.
+  # GitHub Actions used by PR-check workflows, and by our own actions.
   - package-ecosystem: github-actions
-    directory: /
+    directories:
+      - /
+      - /.github/actions/*
     target-branch: "4.0"
     # Our own workflows intentionally follow the release branch.
     # Leave these references alone until we refactor the workflows.

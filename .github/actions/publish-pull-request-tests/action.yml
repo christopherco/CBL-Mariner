@@ -1,0 +1,79 @@
+# Use it as `$/.github/actions/publish-pull-request-tests`. That brings the helpers along, so the
+# job needs no checkout, but `contents: read` and `issues: write`.
+name: Publish the tests of a pull request
+description: Add the report to the issue of the pull request, and save the results for Pull Request Status
+inputs:
+  pull-request:
+    description: Number of the pull request in microsoft/azurelinux
+    required: true
+  mode:
+    description: agent, or repeat if the run only repeated the tests of earlier runs
+    required: false
+    default: agent
+  credits:
+    description: AI credits that the jobs of the run used, separated by spaces
+    required: false
+    default: ''
+outputs:
+  url:
+    description: Address of the report
+    value: ${{ steps.publish.outputs.url }}
+runs:
+  using: composite
+  steps:
+    - name: Download the pull request, build logs and results
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: '{pull-request,build-*,results}'
+    - name: Put all logs on one page
+      shell: bash
+      env:
+        NUMBER: ${{ inputs.pull-request }}
+      run: |
+        set -euo pipefail
+        python3 "$GITHUB_ACTION_PATH/../../../scripts/ci/components/pull-request-tests/report.py" \
+          page "test-logs-$NUMBER-$GITHUB_RUN_ATTEMPT.html"
+    - name: Share the page
+      id: logs
+      # The report is worth publishing without links, too.
+      continue-on-error: true
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        path: test-logs-*.html
+        # The report links to places on this page. That needs a file that the browser can open.
+        archive: false
+        if-no-files-found: error
+        retention-days: 90
+    - name: Publish the report
+      id: publish
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        LOGS_URL: ${{ steps.logs.outputs.artifact-url }}
+        MODE: ${{ inputs.mode }}
+        NUMBER: ${{ inputs.pull-request }}
+      run: |
+        set -euo pipefail
+        helpers="$GITHUB_ACTION_PATH/../../../scripts/ci/components"
+        python3 "$helpers/pull-request-tests/report.py" comment comment.md
+        cat comment.md >> "$GITHUB_STEP_SUMMARY"
+        python3 "$helpers/pull-request-status/issue.py" comment microsoft/azurelinux "$NUMBER" comment.md
+    - name: Save the results
+      # They count even if the report could not be published.
+      if: ${{ !cancelled() }}
+      shell: bash
+      env:
+        CREDITS: ${{ inputs.credits }}
+        LOGS_URL: ${{ steps.logs.outputs.artifact-url }}
+        MODE: ${{ inputs.mode }}
+        REPORT_URL: ${{ steps.publish.outputs.url }}
+      run: python3 "$GITHUB_ACTION_PATH/../../../scripts/ci/components/pull-request-tests/report.py" status status
+    - name: Share the results
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: status
+        path: status/
+        if-no-files-found: error
+        overwrite: true
+        retention-days: 90
