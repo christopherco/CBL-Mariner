@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Container, Iterable, Sequence
+    from collections.abc import Container, Iterable, Iterator, Sequence
 
 # A test and an architecture.
 Place = tuple[str, str]
@@ -65,22 +65,31 @@ def is_unchecked(run: dict[str, Any], test: dict[str, Any]) -> bool:
     return run["held_back"] and test["origin"] in {"new", "changed"}
 
 
-def _versions(runs: Iterable[dict[str, Any]]) -> dict[str, dict[str, str | None]]:
-    """Find the version of each test that the last agent has saved, by architecture."""
-    found: dict[str, dict[str, str | None]] = {}
+def written(runs: Iterable[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+    """Go through the tests that agents have added or corrected, in the order in which these agents started."""
     for run in sorted(runs, key=lambda run: run["started"]):
-        for test in run["tests"]:
-            if run["held_back"] or test["origin"] not in {"new", "changed"}:
-                continue
-            known, results = found.get(test["name"], {}), test["results"]
-            # The first runs did not note where a script was only repeated.
-            own = {arch: result.get("script") for arch, result in results.items() if not result.get("repeated")}
-            # If it has only run the saved ones again, that corrects nothing on an architecture that is missing.
-            if not own.items() <= known.items():
-                found[test["name"]] = {
-                    arch: own.get(arch, known.get(arch, result.get("script"))) for arch, result in results.items()
-                }
+        if not run["held_back"]:
+            yield from (test for test in run["tests"] if test["origin"] in {"new", "changed"})
+
+
+def newest_versions(runs: Iterable[dict[str, Any]]) -> dict[str, dict[str, str | None]]:
+    """Find the version of each test that counts on each architecture. `Pull` saves exactly these scripts."""
+    found: dict[str, dict[str, str | None]] = {}
+    for test in written(runs):
+        known, results = found.get(test["name"], {}), test["results"]
+        # The first runs did not note where a script was only repeated.
+        own = {arch: result.get("script") for arch, result in results.items() if not result.get("repeated")}
+        # If it has only run the saved ones again, that corrects nothing on an architecture that is missing.
+        if not own.items() <= known.items():
+            found[test["name"]] = {
+                arch: own.get(arch, known.get(arch, result.get("script"))) for arch, result in results.items()
+            }
     return found
+
+
+def version_for(versions: dict[str, str | None], arch: str) -> str | None:
+    """Pick the version for an architecture. A correction is also for one that could not be tested."""
+    return versions.get(arch, next(iter(versions.values()), None))
 
 
 def _about_fix(result: dict[str, Any], earlier: dict[str, Any]) -> dict[str, Any]:
@@ -122,11 +131,10 @@ def _add(
         if test["name"] not in names:
             continue
         has_passed = any(result["level"] == "passed" for result in test["results"].values())
-        scripts, unchecked = versions.get(test["name"], {}), is_unchecked(run, test)
+        unchecked = is_unchecked(run, test)
         for arch, result in test["results"].items():
             key = test["name"], arch
-            # A correction is also for an architecture that could not be tested.
-            script = scripts.get(arch, next(iter(scripts.values()), None))
+            script = version_for(versions.get(test["name"], {}), arch)
             # Whether it comes from the version that is saved.
             current = not unchecked and script is not None and result.get("script") == script
             earlier = found.get(key, {"level": "unknown", "current": False, "is_fix": False})
@@ -150,7 +158,7 @@ def newest(runs: Iterable[dict[str, Any]], head: str) -> dict[str, dict[str, Any
     tests: dict[str, dict[str, Any]] = {}
     found: dict[Place, dict[str, Any]] = {}
     runs = in_order(runs, head)
-    versions = _versions(runs)
+    versions = newest_versions(runs)
     for run in runs:
         for test in run["tests"]:
             entry = tests.setdefault(test["name"], {"reason": "", "results": {}})
@@ -300,6 +308,6 @@ def find(runs: Iterable[dict[str, Any]], head: str = "") -> list[Problem]:
     What was found in the newest commit, `head`, counts more than what is known about older ones.
     """
     runs = in_order((run for run in runs if run["workflow"] == "tests"), head)
-    versions = _versions(runs)
+    versions = newest_versions(runs)
     found = [problem for group in _groups(runs) if (problem := _follow(group, runs, versions))]
     return sorted(found, key=lambda problem: (STATES.index(problem.state), problem.found["finished"]))

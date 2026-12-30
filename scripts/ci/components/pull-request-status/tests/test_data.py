@@ -4,11 +4,13 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from data import MAX_MINUTES, Data, Pull
+from problems import find
 from samples import both, make_record, make_test
 
 if TYPE_CHECKING:
@@ -37,7 +39,7 @@ def test_branch_keeps_everything(tmp_path: Path, remote: str) -> None:
 
     second = Data(tmp_path / "second", remote, "data")
     found = second.pull(NAME, 7)
-    assert (found.info, found.runs, found.tests) == (pull.info, [make_record(2)], pull.tests)
+    assert (found.info, found.runs, found.tests) == (pull.info, pull.runs, pull.tests)
     assert (found.directory / "tests/new/x86_64.sh").read_bytes() == b"echo 1\r\n", "scripts stay as they are"
     found.add(make_record(1), {})
     assert [run["run"] for run in found.runs] == [1, 2], "in the order in which they finished"
@@ -80,6 +82,69 @@ def test_same_test_keeps_its_name(tmp_path: Path, origin: str, script: bytes | N
     pull.add(make_record(1, tests=[make_test("a", "failed")]), {"a": both(b"1")})
     pull.add(make_record(2, tests=[make_test("a", "passed", origin=origin)]), {"a": both(script)} if script else {})
     assert pull.runs[1]["tests"][0]["name"] == name
+
+
+def test_one_equal_script_does_not_make_it_the_same_test(tmp_path: Path) -> None:
+    """Keep a problem open if the test of another agent only has the same name and the same script on x86_64."""
+    pull = Pull(tmp_path, NAME, 7)
+    pull.add(make_record(1, tests=[make_test("a", "passed", "failed")]), {"a": both(b"1")})
+    pull.add(make_record(2, tests=[make_test("a", "passed", "passed")]), {"a": {"x86_64": b"1", "aarch64": b"2"}})
+    assert pull.runs[1]["tests"][0]["name"] == "a-2"
+    assert _scripts(tmp_path, "aarch64") == {"a": b"1", "a-2": b"2"}
+    assert [(problem.title, problem.state) for problem in find(pull.runs)] == [("`a` fails", "open")]
+
+
+def test_run_can_publish_again_after_a_correction(tmp_path: Path) -> None:
+    """Recognize its test by the version from back then, but keep the corrected one."""
+    pull = Pull(tmp_path, NAME, 7)
+    first = make_record(1, tests=[make_test("a", "failed", "failed")])
+    pull.add(first, {"a": both(b"1")})
+    pull.add(make_record(2, tests=[make_test("a", "passed", "passed", origin="changed")]), {"a": both(b"2")})
+    pull.add(first | {"attempt": 2}, {"a": both(b"1")})
+    assert [(run["attempt"], run["tests"][0]["name"]) for run in pull.runs] == [(2, "a"), (1, "a")]
+    assert _scripts(tmp_path) == _scripts(tmp_path, "aarch64") == {"a": b"2"}
+
+
+@pytest.mark.parametrize("order", [(2, 3), (3, 2)])
+@pytest.mark.parametrize(
+    ("levels", "scripts", "expected"),
+    [
+        # The agent of run 3 has only repeated the test on x86_64, and could not know that run 2 corrected it there.
+        (("passed", "passed"), {"aarch64": b"3"}, {"x86_64": b"2", "aarch64": b"3", "minutes": 30, "reboot": True}),
+        # It could not test aarch64, so its correction is for that too.
+        (("passed",), {"x86_64": b"3"}, {"x86_64": b"3", "aarch64": b"3", "minutes": MAX_MINUTES, "reboot": False}),
+    ],
+)
+def test_corrections_can_come_in_any_order(
+    tmp_path: Path, order: tuple[int, ...], levels: tuple[str, ...], scripts: dict[str, bytes], expected: dict[str, Any]
+) -> None:
+    """Keep the newest version for each architecture, with limits that do for all of them."""
+    pull = Pull(tmp_path, NAME, 7)
+    pull.add(make_record(1, tests=[make_test("a", "passed")]), {"a": {"x86_64": b"1"}})
+    changed = {
+        2: (make_test("a", "passed", "passed", origin="changed", minutes=30, reboot=True), {"x86_64": b"2"}),
+        3: (make_test("a", *levels, origin="changed", reason="Better"), scripts),
+    }
+    if len(levels) == 1:
+        changed[2][1]["aarch64"] = b"2"
+    for number in order:
+        test, own = changed[number]
+        pull.add(make_record(number, tests=[test]), {"a": own})
+    saved = {arch: _scripts(tmp_path, arch)["a"] for arch in ("x86_64", "aarch64")}
+    how = pull.tests["a"]
+    assert saved | {key: how[key] for key in ("minutes", "reboot")} == expected
+    assert (how["reason"], how["architectures"]) == ("Better", ["x86_64", "aarch64"])
+
+
+def test_saved_script_stays_if_nobody_knows_its_version(tmp_path: Path) -> None:
+    """Correct a test of the first runs, which did not note their versions, only where the agent did."""
+    record = make_record(1, tests=[make_test("a", "passed", "passed")])
+    Pull(tmp_path, NAME, 7).add(record, {"a": both(b"1")})
+    (tmp_path / "runs/1-1.json").write_text(json.dumps(record), encoding="utf-8")
+    pull = Pull(tmp_path, NAME, 7)
+    corrected = make_test("a", "passed", "passed", origin="changed")
+    pull.add(make_record(2, tests=[corrected]), {"a": {"aarch64": b"2"}})
+    assert (_scripts(tmp_path), _scripts(tmp_path, "aarch64")) == ({"a": b"1"}, {"a": b"2"})
 
 
 def test_each_architecture_keeps_its_own_script(tmp_path: Path) -> None:

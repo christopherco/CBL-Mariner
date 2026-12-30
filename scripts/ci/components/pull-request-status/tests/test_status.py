@@ -21,6 +21,8 @@ from problems import version
 from samples import HEAD, OLDER, both, make_record, make_test
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from samples import FakeGitHub
 
 NAME = "microsoft/azurelinux"
@@ -32,11 +34,14 @@ WEBSITE = {"html_url": "https://owner.github.io/fork/", "build_type": "workflow"
 TEST, REPEAT = "test-upstream-pull-request.lock.yml", "repeat-pull-request-tests.yml"
 
 
+def _ago(hours: float) -> str:
+    """Return a time in the past."""
+    return f"{datetime.now(UTC) - timedelta(hours=hours):%Y-%m-%dT%H:%M:%SZ}"
+
+
 def _attempt(hours_ago: float, commit: str = HEAD, conclusion: str | None = "failure") -> dict[str, Any]:
     """Describe an attempt to repeat the tests that took five hours."""
-    started, ended = (
-        f"{datetime.now(UTC) - timedelta(hours=hours):%Y-%m-%dT%H:%M:%SZ}" for hours in (hours_ago + 5, hours_ago)
-    )
+    started, ended = _ago(hours_ago + 5), _ago(hours_ago)
     return {"run": 8, "commit": commit, "started": started, "ended": ended, "conclusion": conclusion}
 
 
@@ -205,41 +210,100 @@ def test_agent_that_did_not_know_a_test_is_no_attempt(tmp_path: Path) -> None:
     assert not status.needs_repeat(pull, [])
 
 
+def _follow(pull: Pull, *running: dict[str, Any], listed: Iterable[dict[str, Any]] = ()) -> list[tuple[int, str]]:
+    """Look up how the repeats are doing, with the runs that GitHub lists. Return how each of them ended."""
+    status.follow(pull, list(running), listed, status.Trouble())
+    return [(entry["run"], entry["conclusion"]) for entry in pull.info["repeats"]]
+
+
+def _ended(fake: FakeGitHub, number: int, started: str, ended: str, conclusion: str = "cancelled") -> dict[str, Any]:
+    """Add a repeat that is over."""
+    times = {"run_started_at": started, "updated_at": ended}
+    run = _run(number, path=f".github/workflows/{REPEAT}", conclusion=conclusion, **times)
+    fake.answers[f"repos/owner/fork/actions/runs/{number}"] = run
+    fake.answers[f"repos/owner/fork/actions/runs/{number}/jobs"] = {"jobs": []}
+    return run
+
+
 def test_repeats_that_people_start_count_too(fake: FakeGitHub, tmp_path: Path) -> None:
     """Do not start one again that somebody has canceled, but go on if another one has only replaced it."""
-    path = "repos/owner/fork/actions/runs"
     pull = _tested(tmp_path, repeats=[_attempt(3, conclusion=None)])
-    ended = pull.info["repeats"][0]["ended"]
-    by_hand = {"run": 9, "subject": "tests", "mode": "repeat", "started": ended, "commit": None}
-    fake.answers[f"{path}/8"] = _run(8, conclusion="cancelled", updated_at=ended)
-    fake.answers[f"{path}/9"] = _run(9, "in_progress")
-    status.follow(pull, [by_hand])
-    assert [(entry["run"], entry["conclusion"]) for entry in pull.info["repeats"]] == [(8, "replaced"), (9, None)]
+    entry = pull.info["repeats"][0]
+    by_hand = {"run": 9, "subject": "tests", "mode": "repeat", "started": entry["ended"], "commit": None}
+    _ended(fake, 8, entry["started"], entry["ended"])
+    fake.answers["repos/owner/fork/actions/runs/9"] = _run(9, "in_progress")
+    assert _follow(pull, by_hand) == [(8, "replaced"), (9, None)]
     assert pull.info["repeats"][1]["commit"] == HEAD, "it will take the newest one"
 
-    fake.answers[f"{path}/9"] = _run(9, conclusion="failure", updated_at=_attempt(1.5)["ended"])
-    status.follow(pull, [])
+    _ended(fake, 9, entry["ended"], _ago(1.5), "failure")
+    assert _follow(pull) == [(8, "replaced"), (9, "failure")]
     assert status.needs_repeat(pull, []), "that was the first attempt"
     # Somebody runs the older one again, and then cancels it.
-    again = {"run_started_at": _attempt(1)["ended"], "updated_at": status.now()}
-    fake.answers[f"{path}/8"] = _run(8, conclusion="cancelled", **again)
-    fake.answers[f"{path}/8/jobs"] = {"jobs": []}
-    status.follow(pull, [by_hand | {"run": 8, "started": again["run_started_at"]}])
+    _ended(fake, 8, _ago(1), status.now())
+    assert _follow(pull, by_hand | {"run": 8, "started": _ago(1)}) == [(8, "cancelled"), (9, "failure")]
     assert not status.needs_repeat(pull, []), "nobody wants it"
 
 
 def test_canceling_once_is_enough(fake: FakeGitHub, tmp_path: Path) -> None:
     """Do not start another one if somebody cancels a repeat while the one that it has replaced still ends."""
-    path = "repos/owner/fork/actions/runs"
-    older, newer = _attempt(3, OLDER, None), _attempt(0.5, conclusion=None) | {"run": 9}
+    older = _attempt(3, OLDER, None)
+    newer: dict[str, Any] = _attempt(0.5, conclusion=None) | {"run": 9}
     pull = _tested(tmp_path, repeats=[older | {"ended": None}, newer | {"ended": None}])
-    for number, entry, ended in ((8, older, status.now()), (9, newer, newer["ended"])):
-        times = {"run_started_at": entry["started"], "updated_at": ended}
-        fake.answers[f"{path}/{number}"] = _run(number, conclusion="cancelled", **times)
-        fake.answers[f"{path}/{number}/jobs"] = {"jobs": []}
-    status.follow(pull, [])
-    assert [entry["conclusion"] for entry in pull.info["repeats"]] == ["replaced", "cancelled"]
+    _ended(fake, 8, older["started"], status.now())
+    _ended(fake, 9, newer["started"], newer["ended"])
+    assert _follow(pull) == [(8, "replaced"), (9, "cancelled")]
     assert not status.needs_repeat(pull, []), "nobody wants it"
+
+
+@pytest.mark.parametrize(
+    ("commit", "conclusions", "expected"),
+    [
+        # It never found out which commit it was about, so it would have been the newest one.
+        (None, ["cancelled"], False),
+        (HEAD, ["cancelled"], False),
+        (OLDER, ["cancelled"], True),
+        (None, ["failure"], True),
+        (None, ["failure", "failure"], False),
+        (OLDER, ["failure", "failure"], True),
+    ],
+)
+def test_repeats_that_end_before_anybody_looks_count_too(
+    fake: FakeGitHub, tmp_path: Path, commit: str | None, conclusions: list[str], *, expected: bool
+) -> None:
+    """Find those in GitHub's list that somebody has started and that were over within a minute."""
+    pull = _tested(tmp_path)
+    listed = [
+        _ended(fake, number, _ago(12 - number), _ago(11.9 - number), conclusion)
+        for number, conclusion in enumerate(conclusions, 8)
+    ]
+    for run in listed if commit else ():
+        fake.add_artifact(run["id"], "pull-request", {"pull-request.json": json.dumps({"head": {"sha": commit}})})
+    # Neither this one nor another pull request says anything about it.
+    others = [_run(6, conclusion="cancelled"), listed[0] | {"id": 7, "display_title": f"Test {NAME}#8"}]
+    assert _follow(pull, listed=[*others, *listed]) == list(enumerate(conclusions, 8))
+    assert status.needs_repeat(pull, []) == expected
+    fake.requests.clear()
+    _follow(pull, listed=[*others, *listed])
+    assert not fake.requests, "once is enough"
+
+
+def test_repeat_that_ran_again_unseen_counts_again(fake: FakeGitHub, tmp_path: Path) -> None:
+    """Notice that somebody has run an older one again and canceled that at once."""
+    pull = _tested(tmp_path, repeats=[_attempt(3)])
+    before = pull.info["repeats"][0]
+    first = _ended(fake, 8, before["started"], before["ended"], "failure")
+    assert (_follow(pull, listed=[first]), fake.requests) == ([(8, "failure")], []), "that is known"
+    assert _follow(pull, listed=[_ended(fake, 8, _ago(1.1), _ago(1))]) == [(8, "cancelled")]
+    assert not status.needs_repeat(pull, []), "nobody wants it"
+
+
+def test_repeat_can_be_replaced_unseen(fake: FakeGitHub, tmp_path: Path) -> None:
+    """Do not blame a person for the end of a repeat, even if GitHub's list shows late what took its place."""
+    pull = _tested(tmp_path, repeats=[_attempt(3, conclusion=None) | {"ended": None}])
+    _ended(fake, 8, _ago(8), _ago(3))
+    assert _follow(pull) == [(8, "cancelled")]
+    assert _follow(pull, listed=[_ended(fake, 9, _ago(3), _ago(2.9), "failure")]) == [(8, "replaced"), (9, "failure")]
+    assert status.needs_repeat(pull, []), "that was one attempt"
 
 
 @pytest.mark.parametrize(("overdue", "expected"), [("failure", "timed_out"), ("skipped", "cancelled")])
@@ -248,8 +312,7 @@ def test_time_limit_is_nobodys_decision(fake: FakeGitHub, tmp_path: Path, overdu
     pull = _tested(tmp_path, repeats=[_attempt(3, conclusion=None)])
     fake.answers["repos/owner/fork/actions/runs/8"] = _run(8, conclusion="cancelled")
     fake.answers["repos/owner/fork/actions/runs/8/jobs"] = {"jobs": [{"name": "overdue", "conclusion": overdue}]}
-    status.follow(pull, [])
-    assert pull.info["repeats"][0]["conclusion"] == expected
+    assert _follow(pull) == [(8, expected)]
     assert status.needs_repeat(pull, []) == (expected == "timed_out")
 
 
@@ -406,6 +469,24 @@ def test_new_commit_is_tested_again(fake: FakeGitHub, tmp_path: Path) -> None:
     code, [(path, written)] = _call(fake)
     assert (code, path) == (0, f"{ISSUES}/5"), "the next attempt has to wait"
     assert "**could not be tested**: [attempt 1](" in written["body"]
+
+
+@pytest.mark.parametrize("is_named", [True, False])
+@pytest.mark.usefixtures("remote")
+def test_repeat_that_somebody_canceled_at_once_does_not_start_again(
+    fake: FakeGitHub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, is_named: bool
+) -> None:
+    """Notice it although it was over at the first look. Its last job names it if GitHub's list does not show it yet."""
+    fake.add_issue(5, LINE)
+    fake.answers["repos/microsoft/azurelinux/pulls/7"]["head"]["sha"] = OLDER
+    (tmp_path / REPEAT).touch()
+    canceled = _ended(fake, 8, _ago(0.02), status.now())
+    if is_named:
+        monkeypatch.setattr("sys.argv", ["status.py", "8"])
+    else:
+        fake.answers[f"{WORKFLOWS}/{REPEAT}/runs"] = {"workflow_runs": [canceled]}
+    code, [(path, written)] = _call(fake)
+    assert (code, path, "running" in written["labels"]) == (0, f"{ISSUES}/5", False)
 
 
 @pytest.mark.usefixtures("remote")
