@@ -36,7 +36,7 @@ DATA = Path("/data")
 
 
 def compare_links(before: list[Any], after: list[Any], others: list[Any] | None) -> tuple[list[Any], set[str]]:
-    """Run the check. Return what it finds and the places that it asks for. Without other packages, they have nothing."""
+    """Run the check. Return what it finds and the places that it asks for. Without others, nobody has these."""
     asked: set[str] = set()
 
     def find(places: set[str]) -> set[str]:
