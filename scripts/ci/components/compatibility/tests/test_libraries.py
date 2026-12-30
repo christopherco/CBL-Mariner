@@ -651,6 +651,25 @@ def test_public_libraries(tmp_path: Path, packages: dict[str, dict[str, str]], n
     assert {(entry[0], entry[2]) for entry in changes} == {(level, "a_open@LIBA_1")}
 
 
+@pytest.mark.usefixtures("_same_types")
+def test_copies_of_a_library_that_others_need(tmp_path: Path) -> None:
+    """Others only ask for a name. The loader or a program can choose any copy, but not one for cross compilers."""
+    paths = [VERSIONED, "/usr/lib/liba.so.1", "/usr/lib64/glibc-hwcaps/x86-64-v3/liba.so.1", "/usr/lib64/own/liba.so.1"]
+    cross = "/usr/arm-linux/sys-root/usr/lib64/liba.so.1"
+    copies = [
+        Library("a", path, elf.Elf("liba.so.1", "", SYMBOLS | {f"a_{number}"}), Path("/none"))
+        for number, path in enumerate([*paths, cross])
+    ]
+    package = Package("a", "1", "1", files=dict.fromkeys([*paths, cross], File(LIBRARY)))
+    build, surroundings = Side([package], tmp_path, libraries=copies), Surroundings(needed="liba.so.1")
+    assert [library.path for library in libraries.public_libraries(build, surroundings)] == paths
+    build.libraries = copies[-1:]
+    assert libraries.public_libraries(build, surroundings) == []
+    # What only one of the copies exports is not new in it.
+    build.libraries = copies
+    assert compare(build, build) == set()
+
+
 @pytest.mark.parametrize(
     ("package", "path", "expected"),
     [

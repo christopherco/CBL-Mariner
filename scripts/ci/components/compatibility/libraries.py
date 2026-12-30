@@ -91,6 +91,8 @@ OTHER_HEADER = re.compile(r"^/usr/lib(64)?/.*\.(h|hh|hpp|hxx)$")
 HASKELL = "libHS"
 # The loader looks here without being told to. The files in the other directory name more places.
 LOADER_PLACES = {"/lib64", "/usr/lib64"}
+# What is below such a directory is for cross compilers. No program on this system loads it.
+SYSROOT = "/sys-root/"
 LOADER_CONFIG = "/etc/ld.so.conf.d/"
 # glibc includes *.conf from there, so it reads no samples, no hidden files and nothing further below.
 LOADER_FILE = re.compile(re.escape(LOADER_CONFIG) + r"[^/.][^/]*\.conf")
@@ -655,15 +657,21 @@ def _move(before: tuple[Library, Side], after: tuple[Library, Side], brought: se
 def public_libraries(published: Side, surroundings: Surroundings) -> list[Library]:
     """List the libraries that others can rely on: they can link to them, or another component already does.
 
+    Such a component only asks for a name. All libraries with this name count, because the loader or a program can
+    choose any of them, except for those that are for cross compilers. glibc has such copies of its own libraries.
+
     Haskell is left out, because its libraries have no debug information. The report says so.
     """
     components = {package.component for package in published.packages}
     linkable = set().union(*(linkable_files(published.of(component)) for component in components))
+
+    def is_needed(library: Library) -> bool:
+        return SYSROOT not in library.path and bool(surroundings.users(library.name))
+
     return [
         library
         for library in published.libraries
-        if not library.name.startswith(HASKELL)
-        and ((library.package, library.path) in linkable or surroundings.users(library.name))
+        if not library.name.startswith(HASKELL) and ((library.package, library.path) in linkable or is_needed(library))
     ]
 
 
@@ -771,7 +779,10 @@ def compare(published: Side, build: Side, surroundings: Surroundings, only: set[
 
 def _additions(old: Iterable[Library], new: Iterable[Library]) -> set[Change]:
     """List new libraries and symbols, which are always compatible."""
-    known = {library.name: library.elf.symbols for library in old}
+    # Several packages can have a library with the same name, for example one for 32-bit programs.
+    known: dict[str, set[str]] = defaultdict(set)
+    for library in old:
+        known[library.name] |= library.elf.symbols
     changes = set()
     for library in new:
         if library.name not in known:
