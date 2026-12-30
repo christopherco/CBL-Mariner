@@ -60,6 +60,11 @@ class File:
         return S_ISLNK(self.mode)
 
     @property
+    def may_be_link(self) -> bool:
+        """Whether this is a symbolic link, or can be one, because something else creates it (%ghost)."""
+        return self.is_link or self.ghost
+
+    @property
     def is_executable(self) -> bool:
         """Whether somebody can start this."""
         return bool(self.mode & 0o111)

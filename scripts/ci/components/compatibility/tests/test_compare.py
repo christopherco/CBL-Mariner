@@ -508,6 +508,37 @@ def test_package_that_customers_have_from_a_separate_repository() -> None:
     assert finding.items == [("gem", "3-1 instead of 1-3")]
 
 
+@pytest.mark.parametrize(
+    ("kind", "path", "file", "in_metadata", "in_package"),
+    [
+        (None, "/usr/lib/tool/run", File(0o100755), True, True),
+        ("ghost", "/lib/tool/run", File(0o100755, ghost=True), True, True),
+        # A package does not have to list its directories.
+        (None, "/usr/lib/tool/run/file", File(0o100755), True, True),
+        # A link on the way can lead anywhere. The metadata of a repository does not say which files are links.
+        (None, "/usr/lib/tool", File(0o120777, link="a"), True, True),
+        (None, "/usr/lib/tool", File(0o100755), True, False),
+        ("dir", "/usr/lib/tool", File(0o040755), False, False),
+        (None, "/usr/lib/tool/run-2", File(0o100755), False, False),
+    ],
+)
+def test_places_that_other_packages_have(
+    kind: str | None, path: str, file: File, *, in_metadata: bool, in_package: bool
+) -> None:
+    """A link of the new package can lead there. A component that was not built keeps its packages too."""
+    directory, _, name = path.rpartition("/")
+    data = inputs.Inputs("x86_64", ["a", "b"], None, None, None, built={"after": {"a"}})
+    data.others = [SimpleNamespace(files=[(kind, f"{directory}/", name)])]
+    data.sides["published"] = Side([])
+    place = {"/usr/lib/tool/run"}
+    assert compare._elsewhere(data, "after", place) == (place if in_metadata else set())  # noqa: SLF001
+    for component in "ab":
+        kept = Package("tool", "1", "1", source=f"{component}-1-1.src.rpm", files={path: file})
+        data.others, data.sides["published"] = [], Side([kept])
+        is_kept = in_package and component == "b"
+        assert compare._elsewhere(data, "after", place) == (place if is_kept else set())  # noqa: SLF001
+
+
 @pytest.mark.parametrize("fails", [False, True])
 def test_packages_that_work_again(monkeypatch: pytest.MonkeyPatch, *, fails: bool) -> None:
     """If nobody can say that, they are still broken by the PR."""

@@ -17,7 +17,7 @@ from packages import counted
 from rules import Change
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import Callable, Iterable, Mapping
 
     from packages import File, Package, Surroundings
 
@@ -69,6 +69,8 @@ IGNORED = re.compile(r"/\.build-id(/|$)")
 FEATURE = re.compile(r"(rust-[^+]+)\+.+(-devel)")
 # How many lines of a scriptlet the report shows around a change.
 CONTEXT = 2
+# How many links the system follows until it gives up.
+MAX_LINKS = 40
 # The number in the name of such a file changes often, and the library check looks at what matters.
 LIBRARY = re.compile(r"/[^/]+\.so\.[\w.]+$")
 
@@ -194,6 +196,79 @@ def _compare_file(old: Package, before: tuple[str, File], new: Package, after: t
                 changes.add(Change("file-access", old.name, "", path, f"{what} {value} -> {now[what]}"))
     lost = file.flags - new_file.flags
     return changes | {Change("config-flag", old.name, "", path, f"no longer {flag}") for flag in lost}
+
+
+def _by_place(packages: list[Package]) -> dict[str, File]:
+    """List files by the place where they end up.
+
+    A package can have a program and also a link to it in another directory that is the same one in Azure Linux. Such a
+    link would lead to itself there, so the program counts.
+    """
+    result: dict[str, File] = {}
+    for package in packages:
+        for path, file in package.files.items():
+            place = location(path)
+            if place not in result or result[place].is_link:
+                result[place] = file
+    return result
+
+
+def _follow(place: str, link: str, rest: str = "") -> str:
+    """Return where a link at a place leads to, or something below it."""
+    return location(os.path.normpath(Path(place).parent / link) + rest)
+
+
+def _end_of(place: str, files: Mapping[str, File]) -> str:
+    """Follow links to the place that they lead to. Return nothing if they lead in a circle.
+
+    A directory on the way there can be a link too.
+    """
+    for _ in range(MAX_LINKS):
+        parts = place.split("/")
+        fronts = ("/".join(parts[:end]) for end in range(2, len(parts) + 1))
+        # Something else creates a file that a package only names (%ghost), so it can be anything.
+        front = next((name for name in fronts if name in files and files[name].is_link and not files[name].ghost), "")
+        if not front:
+            return place
+        place = _follow(front, files[front].link, place[len(front) :])
+    return ""
+
+
+def is_at(place: str, path: str, *, may_be_link: bool) -> bool:
+    """Tell whether something in a package is at a place, or may be, because a link on the way there can lead anywhere.
+
+    A package does not have to list the directories that its files are in.
+    """
+    return f"{path}/".startswith(f"{place}/") or (place.startswith(f"{path}/") and may_be_link)
+
+
+def broken_links(published: list[Package], build: list[Package], find: Callable[[set[str]], set[str]]) -> set[Change]:
+    """List links that others can rely on and that now lead in a circle, or to a place below /usr that no package has.
+
+    Something on the system can create a place elsewhere. The function tells which places other packages have.
+    """
+
+    def is_lost(place: str, files: Mapping[str, File]) -> bool:
+        if place in files or (place and not place.startswith("/usr/")):
+            return False
+        return not place or not any(is_at(place, path, may_be_link=f.may_be_link) for path, f in files.items())
+
+    old, new = _by_place(published), _by_place(build)
+    lost = {}
+    for package in build:
+        for path, file in package.files.items():
+            place = location(path)
+            if file.is_link and not file.ghost and place in old and _is_relied_on(place, file, package):
+                # Two packages can have different files in the same place, so the first link does not come from there.
+                end = _end_of(_follow(place, file.link), new)
+                if is_lost(end, new):
+                    lost[package.name, path] = end, _end_of(place, old)
+    found = find({place for ends in lost.values() for place in ends if place}) if lost else set()
+    return {
+        Change("link-broken", name, "", path, f"to {end}, which no package has" if end else "in a circle", "")
+        for (name, path), (end, before) in lost.items()
+        if end not in found and (before in found or not is_lost(before, old))
+    }
 
 
 def compare_provides(old: Package, new: Package, build: list[Package]) -> set[Change]:

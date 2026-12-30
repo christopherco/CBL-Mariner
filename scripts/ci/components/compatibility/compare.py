@@ -36,7 +36,7 @@ from rules import CHECKS, LISTED, Change, Finding, group
 from users import Users
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
     from inputs import Inputs
     from packages import Package
@@ -79,7 +79,26 @@ def check_metadata(data: Inputs, side: str) -> Outcome:
     published, build = data.pair(side)
     surroundings = Surroundings(data.solver, side)
     changes = metadata.compare(published.packages, build.packages, rpms.is_newer, surroundings)
+    changes |= metadata.broken_links(published.packages, build.packages, functools.partial(_elsewhere, data, side))
     return Outcome(changes | _shadowed(data, side, build), metadata.count(published.packages))
+
+
+def _elsewhere(data: Inputs, side: str, places: set[str]) -> set[str]:
+    """Find out which of these places the packages have that a build does not replace."""
+
+    def entries() -> Iterator[tuple[str, bool]]:
+        for package in data.others:
+            # The metadata of a repository does not say which files are links.
+            yield from ((f"{directory}{name}", kind != "dir") for kind, directory, name in package.files)
+        for package in data.sides[PUBLISHED].packages:
+            if package.component not in data.built[side]:
+                yield from ((path, file.may_be_link) for path, file in package.files.items())
+
+    found = set()
+    for path, may_be_link in entries():
+        other = metadata.location(path)
+        found |= {place for place in places if metadata.is_at(place, other, may_be_link=may_be_link)}
+    return found
 
 
 def _shadowed(data: Inputs, side: str, build: Side) -> set[Change]:
