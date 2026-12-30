@@ -271,7 +271,8 @@ def test_runs_are_side_by_side(tmp_path: Path) -> None:
     """Show every result in the column of its run, and hide no difference between the architectures."""
     described = [{"title": f"It {name}es", "url": "", "tests": [name]} for name in ("crash", "freez")]
     unstable = make_test("race", "passed", "passed")
-    unstable["results"]["aarch64"]["unstable"] = unstable["results"]["aarch64"] | {"level": "failed"}
+    for result in unstable["results"].values():
+        result["unstable"] = result | {"level": "failed"}
     skipped = make_test("only-arm", "unknown", "passed")
     skipped["results"]["x86_64"]["pull-request"] = "skipped"
     tests = [make_test("crash", "known", "known"), make_test("freez", "known", "known"), make_test("odd", "known")]
@@ -289,7 +290,7 @@ def test_runs_are_side_by_side(tmp_path: Path) -> None:
     dash = "\N{EN DASH}"
     assert rows == [
         ["crash", "FAILED x86_64 passed aarch64", dash, "FAILED", "Reason of crash Shows: It crashes"],
-        ["race", "passed unstable", dash, dash, "Reason of race"],
+        ["race", "passed unstable x86_64 unstable aarch64", dash, dash, "Reason of race"],
         ["odd", dash, "old bug x86_64 no result aarch64", "old bug x86_64", "Reason of odd"],
         ["freez", "passed", dash, "FAILED", "Reason of freez Shows: It freezes"],
         ["only-arm", "skipped x86_64 passed aarch64", dash, dash, "Reason of only-arm"],

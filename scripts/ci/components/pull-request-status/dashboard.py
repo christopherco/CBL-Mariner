@@ -324,8 +324,11 @@ class Page:
         for level, logs in found.items():
             mark = link(element("span", MARKS[level], class_=f"mark {level}"), next(iter(logs.values())))
             lines.append(mark if len(logs) == len(ARCHITECTURES) else join((mark, " ", element("small", *logs))))
-        unstable = [result["unstable"]["log"] for result in results.values() if "unstable" in result]
-        lines += [element("small", link("unstable", log)) for log in unstable[:1]]
+        lines += [
+            element("small", link("unstable", result["unstable"]["log"]), f" {arch}")
+            for arch, result in results.items()
+            if "unstable" in result
+        ]
         details = (f"{arch}: {label(result['pull-request'], result['published'])}" for arch, result in results.items())
         return element("td", join(lines, BREAK), title="\n".join(details))
 

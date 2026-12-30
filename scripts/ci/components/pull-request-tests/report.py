@@ -273,10 +273,15 @@ class Test:
         return [replace(self, runs=repeated), *changed]
 
     def contradiction(self, arch: str) -> Run | None:
-        """Find an earlier run of the same script that ended differently. Then the test depends on chance."""
+        """Find an earlier run of the same script that ended differently with the packages of the pull request.
+
+        Then these depend on chance, and the pull request may have brought that.
+        """
         *earlier, last = self.runs[arch]
-        same = [run for run in reversed(earlier) if run.script == last.script and run.label != last.label]
-        return next((run for run in same if "unknown" not in {run.level, last.level}), None)
+        same = [
+            run for run in reversed(earlier) if run.script == last.script and "unknown" not in {run.level, last.level}
+        ]
+        return next((run for run in same if run.outcome("pull-request") != last.outcome("pull-request")), None)
 
     def is_own(self, arch: str) -> bool:
         """Tell whether the last script on an architecture is from the agent of this run, and not an earlier one."""

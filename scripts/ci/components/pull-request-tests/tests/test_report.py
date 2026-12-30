@@ -592,13 +592,15 @@ def test_tests_are_saved_as_the_agent_ran_them(artifacts: Path) -> None:
 
 
 def test_contradicting_results_are_saved(artifacts: Path) -> None:
-    """Keep a sign of a race, but none of a test that was corrected or that never ran."""
+    """Keep a sign of a race, but none of a test that was corrected or that never ran, or of an older race."""
     _record(artifacts, "race", "failed", "passed", attempt=1)
     _record(artifacts, "race", "passed", "passed", attempt=2)
     _record(artifacts, "corrected", "failed", "failed", attempt=1, text="first")
     _record(artifacts, "corrected", "passed", "passed", attempt=2)
     _record(artifacts, "lost", attempt=1)
     _record(artifacts, "lost", "passed", "passed", attempt=2)
+    _record(artifacts, "published", "passed", "failed", attempt=1)
+    _record(artifacts, "published", "passed", "passed", attempt=2)
     results = {test["name"]: test["results"]["x86_64"] for test in _saved(artifacts)["tests"]}
     assert {name for name, result in results.items() if "unstable" in result} == {"race"}
     assert results["race"]["level"] == "passed", "the last one counts"
