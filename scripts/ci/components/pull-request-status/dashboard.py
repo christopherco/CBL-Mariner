@@ -264,9 +264,14 @@ class Page:
         notes += [UNCONFIRMED] if problem.state == "unconfirmed" else []
         about = join((element("b", prose(problem.title)), *(element("div", note, class_="muted") for note in notes)))
         tests = join((element("a", element("code", name), href=f"#test-{name}") for name in problem.tests), " ")
-        place = f" on {problem.architectures[0]}" if len(problem.architectures) == 1 else ""
+        # Where a fixed one still fails, that is an old bug.
+        place = f" on {problem.architectures[0]}" if len(problem.architectures) == 1 and not problem.is_fixed else ""
+        columns = self.columns
+        if problem.is_fixed:
+            names = [(run["run"], run["attempt"]) for run in columns]
+            columns = columns[names.index((problem.since["run"], problem.since["attempt"])) + 1 :]
         seen = []
-        for run in self.columns:
+        for run in columns:
             results = [test["results"].values() for test in run["tests"] if test["name"] in problem.tests]
             logs = [result["log"] for result in itertools.chain(*results) if result["level"] in {"failed", "known"}]
             seen += [element("span", link(run["name"], logs[0]), class_="run")] if logs else []
@@ -288,7 +293,7 @@ class Page:
             purpose = [prose(test["reason"])]
             problem = problems.get(name)
             # The title of one that nobody described would only repeat the name of the test.
-            if problem and problem.state != "old" and problem.reason is None:
+            if problem and (problem.state != "old" or problem.is_fixed) and problem.reason is None:
                 place = f"#problem-{next(iter(problem.tests))}"
                 purpose.append(element("div", "Shows: ", element("a", prose(problem.title), href=place)))
             is_doubted = problem is not None and problem.state == "unconfirmed"

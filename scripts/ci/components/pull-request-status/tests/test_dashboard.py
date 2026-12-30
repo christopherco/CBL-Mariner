@@ -244,6 +244,16 @@ def test_same_title_from_two_tools(
     assert page.overview.body.count("- New: ") == (state == "New"), "the issue says the same"
 
 
+def test_old_bug_can_be_left_of_a_fixed_problem(tmp_path: Path) -> None:
+    """Say neither that it was fixed where it still fails, nor that the run that has fixed it had it."""
+    described = {"title": "It crashes", "url": "", "tests": ["a"]}
+    first = make_record(1, commit=OLDER, problems=[described], tests=[make_test("a", "known", "failed")])
+    page = _page(tmp_path, first, make_record(2, mode="repeat", tests=[make_test("a", "known", "passed")]))
+    assert _table(page, "Problems")[1:] == [["It crashes", "a", "Run 1", "Fixed in aaaaaaa"]]
+    results = "old bug x86_64 passed aarch64", "old bug x86_64 FAILED aarch64"
+    assert _table(page, "Tests by run")[1:] == [["a", *results, "Reason of a Shows: It crashes"]]
+
+
 def test_runs_are_side_by_side(tmp_path: Path) -> None:
     """Show every result in the column of its run, and hide no difference between the architectures."""
     described = [{"title": f"It {name}es", "url": "", "tests": [name]} for name in ("crash", "freez")]
