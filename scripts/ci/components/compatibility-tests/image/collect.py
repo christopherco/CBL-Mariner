@@ -101,6 +101,8 @@ def published(*, headers: bool) -> tuple[Builds, set[str]]:
             load = functools.partial(repositories.load, name, f"{name}/{ARCH}", Path(cache), None, files=headers)
             packages = patiently(load).packages
         for package in packages:
+            if not package.rpm_sourcerpm:
+                continue  # Nobody knows what it is an update of.
             if headers:
                 paths = (f"{entry[1]}{entry[2]}" for entry in package.files if entry[0] not in {"dir", "ghost"})
                 if any(is_header(package.name, path) for path in paths):

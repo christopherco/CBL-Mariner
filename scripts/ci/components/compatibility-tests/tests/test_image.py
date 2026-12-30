@@ -71,6 +71,18 @@ def test_a_build_that_lost_all_headers_is_not_skipped() -> None:
     assert collect.header_updates(builds, {"1", "3"}) == [("a", "a-1-1.src.rpm", "a-2-1.src.rpm")], "it is there"
 
 
+def test_packages_without_a_source_package_are_left_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    """There are some in the repositories. They must not stop the others from being compared."""
+    collect = importlib.import_module("collect")
+    packages = [_package(version)[1] for version in "123"]
+    for package, source in zip(packages, ("a-1-1.src.rpm", None, "a-3-1.src.rpm"), strict=True):
+        package.rpm_sourcerpm = source
+    found = SimpleNamespace(packages=packages)
+    monkeypatch.setattr(collect.repositories, "load", lambda *_, **__: found, raising=False)
+    builds, _ = collect.published(headers=False)
+    assert collect.version_updates(builds) == [("a", "a-1-1.src.rpm", "a-3-1.src.rpm")], "the others are there"
+
+
 def test_the_epoch_decides_which_build_is_newer() -> None:
     """If the numbers of a project start again, its packages get a higher epoch. One package that has it is enough."""
     collect = importlib.import_module("collect")
