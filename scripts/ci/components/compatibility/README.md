@@ -74,6 +74,13 @@ That is normal for some gems in `ruby`, but it is a FAIL if it applies to a whol
 If a new package obsoletes one of another component, dnf replaces that one. This needs a review,
 but the old package does not count as broken as well.
 
+Other teams publish in the repositories `cloud-native` and `microsoft`, which customers have
+switched on by default. What is there belongs to other components, even if its source has the
+same name, and no PR for 4.0 removes it. So far, only `containernetworking-plugins` is in Base too.
+If the new package is not higher than the one from there, this only needs a review: nothing
+breaks, and those who have switched that repository off still get the new one. The comparison is
+about them then. It only leaves out that one package, and not all others in the repository.
+
 If a Rust crate drops an optional feature, the package for it disappears, such as
 `rust-cssparser+dummy_match_byte-devel`. That is only listed as long as the package of the crate
 itself stays: customers do not install these, and what needs one to build is found by another

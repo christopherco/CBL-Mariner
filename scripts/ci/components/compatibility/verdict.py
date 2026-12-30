@@ -143,10 +143,14 @@ def _takeover_notes(takeovers: list[dict[str, Any]]) -> list[str]:
     notes = []
     for entry in takeovers:
         names = ", ".join(code(str(name)) for name in entry["packages"])
-        text = f"{names} from the component {code(str(entry['component']))}, version {code(str(entry['version']))}"
+        # In a separate repository, the component often has the same name.
+        repository, _, component = str(entry["component"]).rpartition("/")
+        origin = f"repository {code(repository)}" if repository else f"component {code(component)}"
+        text = f"{names} from the {origin}, version {code(str(entry['version']))}"
         one, it = ("one", "it") if len(entry["packages"]) == 1 else ("ones", "them")
         if entry["successor"]:
-            source = f"The new {one} from {code(str(entry['successor']))} will replace {it}"
+            place = "this PR" if repository else code(str(entry["successor"]))
+            source = f"The new {one} from {place} will replace {it}"
             notes.append(f"So far, customers have {text}. {source}, so the comparison starts from there.")
         else:
             notes.append(f"Customers have {text}, because that is the highest one.")

@@ -34,6 +34,8 @@ SERVER = "https://packages.microsoft.com/azurelinux/4/prod"
 # The publish channels of azldev and the repository that each of them ends up in.
 CHANNELS = {"rpm-base": "base", "rpm-sdk": "builddeps", "rpm-nvidia": "nvidia"}
 REPOSITORIES = ("base", "builddeps", "cloud-native", "microsoft", "nvidia")
+# Other teams publish their own packages in these, and nothing from 4.0 gets there.
+SEPARATE = {*REPOSITORIES} - {*CHANNELS.values()}
 # What a system has enabled that uses a repository. Images only enable the first three by
 # default, so a package in Base that needs one from Build Dependencies is of no use there.
 ENABLED = {
@@ -72,6 +74,15 @@ class Repository:
     checksum: str
     packages: list[Any]
     later: list[Any] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        """Put what other teams publish into components of its own, even if a source has the name of one of ours.
+
+        No update from 4.0 removes such a package from its repository.
+        """
+        if self.name in SEPARATE:
+            for package in self.packages + self.later:
+                package.rpm_sourcerpm = f"{self.name}/{package.rpm_sourcerpm or ''}"
 
 
 def _fetch(files: list[tuple[str, Path, int]]) -> str:
@@ -176,11 +187,11 @@ def load(name: str, path: str, cache: Path, before: int | None, *, files: bool) 
     cr.xml_parse_primary(str(paths["primary"]), pkgcb=lambda p: packages.update({p.pkgId: p}), do_files=not files)
     if files:
         cr.xml_parse_filelists(str(paths["filelists"]), newpkgcb=lambda key, *_: packages.get(key))
-    result = Repository(name, url, sha256(index), [])
+    parts: tuple[list[Any], list[Any]] = ([], [])
     for package in packages.values():
         package.location_base = url
-        (result.packages if before is None or package.time_build < before else result.later).append(package)
-    return result
+        parts[before is not None and package.time_build >= before].append(package)
+    return Repository(name, url, sha256(index), *parts)
 
 
 def write(packages: list[Any], directory: Path) -> None:

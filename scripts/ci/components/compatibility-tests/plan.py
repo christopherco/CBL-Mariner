@@ -25,6 +25,7 @@ EXPECTED = {
     "python-alembic-1.20.0-2": "REVIEW",  # It conflicts with a package that it worked together with before.
     "cups-2.4.21-8": "REVIEW",  # Types changed that programs use.
     "libkcapi-1.5.1-1": "REVIEW",  # A function returns another type, but only in an old version of its symbol.
+    "containernetworking-plugins-1.10.0-2": "REVIEW",  # It is compared with the package from cloud-native.
     "lcms2-2.16-10": "PASS",  # It only has another patch.
 }
 # With more updates than this, some share a job.

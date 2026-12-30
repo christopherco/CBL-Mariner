@@ -150,6 +150,23 @@ def test_what_works_today(solve: Any) -> None:  # noqa: ANN401 - See the fixture
     assert solver.works(names) == {name: name in works for name in names if name != "gone"}
 
 
+def test_separate_repository_keeps_its_packages(solve: Any) -> None:  # noqa: ANN401 - See the fixture.
+    """An update from 4.0 removes nothing there, even if the source of a package has the name of our component."""
+    packages = [entry("lib-libs", "0"), entry("lib-extra", has=("extra",)), entry("tool", needs=("extra",))]
+    separate = repositories.Repository("cloud-native", "", "", packages)
+    published = {"base": [OLD_LIBRARY], "cloud-native": separate.packages}
+    assert others(solve(published, {"base": [NEW_LIBRARY]})) == set()
+
+
+def test_package_from_a_separate_repository_already_lacks_something(solve: Any) -> None:  # noqa: ANN401
+    """The new package that takes its place can lack the same without being to blame."""
+    separate = repositories.Repository("microsoft", "", "", [entry("lib-libs", "2", needs=("nothing",))])
+    published = {"base": [OLD_LIBRARY], "microsoft": separate.packages}
+    solver = solve(published, {"base": [entry("lib-libs", "3", needs=("nothing",))]})
+    solver.taken = {"lib-libs"}
+    assert solver.broken_builds(PUBLISHED) == solver.broken_builds("after") == {"lib-libs": {"needs nothing"}}
+
+
 def test_same_problem_with_another_build(solve: Any) -> None:  # noqa: ANN401 - See the fixture.
     """The solver names the builds of the packages in it. That does not make it another problem."""
     published = {"base": [OLD_LIBRARY, entry("other"), entry("suite", needs=("lib-libs", "other"))]}

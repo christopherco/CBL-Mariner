@@ -107,6 +107,7 @@ def run(name: str, published: Side, solver: Any = None, **builds: Side) -> list[
         others=[SimpleNamespace(name="program", files=[("", "/usr/bin/", "tool")])],
         built=builds,
         shadowed=dict.fromkeys(builds, ()),
+        outranked=dict.fromkeys(builds, ()),
         works_today=lambda _: {},
         work=Path(),
     )

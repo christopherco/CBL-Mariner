@@ -86,10 +86,11 @@ def _shadowed(data: Inputs, side: str, build: Side) -> set[Change]:
     """List packages that nobody gets, because another component has a version that is not lower.
 
     That is normal for the gems of ruby, because some of them have a component of their own too. But
-    if it applies to all packages of a component, the whole build is for nobody.
+    if it applies to all packages of a component, the whole build is for nobody. If a separate
+    repository has the higher version, those who switched that off still get the new one.
     """
     others = {package.component for package in build.packages}
-    return {
+    changes = {
         Change(
             "package-shadowed" if rival.ours.component in others else "version-not-higher",
             rival.ours.name,
@@ -99,6 +100,11 @@ def _shadowed(data: Inputs, side: str, build: Side) -> set[Change]:
         for rival in data.shadowed[side]
         if rival.ours.component in data.built[side]
     }
+    for rival in data.outranked[side]:
+        if rival.ours.component in data.built[side]:
+            repository, detail = rival.component.partition("/")[0], f"{rival.version} instead of {rival.ours.evr}"
+            changes.add(Change("update-hidden", rival.ours.name, repository, rival.ours.name, detail, ""))
+    return changes
 
 
 def check_headers(data: Inputs, side: str) -> Outcome:
