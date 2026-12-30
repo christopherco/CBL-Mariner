@@ -6,7 +6,8 @@
 DATA: metadata
 
 This runs metadata.broken_links() on all published version updates for x86_64. What other packages have
-is taken from everything that was published just before each update.
+is taken from everything that was published just before each update. It also counts all links in a circle, whether
+they are new or not, and files that a package has in two directories that are the same one, such as /usr/sbin.
 """
 
 from __future__ import annotations
@@ -49,16 +50,34 @@ def compare_links(before: list[Any], after: list[Any], others: list[Any] | None)
     return sorted(metadata.broken_links(before, after, find), key=lambda change: change.item), asked
 
 
+def count(packages: list[Any]) -> tuple[int, int, int]:
+    """Count the links that others can rely on, those of them in a circle, and the files that are there twice."""
+    # The names of the places are internal, but this is about exactly what the check does.
+    files = metadata._by_place(packages)  # noqa: SLF001
+    links = [
+        metadata._end_of(metadata._follow(metadata.location(path), file.link), files)  # noqa: SLF001
+        for package in packages
+        for path, file in package.files.items()
+        if file.is_link and metadata._is_relied_on(metadata.location(path), file, package)  # noqa: SLF001
+    ]
+    twice = sum(len(package.files) - len(set(map(metadata.location, package.files))) for package in packages)
+    return len(links), links.count(""), twice
+
+
 def try_examples() -> None:
     """Make sure that this finds something if there is something."""
-    program = [Package("a", "1", "1", files={"/usr/bin/a": File(0o100755)})]
-    link = [Package("a", "2", "1", files={"/usr/bin/a": File(0o120777, link="../lib/b")})]
+    program = File(0o100755)
+    before = [Package("a", "1", "1", files={"/usr/bin/a": program})]
     other = SimpleNamespace(files=[(None, "/lib/", "b")])
-    for others, expected in (([], 1), ([other], 0)):
-        found, asked = compare_links(program, link, others)
-        if len(found) != expected or not asked:
-            raise ValueError(f"the example led to {found}")
-    print("2 examples are right", flush=True)
+    for link, others, expected in (("../lib/b", [], 1), ("../lib/b", [other], 0), ("../bin/a", [other], 1)):
+        after = [Package("a", "2", "1", files={"/usr/bin/a": File(0o120777, link=link)})]
+        found, _ = compare_links(before, after, others)
+        if len(found) != expected or count(after)[1:] != (int(link == "../bin/a"), 0):
+            raise ValueError(f"the example with {link} led to {found} and {count(after)}")
+    both = [Package("a", "2", "1", files={"/usr/bin/a": program, "/usr/sbin/a": File(0o120777, link="../bin/a")})]
+    if compare_links(before, both, [])[0] or count(both) != (1, 0, 1):
+        raise ValueError(f"the example with two directories led to {count(both)}")
+    print("4 examples are right", flush=True)
 
 
 def read(update: list[Any]) -> tuple[list[Any], list[Any]]:
@@ -70,18 +89,13 @@ def read(update: list[Any]) -> tuple[list[Any], list[Any]]:
     return before, after
 
 
-def look(update: list[Any]) -> tuple[int, bool, str]:
-    """Count the links that matter in an update, and tell whether other packages have to be asked."""
+def look(update: list[Any]) -> tuple[tuple[int, int, int], bool, str]:
+    """Count the links in an update, and tell whether it is worth asking other packages."""
     try:
         before, after = read(update)
-        number = sum(
-            file.is_link and metadata._is_relied_on(metadata.location(path), file, package)  # noqa: SLF001
-            for package in after
-            for path, file in package.files.items()
-        )
-        return number, bool(compare_links(before, after, None)[1]), ""
+        return count(after), any(compare_links(before, after, None)), ""
     except Exception as error:  # noqa: BLE001 - The summary says that this did not finish.
-        return 0, False, f"{update[0]} {update[2]}: {error!r}"[:300]
+        return (0, 0, 0), False, f"{update[0]} {update[2]}: {error!r}"[:300]
 
 
 def published() -> list[Any]:
@@ -120,12 +134,16 @@ def main() -> int:
         names = {"component": component, "from": old, "to": new}
         hits += [names | {"package": change.package, "link": change.item, "leads": change.detail} for change in found]
         print(f"{new}: {len(asked)} places, {len(found)} links that lead nowhere", flush=True)
+    links, circles, twice = (sum(row[0][part] for row in rows) for part in range(3))
     numbers = {
         "updates": len(updates),
-        "links that others can rely on": sum(row[0] for row in rows),
+        "links that others can rely on": links,
+        "links in a circle, new or old": circles,
+        "files in two directories that are the same one": twice,
         "updates with links that lead out of their packages": len(open_ones),
         "places that other packages were asked for": places,
-        "links that lead nowhere": len(hits),
+        "links that lead nowhere now": len(hits),
+        "links that lead in a circle now": sum(hit["leads"] == "in a circle" for hit in hits),
     }
     answer = {"numbers": numbers, "hits": hits, "problems": [row[2] for row in rows if row[2]]}
     Path(sys.argv[1]).write_text(json.dumps(answer, indent=1), encoding="utf-8")
