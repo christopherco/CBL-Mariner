@@ -651,6 +651,47 @@ def test_public_libraries(tmp_path: Path, packages: dict[str, dict[str, str]], n
     assert {(entry[0], entry[2]) for entry in changes} == {(level, "a_open@LIBA_1")}
 
 
+CROSS, SMALL = "/usr/arm-linux/sys-root/usr/lib64/liba.so.1", "/usr/lib/liba.so.1"
+FIRST, SECOND = "/usr/lib64/first/liba.so.1", "/usr/lib64/second/liba.so.1"
+
+
+@pytest.mark.usefixtures("_same_types")
+@pytest.mark.parametrize(
+    ("paths", "others", "expected"),
+    [
+        # Only a cross compiler uses this copy, and 32-bit programs have a loader of their own.
+        ([VERSIONED, CROSS, SMALL], {}, [VERSIONED, SMALL]),
+        # The loader or the linker knows one of the directories.
+        ([FIRST, SECOND], {"/etc/ld.so.conf.d/a.conf": "/usr/lib64/second"}, [SECOND]),
+        ([FIRST, SECOND], {"/usr/lib64/pkgconfig/a.pc": "Libs: -L/usr/lib64/first -l:liba.so.1"}, [FIRST]),
+        # Programs find these through a path of their own.
+        ([FIRST, SECOND], {}, [FIRST, SECOND]),
+        ([CROSS], {}, [CROSS]),
+    ],
+)
+def test_copies_of_a_library_that_others_need(
+    tmp_path: Path, paths: list[str], others: dict[str, str], expected: list[str]
+) -> None:
+    """Others only ask for a name. A copy that no program loads is private, and may have no debug information."""
+    for path, text in others.items():
+        (tmp_path / "a" / path.lstrip("/")).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / "a" / path.lstrip("/")).write_text(text, encoding="utf-8")
+    package = Package("a", "1", "1", files=dict.fromkeys([*paths, *others], File(LIBRARY)))
+    copies = [
+        Library("a", path, elf.Elf("liba.so.1", "", SYMBOLS | {f"a_{number}"}), Path("/none"))
+        for number, path in enumerate(paths)
+    ]
+    build = Side([package], tmp_path, libraries=copies)
+    found = libraries.public_libraries(build, Surroundings(needed="liba.so.1"))
+    assert [library.path for library in found] == expected
+    # Another component of the same PR has a library with this name in the usual place.
+    build.libraries = [*copies, replace(copies[0], path=VERSIONED, component="b")]
+    rest = [library.path for library in libraries.public_libraries(build, Surroundings(needed="liba.so.1"))]
+    assert rest == [*expected, VERSIONED]
+    # What only one of the copies exports is not new in it.
+    assert compare(build, build) == set()
+
+
 @pytest.mark.parametrize(
     ("package", "path", "expected"),
     [

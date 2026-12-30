@@ -91,6 +91,8 @@ OTHER_HEADER = re.compile(r"^/usr/lib(64)?/.*\.(h|hh|hpp|hxx)$")
 HASKELL = "libHS"
 # The loader looks here without being told to. The files in the other directory name more places.
 LOADER_PLACES = {"/lib64", "/usr/lib64"}
+# This is where the loader of 32-bit programs looks. glibc has libraries for these too.
+OTHER_PLACES = {"/lib", "/usr/lib"}
 LOADER_CONFIG = "/etc/ld.so.conf.d/"
 # glibc includes *.conf from there, so it reads no samples, no hidden files and nothing further below.
 LOADER_FILE = re.compile(re.escape(LOADER_CONFIG) + r"[^/.][^/]*\.conf")
@@ -655,15 +657,29 @@ def _move(before: tuple[Library, Side], after: tuple[Library, Side], brought: se
 def public_libraries(published: Side, surroundings: Surroundings) -> list[Library]:
     """List the libraries that others can rely on: they can link to them, or another component already does.
 
+    Such a component only asks for a name. If there are several libraries with it, those count that the loader or the
+    linker finds. glibc, for example, also has a copy of libc.so.6 for cross compilers, which no program loads. But a
+    program can know the directory of a library itself. So if none of them is in such a place, all of them count.
+
     Haskell is left out, because its libraries have no debug information. The report says so.
     """
     components = {package.component for package in published.packages}
     linkable = set().union(*(linkable_files(published.of(component)) for component in components))
+    places = _loader_places(published) | OTHER_PLACES
+    found = {
+        (library.component, library.name)
+        for library in published.libraries
+        if library.directory in places or (library.package, library.path) in linkable
+    }
+
+    def is_needed(library: Library) -> bool:
+        is_first_choice = library.directory in places or (library.component, library.name) not in found
+        return is_first_choice and bool(surroundings.users(library.name))
+
     return [
         library
         for library in published.libraries
-        if not library.name.startswith(HASKELL)
-        and ((library.package, library.path) in linkable or surroundings.users(library.name))
+        if not library.name.startswith(HASKELL) and ((library.package, library.path) in linkable or is_needed(library))
     ]
 
 
@@ -771,7 +787,10 @@ def compare(published: Side, build: Side, surroundings: Surroundings, only: set[
 
 def _additions(old: Iterable[Library], new: Iterable[Library]) -> set[Change]:
     """List new libraries and symbols, which are always compatible."""
-    known = {library.name: library.elf.symbols for library in old}
+    # Several packages can have a library with the same name, for example one for 32-bit programs.
+    known: dict[str, set[str]] = defaultdict(set)
+    for library in old:
+        known[library.name] |= library.elf.symbols
     changes = set()
     for library in new:
         if library.name not in known:
