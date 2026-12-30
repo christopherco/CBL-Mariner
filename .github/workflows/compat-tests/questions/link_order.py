@@ -61,6 +61,16 @@ def is_mixed(link: str) -> bool:
     return any(part == ".." and before != ".." for before, part in itertools.pairwise(parts))
 
 
+def only_directory(place: str, link: str, files: dict[str, Any]) -> str:
+    """Tell what a link leads to that only works with a directory, because it ends with a slash or a dot."""
+    if not link.endswith(("/", "/.")):
+        return ""
+    end = follow_like_the_system(place, files)
+    if end in files:
+        return "directory" if files[end].is_directory else "file"
+    return "directory" if any(path.startswith(f"{end}/") for path in files) else "elsewhere"
+
+
 def compare(packages: list[Any]) -> tuple[int, list[dict[str, str]], list[dict[str, str]]]:
     """Count the links, and list those that go up again, and those that the check follows to another place."""
     files = metadata._by_place(packages)  # noqa: SLF001 - This is about exactly what the check does.
@@ -73,6 +83,8 @@ def compare(packages: list[Any]) -> tuple[int, list[dict[str, str]], list[dict[s
         number += 1
         if is_mixed(file.link):
             mixed.append({"place": place, "link": file.link})
+        if kind := only_directory(place, file.link, files):
+            mixed.append({"place": place, "link": file.link, "slash": kind})
         ours, real = end_of(place, files), follow_like_the_system(place, files)
         if ours != real:
             hits.append({"place": place, "link": file.link, "check": ours, "system": real})
@@ -91,7 +103,13 @@ def try_examples() -> None:
         real = follow_like_the_system("/usr/bin/a", files)
         if (number, len(mixed), real) != (2, int("/dir/.." in link), end):
             raise ValueError(f"the example with {link} led to {number}, {mixed}, {real}")
-    print("4 examples are right", flush=True)
+    files = {"/usr/lib/file": plain, "/usr/lib/dir/file": plain}
+    kinds = {"../lib/file/": "file", "../lib/dir/": "directory", "../lib/dir/.": "directory", "/etc/a/": "elsewhere"}
+    for link, kind in {**kinds, "../lib/file": ""}.items():
+        found = only_directory("/usr/bin/a", link, files | {"/usr/bin/a": File(0o120777, link=link)})
+        if found != kind:
+            raise ValueError(f"the example with {link} led to {found}")
+    print("9 examples are right", flush=True)
 
 
 def look(update: list[Any]) -> tuple[int, list[dict[str, str]], list[dict[str, str]], str]:
@@ -121,11 +139,13 @@ def main() -> int:
     numbers = {
         "updates": len(updates),
         "links in both builds of all updates": sum(row[0] for row in rows),
-        "links with .. behind a name": sum(len(row[1]) for row in rows),
+        "links with .. behind a name": sum("slash" not in link for row in rows for link in row[1]),
+        "links with a slash or a dot at the end": sum("slash" in link for row in rows for link in row[1]),
+        "of these, to a normal file": sum(link.get("slash") == "file" for row in rows for link in row[1]),
         "links that the check follows to another place than the system": len(hits),
     }
     answer = {"numbers": numbers, "hits": hits, "problems": [row[3] for row in rows if row[3]]}
-    answer["links with .. behind a name"] = [link for row in rows for link in row[1]]
+    answer["links with .. behind a name or a slash at the end"] = [link for row in rows for link in row[1]]
     Path(sys.argv[1]).write_text(json.dumps(answer, indent=1), encoding="utf-8")
     print(numbers, flush=True)
     return 0
