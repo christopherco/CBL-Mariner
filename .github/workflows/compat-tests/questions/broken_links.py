@@ -55,7 +55,7 @@ def count(packages: list[Any]) -> tuple[int, int, int]:
     # The names of the places are internal, but this is about exactly what the check does.
     files = metadata._by_place(packages)  # noqa: SLF001
     links = [
-        metadata._end_of(metadata._follow(metadata.location(path), file.link), files)  # noqa: SLF001
+        metadata._follow(str(Path(metadata.location(path)).parent / file.link), files)[-1]  # noqa: SLF001
         for package in packages
         for path, file in package.files.items()
         if file.is_link and metadata._is_relied_on(metadata.location(path), file, package)  # noqa: SLF001
@@ -69,7 +69,8 @@ def try_examples() -> None:
     program = File(0o100755)
     before = [Package("a", "1", "1", files={"/usr/bin/a": program})]
     other = SimpleNamespace(files=[(None, "/lib/", "b")])
-    for link, others, expected in (("../lib/b", [], 1), ("../lib/b", [other], 0), ("../bin/a", [other], 1)):
+    examples = [("../lib/b", [], 1), ("../lib/b", [other], 0), ("../bin/a", [other], 1), ("../lib/c/../b", [other], 1)]
+    for link, others, expected in examples:
         after = [Package("a", "2", "1", files={"/usr/bin/a": File(0o120777, link=link)})]
         found, _ = compare_links(before, after, others)
         if len(found) != expected or count(after)[1:] != (int(link == "../bin/a"), 0):
@@ -77,7 +78,7 @@ def try_examples() -> None:
     both = [Package("a", "2", "1", files={"/usr/bin/a": program, "/usr/sbin/a": File(0o120777, link="../bin/a")})]
     if compare_links(before, both, [])[0] or count(both) != (1, 0, 1):
         raise ValueError(f"the example with two directories led to {count(both)}")
-    print("4 examples are right", flush=True)
+    print("5 examples are right", flush=True)
 
 
 def read(update: list[Any]) -> tuple[list[Any], list[Any]]:

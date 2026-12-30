@@ -8,6 +8,9 @@ DATA: metadata
 This looks at the newest packages of all components in Base and Build Dependencies for x86_64. The metadata of the
 repositories shows which components can have such a library. Only their packages are downloaded, and the functions of
 the check decide about them. The data of the updates is not used for that.
+
+It also lists all public libraries of these components. So the answers for two versions of the check show what each of
+them judges differently.
 """
 
 from __future__ import annotations
@@ -63,8 +66,8 @@ def names_of(path: str) -> set[str]:
     return {f"{match[1]}{'.'.join(parts[:end])}" for end in range(1, len(parts) + 1)} if match else set()
 
 
-def judge(side: Any, needed: set[str]) -> list[Row]:  # noqa: ANN401 - The same applies here.
-    """List the libraries of a component that this is about, given the names that other components need."""
+def judge(side: Any, needed: set[str]) -> tuple[list[Row], list[str]]:  # noqa: ANN401 - The same applies here.
+    """List the libraries of a component that this is about, given the names that others need, and all public ones."""
 
     def public(names: set[str]) -> set[tuple[str, str]]:
         surroundings = SimpleNamespace(users=lambda name: {"other": {""}} if name in names else {})
@@ -84,7 +87,7 @@ def judge(side: Any, needed: set[str]) -> list[Row]:  # noqa: ANN401 - The same 
             row = {"package": library.package, "path": library.path, "name": library.name}
             row |= {"twins": sorted(twins), "is_public": key in now, "has_types": elf.has_types(library.file)}
             rows.append(row | {"build_id": library.elf.build_id})
-    return rows
+    return rows, sorted(map(" ".join, now))
 
 
 def try_examples() -> None:
@@ -104,10 +107,14 @@ def try_examples() -> None:
             subprocess.run(command, input="int a(void) { return 1; }", check=True, encoding="utf-8")
         side = libraries.Side([Package("a", "1", "1", files=dict.fromkeys(paths, File(0o100755)))], root)
         side.libraries = libraries.find_libraries(side)
-        found = {row["path"]: (row["is_public"], bool(row["twins"])) for row in judge(side, {"liba.so.1", "libb.so.1"})}
-    expected = {"/usr/arm-linux/sys-root/usr/lib64/liba.so.1": (False, True), "/usr/lib64/own/libb.so.1": (True, False)}
+        rows, public = judge(side, {"liba.so.1", "libb.so.1"})
+    found = {row["path"]: bool(row["twins"]) for row in rows}
+    expected = {"/usr/arm-linux/sys-root/usr/lib64/liba.so.1": True, "/usr/lib64/own/libb.so.1": False}
     if found != expected or names_of("/usr/lib64/libx.so.1.2") != {"libx.so", "libx.so.1", "libx.so.1.2"}:
         raise ValueError(f"the example led to {found}")
+    # Whether the copy for a cross compiler is public depends on the version of the check.
+    if {"a /usr/lib64/liba.so.1", "a /usr/lib64/own/libb.so.1"} - {*public} or "a /usr/lib64/own/libc.so.1" in public:
+        raise ValueError(f"these libraries of the example are public: {public}")
     print("the examples are right", flush=True)
 
 
@@ -132,7 +139,7 @@ def candidates(components: dict[str, list[Any]], users: dict[str, set[str]]) -> 
     return result
 
 
-def examine(component: str) -> list[Row]:
+def examine(component: str) -> tuple[list[Row], list[str]]:
     """Download the packages of a component and judge its libraries."""
     packages, needed, debug = TASKS[component]
     with tempfile.TemporaryDirectory() as directory:
@@ -141,7 +148,7 @@ def examine(component: str) -> list[Row]:
         data = inputs.Inputs(ARCH, [component], None, work, None)
         data.add_side("published", [rpms.read(path, "base") for path in paths], [])
         side = data.sides["published"]
-        rows = judge(side, needed)
+        rows, public = judge(side, needed)
         wanted = {row["build_id"] for row in rows if row["build_id"] and not row["has_types"]}
         links = {str(elf.debug_file(Path("/"), build_id)) for build_id in wanted}
         found = [p for p in debug if any(path in links or "/.dwz/" in path for path in paths_of(p))] if links else []
@@ -151,7 +158,7 @@ def examine(component: str) -> list[Row]:
         for row in rows:
             if build_id := row.pop("build_id"):
                 row["has_types"] |= elf.has_types(elf.debug_file(side.debug, build_id))
-        return [{"component": component, **row} for row in rows]
+        return [{"component": component, **row} for row in rows], public
 
 
 def main() -> int:
@@ -181,13 +188,13 @@ def main() -> int:
     number = len(components)
     del everything, components, debug, users
     gc.collect()
-    rows, problems = [], []
+    rows, problems, public = [], [], {}
     context = multiprocessing.get_context("fork")
     with concurrent.futures.ProcessPoolExecutor(os.cpu_count(), context, max_tasks_per_child=None) as pool:
         futures = {pool.submit(examine, component): component for component in TASKS}
         for future in concurrent.futures.as_completed(futures):
             try:
-                found = future.result()
+                found, public[futures[future]] = future.result()
             except Exception as error:  # noqa: BLE001 - The summary says that this did not finish.
                 problems.append(f"{futures[future]}: {error!r}"[:300])
                 continue
@@ -206,7 +213,8 @@ def main() -> int:
         "without a twin, and without debug information": sum(not row["has_types"] for row in alone),
     }
     hits = sorted(rows, key=lambda row: (not row["twins"], row["has_types"], row["component"], row["path"]))
-    answer = {"numbers": numbers, "hits": hits, "problems": sorted(problems)}
+    numbers["public libraries in these components"] = sum(map(len, public.values()))
+    answer = {"numbers": numbers, "hits": hits, "problems": sorted(problems), "public": dict(sorted(public.items()))}
     Path(sys.argv[1]).write_text(json.dumps(answer, indent=1), encoding="utf-8")
     print(numbers, flush=True)
     return 0
