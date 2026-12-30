@@ -23,6 +23,8 @@ the packages of an upstream pull request in VMs, and
 runs for a pull request.
 [`compatibility/`](compatibility/README.md) has those for the workflow that checks whether a
 pull request stays compatible with the published packages.
+[`compatibility-tests/`](compatibility-tests/README.md) has those for the workflow that tests the
+compatibility check on published packages.
 
 ## Base promotion gate
 
