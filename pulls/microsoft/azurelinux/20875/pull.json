@@ -2,6 +2,7 @@
   "repository": "microsoft/azurelinux",
   "number": 20875,
   "repeats": [],
+  "checks": [],
   "title": "[AutoPR- Security] Patch lcms2 for CVE-2026-41254 [HIGH]",
   "author": "azurelinux-ci-jwt-app[bot]",
   "state": "merged",

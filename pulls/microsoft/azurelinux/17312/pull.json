@@ -2,6 +2,7 @@
   "repository": "microsoft/azurelinux",
   "number": 17312,
   "repeats": [],
+  "checks": [],
   "title": "chore(libkml): re-render spec",
   "author": "christopherco",
   "state": "merged",

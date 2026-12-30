@@ -2,6 +2,7 @@
   "repository": "christopherco/CBL-Mariner",
   "number": 117,
   "repeats": [],
+  "checks": [],
   "title": "fix(libarchive): update to 3.8.12",
   "author": "christopherco",
   "state": "open",

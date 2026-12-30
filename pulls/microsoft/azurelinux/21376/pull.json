@@ -2,6 +2,7 @@
   "repository": "microsoft/azurelinux",
   "number": 21376,
   "repeats": [],
+  "checks": [],
   "title": "[AutoPR- Security] Patch rust-zip for CVE-2026-115907, CVE-2026-115908, CVE-2026-115909 [HIGH]",
   "author": "azurelinux-ci-jwt-app[bot]",
   "state": "open",

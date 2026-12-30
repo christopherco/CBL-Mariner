@@ -2,6 +2,7 @@
   "repository": "microsoft/azurelinux",
   "number": 20954,
   "repeats": [],
+  "checks": [],
   "title": "[AutoPR- Security] Patch glibc for CVE-2026-146838, CVE-2026-136270 [HIGH]",
   "author": "azurelinux-ci-jwt-app[bot]",
   "state": "merged",

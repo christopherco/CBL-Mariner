@@ -2,6 +2,7 @@
   "repository": "microsoft/azurelinux",
   "number": 20173,
   "repeats": [],
+  "checks": [],
   "title": "fix(nss): update to 3.133.0 for Firefox 159",
   "author": "Kanishk-Bansal",
   "state": "merged",

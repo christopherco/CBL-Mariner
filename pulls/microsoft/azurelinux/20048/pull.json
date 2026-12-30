@@ -2,6 +2,7 @@
   "repository": "microsoft/azurelinux",
   "number": 20048,
   "repeats": [],
+  "checks": [],
   "title": "fix(wget2): upgrade to 2.3.0 to address CVEs",
   "author": "Kanishk-Bansal",
   "state": "merged",

@@ -2,6 +2,7 @@
   "repository": "microsoft/azurelinux",
   "number": 21163,
   "repeats": [],
+  "checks": [],
   "title": "fix(dbus): upgrade to 1.16.6 to address CVE-2026-143951, CVE-2026-143952",
   "author": "azurelinux-ci-jwt-app[bot]",
   "state": "merged",
