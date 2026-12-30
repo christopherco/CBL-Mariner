@@ -55,11 +55,15 @@ class Workflow:
     mode: str
 
 
+CHECK = "check-compatibility.lock.yml"
 WORKFLOWS = {
     "test-upstream-pull-request.lock.yml": Workflow("Test Upstream Pull Request", "tests", "agent"),
     "repeat-pull-request-tests.yml": Workflow("Repeat Pull Request Tests", "tests", "repeat"),
-    "check-compatibility.lock.yml": Workflow("Check Compatibility", "compatibility", "script"),
+    CHECK: Workflow("Check Compatibility", "compatibility", "script"),
 }
+
+# The compatibility check has no verdict of its own if a pull request changes no package.
+NOTHING = "NOTHING TO CHECK"
 
 # This version of the repository may not have this one yet.
 REPEAT = Path(__file__).resolve().parents[4] / ".github/workflows/repeat-pull-request-tests.yml"
@@ -176,7 +180,10 @@ def _read(archive: zipfile.ZipFile, path: str) -> bytes:
 
 @_untrusted()
 def tested_commit(run: dict[str, Any]) -> str | None:
-    """Tell which commit a run of the tests is about, once it knows that itself."""
+    """Tell which commit a run is about, once it knows that itself."""
+    if workflow(run) == WORKFLOWS[CHECK]:
+        plan = _plan(run)
+        return fit(plan["head"], RECORD["commit"], "plan.json") if plan else None
     archive = _artifact(run, "pull-request")
     return json.loads(_read(archive, "pull-request.json"))["head"]["sha"] if archive else None
 
@@ -203,20 +210,14 @@ def _tests(run: dict[str, Any]) -> Found | None:
     return record, scripts
 
 
-def _compatibility(run: dict[str, Any]) -> Found | None:
-    """Convert the result of the compatibility check. Runs without one rejected their input."""
-    archive = _artifact(run, "result")
-    if archive is None:
-        return None
-    result = json.loads(_read(archive, "result.json"))
-    pull, verdict = result["pull_request"], result["result"]
-    titles: dict[str, list[dict[str, Any]]] = {"fail": [], "review": []}
-    for finding in result["findings"]:
-        titles.setdefault(finding["level"], []).append({"title": finding["title"], "url": "", "tests": []})
-    unfinished = [
-        entry for check in result["checks"].values() for arch in check.values() for entry in arch["unfinished"]
-    ]
-    checked = f"{datetime.fromisoformat(result['checked_at']).astimezone(UTC):%Y-%m-%dT%H:%M:%SZ}"
+def _plan(run: dict[str, Any]) -> dict[str, Any] | None:
+    """Read what the compatibility check finds out about a pull request before it builds anything."""
+    archive = _artifact(run, "plan")
+    return json.loads(_read(archive, "plan.json")) if archive else None
+
+
+def _check(run: dict[str, Any], pull: dict[str, Any], **details: object) -> Found:
+    """Describe a run of the compatibility check in the same form as those of the tests."""
     record = {
         "version": 1,
         "workflow": "compatibility",
@@ -228,20 +229,66 @@ def _compatibility(run: dict[str, Any]) -> Found | None:
         "run": run["id"],
         "attempt": run["run_attempt"],
         "commit": pull["head"],
-        "started": checked,
-        "finished": checked,
-        "result": {"FAIL": "problems", "PASS": "passed"}.get(verdict, "unclear"),
-        "verdict": verdict,
-        "complete": verdict != "INCONCLUSIVE" and not unfinished,
-        "headline": f"{verdict}: {result['reason']}",
-        "review": titles["review"],
-        "problems": titles["fail"],
-        "report": "",
         "logs": f"{run['html_url']}#artifacts",
         "credits": 0,
         "tests": [],
+        **details,
     }
     return fit(record, RECORD | {"workflow": str, "mode": str}, "result.json"), {}
+
+
+def _nothing_to_check(run: dict[str, Any]) -> Found | None:
+    """Tell whether the compatibility check has no result because no package changes. That is an answer, too.
+
+    The plan only lists the changed packages, even if there are none, once the check has looked.
+    So it does not do that if the check has rejected its input or broken off.
+    """
+    plan = _plan(run)
+    if plan is None or plan.get("components") != {}:
+        return None
+    return _check(
+        run,
+        plan,
+        started=run["updated_at"],
+        finished=run["updated_at"],
+        result="passed",
+        verdict=NOTHING,
+        complete=True,
+        headline="The pull request changes no package, so there is nothing to check.",
+        review=[],
+        problems=[],
+        # There is no report, but this page can say more.
+        report=run["html_url"],
+    )
+
+
+def _compatibility(run: dict[str, Any]) -> Found | None:
+    """Convert the result of the compatibility check."""
+    archive = _artifact(run, "result")
+    if archive is None:
+        return _nothing_to_check(run)
+    result = json.loads(_read(archive, "result.json"))
+    verdict = result["result"]
+    titles: dict[str, list[dict[str, Any]]] = {"fail": [], "review": []}
+    for finding in result["findings"]:
+        titles.setdefault(finding["level"], []).append({"title": finding["title"], "url": "", "tests": []})
+    unfinished = [
+        entry for check in result["checks"].values() for arch in check.values() for entry in arch["unfinished"]
+    ]
+    checked = f"{datetime.fromisoformat(result['checked_at']).astimezone(UTC):%Y-%m-%dT%H:%M:%SZ}"
+    return _check(
+        run,
+        result["pull_request"],
+        started=checked,
+        finished=checked,
+        result={"FAIL": "problems", "PASS": "passed"}.get(verdict, "unclear"),
+        verdict=verdict,
+        complete=verdict != "INCONCLUSIVE" and not unfinished,
+        headline=f"{verdict}: {result['reason']}",
+        review=titles["review"],
+        problems=titles["fail"],
+        report="",
+    )
 
 
 @_untrusted()

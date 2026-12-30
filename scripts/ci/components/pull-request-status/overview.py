@@ -106,8 +106,9 @@ class Overview:
         since: dict[str, str] = {}
         for run in in_order((run for run in self.pull.runs if run["workflow"] == "compatibility"), self.head):
             for title, commit in since.items():
-                # An unfinished check could have missed something.
-                if run["complete"] and not commit:
+                # An unfinished check could have missed something. If no package changes, that can be because
+                # the same update is in Azure Linux by now, with the same problem.
+                if run["complete"] and run["verdict"] != records.NOTHING and not commit:
                     since[title] = run["commit"]
             since.update((entry["title"], "") for entry in run["problems"])
         return [(title, commit) for title, commit in since.items() if commit]
@@ -181,7 +182,7 @@ class Overview:
         """The title of the issue. The list of issues and the pull request itself show it."""
         words = [self.summary]
         if self.outdated:
-            # After a new commit, only the tests repeat by themselves.
+            # After a new commit, the compatibility check can end long before the tests.
             words.append("outdated" if len(self.outdated) == len(self.newest) else f"{self.outdated[0]} outdated")
         if self.running:
             words.append("running")
@@ -213,23 +214,49 @@ class Overview:
         about = run["repository"], run["number"]
         return "" if about == (self.pull.name, self.pull.number) else pull_link(*about)
 
-    def _newest_commit(self) -> str:
+    def _is_running(self, subject: str) -> bool:
+        """Whether a run is busy with the newest commit. One that does not know its commit yet will take that."""
+        return any(run["commit"] in {self.head, None} for run in self.running if run["subject"] == subject)
+
+    def _attempts(self, attempts: list[dict[str, Any]]) -> str:
+        """Link to the runs that could not test or check the newest commit."""
+        links = (self._run(f"attempt {index}", entry["run"]) for index, entry in enumerate(attempts, 1))
+        return f"{' and '.join(links)} ended without a result."
+
+    def _by_hand(self) -> str:
+        """Say what somebody has to start, if nothing starts by itself."""
+        if not self.is_open or self.pull.info.get("trusted"):
+            return ""
+        tests = self._repeat() if self.pull.tests and records.REPEAT.exists() else self._test()
+        links = {"tests": tests, "compatibility": self._check()}
+        missing = {subject for subject in self.outdated if not self._is_running(subject)}
+        workflows = " and ".join(link for subject, link in links.items() if subject in missing)
+        return (
+            f" Somebody has to start that by hand: **look at {self._changes()} first**, "
+            f"then start {workflows} with `{self.pull.argument}`."
+        )
+
+    def _newest_commit(self, subject: str) -> str:
         """Say what is known about the newest commit, if it is not the one that the results are about."""
         text = f"The pull request is now at {self._commit(self.head)}"
-        if any(run["commit"] in {self.head, None} for run in self.running if run["subject"] == "tests"):
-            return f"{text}, and its tests are running."
-        attempts = self.pull.attempts
-        if not attempts:
-            text += ", which nobody has tested yet."
-            if self.is_open and not self.pull.info.get("trusted"):
-                workflow = self._repeat() if self.pull.tests and records.REPEAT.exists() else self._test()
-                text += (
-                    f" Somebody has to start that by hand: **look at {self._changes()} first**, "
-                    f"then start {workflow} with `{self.pull.argument}`."
-                )
-            return text
-        links = " and ".join(self._run(f"attempt {index}", entry["run"]) for index, entry in enumerate(attempts, 1))
-        return f"{text}, which **could not be tested**: {links} ended without a result."
+        name, done, attempts = {
+            "tests": ("tests are", "tested", self.pull.attempts),
+            "compatibility": ("compatibility check is", "checked", self.pull.failed_checks),
+        }[subject]
+        if self._is_running(subject):
+            return f"{text}, and its {name} running."
+        if attempts:
+            return f"{text}, which **could not be {done}**: {self._attempts(attempts)}"
+        return f"{text}, which nobody has {done} yet.{self._by_hand()}"
+
+    def _older_check(self) -> str:
+        """Say why the compatibility check is not as far as the tests."""
+        text = "The compatibility check is about an older commit"
+        if self._is_running("compatibility"):
+            return f"{text}, and is running again."
+        if attempts := self.pull.failed_checks:
+            return f"{text}, because the newest one **could not be checked**: {self._attempts(attempts)}"
+        return f"{text}.{self._by_hand()}"
 
     @property
     def state(self) -> str:
@@ -252,7 +279,8 @@ class Overview:
         else:
             source = self.source(about)
             where = f"{source}. This is about {name}" if source else name
-            sentences = [f"{text} commit {self._commit(about['commit'])} of {where}.", self._newest_commit()]
+            newest = self._newest_commit(about["workflow"])
+            sentences = [f"{text} commit {self._commit(about['commit'])} of {where}.", newest]
         if sources := sorted({*map(self.source, self.pull.runs)} - {""}):
             sentences.append(f"It started with the tests and results of {' and '.join(sources)}.")
         sentences += self.unfinished
@@ -260,7 +288,7 @@ class Overview:
             verb = "has" if self.waiting == 1 else "have"
             sentences.append(f"{counted(self.waiting, 'test')} {verb} no result for this commit yet.")
         if about and about["commit"] == self.head and self.outdated:
-            sentences.append("The compatibility check is about an older commit.")
+            sentences.append(self._older_check())
         if self.pull.info["state"] != "open":
             sentences.append(f"The pull request is {self.pull.info['state']}.")
         return " ".join(sentences)
@@ -385,6 +413,11 @@ class Overview:
         page = f"{QUIET_HOST}/{repository()}/actions/workflows/test-upstream-pull-request.lock.yml"
         return f"[Test Upstream Pull Request]({page})"
 
+    def _check(self) -> str:
+        """Link to the workflow that checks the compatibility."""
+        page = f"{QUIET_HOST}/{repository()}/actions/workflows/{records.CHECK}"
+        return f"[Check Compatibility]({page})"
+
     def _again(self) -> str:
         """Say how to run the tests again."""
         is_trusted = self.pull.info.get("trusted")
@@ -398,6 +431,13 @@ class Overview:
                 f"{self._repeat()} starts that by hand."
                 if is_trusted
                 else f"\n- {self._repeat()} repeats the tests of the earlier runs with the newest commit, without AI."
+            )
+        if self.is_open and "compatibility" in self.newest:
+            text += (
+                f"\n- After a new commit, the compatibility check repeats by itself, without AI. "
+                f"{self._check()} starts that by hand."
+                if is_trusted
+                else f"\n- {self._check()} repeats the compatibility check with the newest commit."
             )
         if self.is_open and not is_trusted:
             text = (

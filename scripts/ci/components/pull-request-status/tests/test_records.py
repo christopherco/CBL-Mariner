@@ -20,7 +20,8 @@ COMPATIBILITY = ".github/workflows/check-compatibility.lock.yml"
 def _run(path: str = ".github/workflows/test-upstream-pull-request.lock.yml", **changes: object) -> dict[str, Any]:
     """Describe a run like GitHub."""
     page, title = "https://github.com/owner/fork/actions/runs/3", "Test microsoft/azurelinux#7"
-    return {"id": 3, "run_attempt": 1, "path": path, "html_url": page, "display_title": title, **changes}
+    about = {"id": 3, "run_attempt": 1, "path": path, "html_url": page, "display_title": title}
+    return {**about, "updated_at": "2026-01-02T00:00:00Z", **changes}
 
 
 @pytest.mark.parametrize(
@@ -93,6 +94,20 @@ def test_only_text_that_a_file_can_hold_gets_through(fake: FakeGitHub) -> None:
 
 
 @pytest.mark.parametrize(
+    ("path", "artifact", "content"),
+    [
+        (".github/workflows/repeat-pull-request-tests.yml", "pull-request", {"head": {"sha": HEAD}}),
+        (COMPATIBILITY, "plan", {"head": HEAD}),
+    ],
+)
+def test_running_workflow_tells_its_commit(fake: FakeGitHub, path: str, artifact: str, content: dict[str, Any]) -> None:
+    """Know what it is about as soon as it has looked that up."""
+    assert records.tested_commit(_run(path)) is None
+    fake.add_artifact(3, artifact, {f"{artifact}.json": json.dumps(content)})
+    assert records.tested_commit(_run(path)) == HEAD
+
+
+@pytest.mark.parametrize(
     ("verdict", "unfinished", "result", "complete"),
     [
         ("PASS", [], "passed", True),
@@ -129,6 +144,29 @@ def test_compatibility_is_converted(
     with pytest.raises(records.MalformedError, match=r"^ValueError$"):
         # Its message would end up in the log.
         records.read(_run(COMPATIBILITY))
+
+
+@pytest.mark.parametrize(
+    ("plan", "is_answer"),
+    [
+        ({"components": {}}, True),
+        # There was something to check, so its result got lost.
+        ({"components": {"foo": "changed"}}, False),
+        # It rejected the pull request, or broke off before it knew what that changes.
+        ({}, False),
+    ],
+)
+def test_nothing_to_check_is_an_answer(fake: FakeGitHub, plan: dict[str, Any], *, is_answer: bool) -> None:
+    """Do not take it for a failure if a commit changes no package, but do not guess that either."""
+    about = {"repository": "microsoft/azurelinux", "number": 7, "head": HEAD}
+    fake.add_artifact(3, "plan", {"plan.json": json.dumps(about | plan)})
+    answer = records.read(_run(COMPATIBILITY))
+    assert (answer is not None) == is_answer
+    if answer:
+        fields = [answer[0][field] for field in ("commit", "result", "complete", "problems", "finished")]
+        assert fields == [HEAD, "passed", True, [], "2026-01-02T00:00:00Z"]
+        with pytest.raises(records.MalformedError, match="another pull request"):
+            records.read(_run(COMPATIBILITY, display_title="Compatibility: 8"))
 
 
 def test_run_without_results_is_no_error(fake: FakeGitHub) -> None:

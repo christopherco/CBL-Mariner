@@ -23,7 +23,8 @@ Each call handles everything that is new:
 
 1. It adds the results of finished runs to the branch `pull-request-data`.
 2. It looks up the state and the newest commit of each pull request.
-3. If an open, trusted pull request has a new commit, it starts Repeat Pull Request Tests.
+3. If an open, trusted pull request has a new commit, it repeats what ran before: the tests, the
+   compatibility check, or both.
 4. It updates the issues that have changed, and closes those of closed pull requests.
 5. If GitHub Pages is on, it publishes the dashboard, unless that shows the same already.
 
@@ -56,17 +57,22 @@ Each call handles everything that is new:
 - **Runs without a result:** the text names those of the last seven days, as long as no newer run
   has replaced them. They change nothing else. If somebody canceled one, it is left out.
 - **Outdated:** the newest run of a workflow is about another commit than the newest one of the
-  pull request. The compatibility check does not repeat by itself.
+  pull request.
 - **Repeats:** the tests repeat until the newest version of each of them has a result for the
   newest commit. It does not matter which run delivers that. So they also repeat if an agent adds
   or corrects a test while it is busy with an older commit. After two runs that knew all tests
   and left one without a result, nothing repeats anymore. There is at least an hour between them,
   because an outage can last. If somebody cancels a repeat, that is final for this commit. All of
   this also applies to repeats that somebody has started by hand.
+- **The compatibility check** repeats in the same way, without AI, once somebody has checked an
+  earlier commit. Each of its results counts, also INCONCLUSIVE: the report says why, and a person
+  decides what to do. It also counts if a commit changes no package, so that there is nothing to
+  check. If the check is still busy with an older commit, the next one starts after that.
 - **Trust:** new commits only get tested by themselves if everybody who can push to the branch
   is trusted. So the branch has to be in the repository that the pull request targets, or in one
   of its author, who is the owner of this repository or named in the variable `TRUSTED_AUTHORS`.
-  For all others, the issue asks a person to look at the changes and to start the tests by hand.
+  For all others, the issue asks a person to look at the changes first, and then to start the tests
+  or the check by hand.
 - **Other people:** an issue only shows up on the pull requests of the owner of this repository.
   Nothing else may mention anybody or leave a trace elsewhere. GitHub's own renderer checks
   each text before it is published.

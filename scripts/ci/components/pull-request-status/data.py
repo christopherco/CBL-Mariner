@@ -4,7 +4,8 @@
 
     without-result.json             finished runs of the last days that nobody has to look at again
     pulls/<owner>/<repository>/<number>/
-      pull.json                     title, author, trust, state, newest commit, issue, started repeats
+      pull.json                     title, author, trust, state, newest commit, issue, repeats of the tests,
+                                    compatibility checks
       runs/<run>-<attempt>.json     what each run found
       tests/<name>/<arch>.sh        the newest version of each test that can be repeated
       tests/<name>/script.sh        the first tests have this for each architecture without a file of its own
@@ -69,7 +70,7 @@ class Pull:
     def __init__(self, directory: Path, name: str, number: int) -> None:
         """Read what is known."""
         self.directory, self.name, self.number = directory, name, number
-        empty = {"repository": name, "number": number, "repeats": []}
+        empty = {"repository": name, "number": number, "repeats": [], "checks": []}
         self.info: dict[str, Any] = empty | _read(directory / "pull.json")
         self.runs = sorted(map(_read, directory.glob("runs/*.json")), key=lambda run: run["finished"])
 
@@ -131,6 +132,20 @@ class Pull:
 
         found = [run for run in ended.values() if run["commit"] == self.info["head"] and knew_all(run)]
         return sorted(found, key=lambda run: run["ended"])
+
+    @property
+    def lacks_check(self) -> bool:
+        """Whether somebody has checked the compatibility before, but nobody that of the newest commit."""
+        checked = {run["commit"] for run in self.runs if run["workflow"] == "compatibility"}
+        return bool(checked) and self.info["head"] not in checked
+
+    @property
+    def failed_checks(self) -> list[dict[str, Any]]:
+        """The compatibility checks that have ended with the newest commit, but without any result."""
+        answered = {run["run"] for run in self.runs}
+        ended = [entry for entry in self.info["checks"] if entry["ended"] and entry["conclusion"] != "replaced"]
+        found = [entry for entry in ended if entry["commit"] == self.info["head"] and entry["run"] not in answered]
+        return sorted(found, key=lambda entry: entry["ended"])
 
     def _scripts(self, name: str) -> dict[str, bytes]:
         """Read the script of a test for each architecture."""

@@ -24,6 +24,8 @@ STOPPED = make_record(1, result="unclear", complete=False, held_back=True, stopp
 FLAGGED = STOPPED | {"stopped_early": False}
 REPEATED = make_record(9, mode="repeat")
 REPEATING = {"run": 10, "subject": "tests", "mode": "repeat", "started": "2026-01-10T00:00:00Z", "commit": None}
+CHECKING = REPEATING | {"run": 11, "subject": "compatibility", "mode": "script"}
+ATTEMPT = {"run": 7, "commit": HEAD, "started": "2026-01-10T00:00:00Z", "ended": "2026-01-10T01:00:00Z"}
 
 
 def _checked(result: str, *, complete: bool = True, **changes: Any) -> dict[str, Any]:  # noqa: ANN401 - any field
@@ -155,6 +157,26 @@ def test_newest_commit_is_accounted_for(tmp_path: Path) -> None:
         r"\*\*could not be tested\*\*: \[attempt 1\]\(\S+/runs/7\) and \[attempt 2\]\(\S+/runs/8\) ended", text
     )
     assert [text.count(f"/runs/{number})") for number in (6, 7, 8)] == [1, 1, 1], "none is named twice"
+
+
+def test_outdated_check_is_accounted_for(tmp_path: Path) -> None:
+    """Say the same about the compatibility check, whether there are tests or not."""
+    check = _checked("passed", commit=OLDER)
+    failed: dict[str, Any] = {"checks": [ATTEMPT | {"conclusion": "failure"}]}
+    link = r"\[attempt 1\]\(\S+/runs/7\) ended without a result\."
+    alone, behind = (check,), (make_record(1), check)
+    older = "The compatibility check is about an older commit"
+    for runs, running, info, expected in (
+        (alone, (CHECKING,), {}, r"The pull request is now at \S+, and its compatibility check is running\."),
+        (alone, (), {}, r"The pull request is now at \S+, which nobody has checked yet\.\n"),
+        (alone, (), failed, rf"The pull request is now at \S+, which \*\*could not be checked\*\*: {link}"),
+        (behind, (CHECKING,), {}, rf"{older}, and is running again\."),
+        # That one has begun before the newest commit was there.
+        (behind, (CHECKING | {"commit": OLDER},), {}, rf"{older}\.\n"),
+        (behind, (), failed, rf"{older}, because the newest one \*\*could not be checked\*\*: {link}"),
+    ):
+        assert re.search(expected, _overview(tmp_path, *runs, running=running, **info).body), expected
+    assert older not in _overview(tmp_path, make_record(1), _checked("passed")).body
 
 
 def test_problems_lead_to_their_logs(tmp_path: Path) -> None:
@@ -294,6 +316,8 @@ def test_finding_of_the_compatibility_check_can_be_fixed(tmp_path: Path) -> None
     unfinished = _overview(tmp_path, make_record(1), first, _checked("unclear", complete=False))
     assert unfinished.summary == "not finished"
     assert "Fixed problems" not in unfinished.body
+    nothing = _overview(tmp_path, make_record(1), first, _checked("passed", verdict=records.NOTHING))
+    assert (nothing.summary, nothing.fixed) == ("nothing new found", []), "Azure Linux can have the same problem by now"
     back = [first, _checked("passed", started="2026-01-02T00:00:00Z"), gone]
     assert "Fixed problems" not in _overview(tmp_path, make_record(1), *back).body, "it came back"
 
@@ -380,6 +404,19 @@ def test_person_has_to_start_what_is_not_trusted(tmp_path: Path, monkeypatch: py
     assert "by themselves" not in text
     assert order not in _overview(tmp_path, run).body, "Pull Request Status will start it"
     assert order not in _overview(tmp_path, make_record(1), trusted=False).body, "it has been tested"
+    check = f"[Check Compatibility](https://redirect.github.com/owner/fork/actions/workflows/{records.CHECK})"
+    order = f"**look at {changes} first**, then start "
+    for runs, workflows in (
+        ((run, _checked("passed", commit=OLDER)), f"{start} and {check}"),
+        ((run, _checked("passed")), start),
+        ((make_record(1), _checked("passed", commit=OLDER)), check),
+        ((_checked("passed", commit=OLDER),), check),
+    ):
+        assert f"{order}{workflows} with `7`." in _overview(tmp_path, *runs, trusted=False).body
+        assert order not in _overview(tmp_path, *runs).body
+    both = run, _checked("passed", commit=OLDER)
+    text = _overview(tmp_path, *both, running=(CHECKING,), trusted=False).body
+    assert f"{order}{start} with `7`." in text, "somebody has started the other one already"
     warning = f"**Look at {changes} before you start anything.**"
     assert warning in _overview(tmp_path, _checked("passed"), trusted=False).body, "that check runs nothing"
     assert warning not in _overview(tmp_path, _checked("passed")).body
@@ -395,6 +432,11 @@ def test_repeats_are_only_promised_if_there_are_any(tmp_path: Path, monkeypatch:
     _save(tmp_path, "new")
     assert promise in _overview(tmp_path, make_record(1)).body
     assert promise not in _overview(tmp_path, make_record(1), state="merged").body
+    promise = "After a new commit, the compatibility check repeats by itself"
+    assert promise not in _overview(tmp_path, make_record(1)).body, "nobody has checked it"
+    assert promise in _overview(tmp_path, _checked("passed")).body
+    assert promise not in _overview(tmp_path, _checked("passed"), trusted=False).body
+    assert promise not in _overview(tmp_path, _checked("passed"), state="merged").body
 
 
 def test_text_fits_into_an_issue(tmp_path: Path) -> None:

@@ -11,6 +11,8 @@ Choose Actions, "Check Compatibility", "Run workflow", and enter the number of a
 `microsoft/azurelinux` or a link to a PR there or in this fork. The PR has to be for `4.0`,
 can be open, closed or merged, and can change up to five components, but not the kernel.
 Without the option `explain`, no AI runs, and the report says how to get an explanation later.
+Once somebody has checked a PR, the check repeats by itself for new commits, also without AI, if
+the PR is [trusted](../pull-request-status/README.md#rules).
 
 The report is a comment on the issue about the PR. All workflows that test or check a PR share
 that issue, and [Pull Request Status](../pull-request-status/README.md) keeps its title, text and
@@ -193,6 +195,10 @@ with it. To run it from another branch, add `--ref <branch>` to
 `gh workflow run check-compatibility.lock.yml -f pull_request=<number>`. To run it without an AI,
 add `-f explain=false`. A run from another branch than the default one writes to an issue titled
 "Trial: ...", so that no real one changes.
+
+Pull Request Status relies on the name of the workflow file, both inputs, the title of the runs,
+`head` and `components` in the artifact `plan`, the artifact `result` and the job `notify`. So
+change these only together with `pull-request-status/`.
 
 ## Tests
 

@@ -8,7 +8,7 @@ Each call handles everything that is new, so it does no harm if one is missed:
 
   1. Add the results of finished runs to the data branch.
   2. Look up the state and the newest commit of each pull request.
-  3. Repeat the tests of a pull request that has a new commit.
+  3. Repeat the tests and the compatibility check of a pull request that has a new commit.
   4. Write what has changed into the issues.
 
 New commits only get tested by themselves if the pull request is trusted. TRUSTED_AUTHORS can
@@ -50,6 +50,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
 
 RECENT = timedelta(days=7)
+# What repeats for a new commit: the field of pull.json with these runs, and their workflow.
+REPEATS = {"repeats": records.REPEAT.name, "checks": records.CHECK}
 MAX_ATTEMPTS = 2
 MAX_STARTS = 3
 # Whatever made an attempt fail may last for a while.
@@ -146,7 +148,7 @@ def collect(
                 data.without_result.add(attempt)
                 continue
             record, scripts = found
-            if record["workflow"] == "compatibility":
+            if record["workflow"] == "compatibility" and not record["report"]:
                 record["report"] = report_of(record, entries, trial=trial)
             data.pull(record["repository"], record["number"]).add(record, scripts)
             known.add((record["run"], record["attempt"]))
@@ -196,11 +198,10 @@ def refresh(pull: Pull, listed: dict[Name, dict[str, Any]]) -> None:
 
 
 def described(run: dict[str, Any], workflow: records.Workflow, trouble: Trouble) -> dict[str, Any]:
-    """Describe a run, with the commit that it tests once it knows that itself."""
+    """Describe a run, with the commit that it is about once it knows that itself."""
     commit = None
-    if workflow.subject == "tests":
-        with trouble.about(f"Nobody knows which commit {run['html_url']} is about"):
-            commit = records.tested_commit(run)
+    with trouble.about(f"Nobody knows which commit {run['html_url']} is about"):
+        commit = records.tested_commit(run)
     about = {"subject": workflow.subject, "mode": workflow.mode}
     return {**about, "run": run["id"], "started": run["run_started_at"], "commit": commit}
 
@@ -229,19 +230,31 @@ def without_result(pull: Pull, runs: Iterable[dict[str, Any]]) -> list[dict[str,
     return found
 
 
+def may_start(pull: Pull, field: str, attempts: list[dict[str, Any]]) -> bool:
+    """Tell whether it makes sense to start something for the newest commit, after these attempts."""
+    # If somebody canceled one, they do not want it.
+    conclusions = [entry["conclusion"] for entry in pull.info[field] if entry["commit"] == pull.info["head"]]
+    if pull.info["state"] != "open" or not pull.info["trusted"] or "cancelled" in conclusions:
+        return False
+    if len(attempts) >= MAX_ATTEMPTS:
+        return False
+    return not attempts or datetime.fromisoformat(attempts[-1]["ended"]) + PAUSE < datetime.now(UTC)
+
+
 def needs_repeat(pull: Pull, running: list[dict[str, Any]]) -> bool:
     """Tell whether a test has no result for the newest commit yet, and nobody runs the tests already."""
-    if pull.info["state"] != "open" or not pull.info["trusted"] or not pull.waiting:
-        return False
     # A run that does not know its commit yet will take the newest one.
     if any(run["subject"] == "tests" and run["commit"] in {pull.info["head"], None} for run in running):
         return False
-    # If somebody canceled one, they do not want it.
-    conclusions = [entry["conclusion"] for entry in pull.info["repeats"] if entry["commit"] == pull.info["head"]]
-    attempts = pull.attempts
-    if "cancelled" in conclusions or len(attempts) >= MAX_ATTEMPTS:
+    return bool(pull.waiting) and may_start(pull, "repeats", pull.attempts)
+
+
+def needs_check(pull: Pull, running: list[dict[str, Any]]) -> bool:
+    """Tell whether the compatibility check has no result for the newest commit yet, and is not running."""
+    # Another one would only wait until that has ended, whatever commit it is about.
+    if any(run["subject"] == "compatibility" for run in running):
         return False
-    return not attempts or datetime.fromisoformat(attempts[-1]["ended"]) + PAUSE < datetime.now(UTC)
+    return pull.lacks_check and may_start(pull, "checks", pull.failed_checks)
 
 
 def is_overdue(number: int) -> bool:
@@ -255,30 +268,33 @@ def conclusion(run: dict[str, Any]) -> str:
     return "timed_out" if run["conclusion"] == "cancelled" and is_overdue(run["id"]) else run["conclusion"]
 
 
-def overlooked(pull: Pull, runs: Iterable[dict[str, Any]], trouble: Trouble) -> list[dict[str, Any]]:
+def overlooked(pull: Pull, field: str, runs: Iterable[dict[str, Any]], trouble: Trouble) -> list[dict[str, Any]]:
     """List the repeats that have ended before this could see them, also if somebody has run an older one again."""
-    ended = {entry["run"]: entry["ended"] or now() for entry in pull.info["repeats"]}
+    ended = {entry["run"]: entry["ended"] or now() for entry in pull.info[field]}
+    workflow = records.WORKFLOWS[REPEATS[field]]
     found = []
     for run in {run["id"]: run for run in runs}.values():
-        workflow = records.workflow(run)
-        if not workflow or workflow.mode != "repeat" or records.subject(run) != (pull.name, pull.number):
+        if records.workflow(run) != workflow or records.subject(run) != (pull.name, pull.number):
             continue
         if run["status"] == "completed" and ended.get(run["id"], "") < run["run_started_at"]:
             found.append(described(run, workflow, trouble))
     return found
 
 
-def follow(pull: Pull, running: list[dict[str, Any]], runs: Iterable[dict[str, Any]], trouble: Trouble) -> None:
+def follow(
+    pull: Pull, field: str, running: list[dict[str, Any]], runs: Iterable[dict[str, Any]], trouble: Trouble
+) -> None:
     """Find out how the repeats are doing. GitHub's lists do not show at once what this has started."""
+    workflow = records.WORKFLOWS[REPEATS[field]]
     known = {run["run"] for run in running}
-    repeats = {entry["run"]: entry for entry in pull.info["repeats"]}
+    repeats = {entry["run"]: entry for entry in pull.info[field]}
     # People start some, too, or run them again.
-    for run in [*(run for run in running if run["mode"] == "repeat"), *overlooked(pull, runs, trouble)]:
+    for run in [*(run for run in running if run["mode"] == workflow.mode), *overlooked(pull, field, runs, trouble)]:
         # One that has only just begun takes the newest commit.
         entry = {"run": run["run"], "started": run["started"], "commit": run["commit"] or pull.info["head"]}
         repeats[run["run"]] = {**entry, "conclusion": None, "ended": None}
-    pull.info["repeats"] = list(repeats.values())
-    for entry in pull.info["repeats"]:
+    pull.info[field] = list(repeats.values())
+    for entry in pull.info[field]:
         if entry["conclusion"]:
             continue
         try:
@@ -290,24 +306,30 @@ def follow(pull: Pull, running: list[dict[str, Any]], runs: Iterable[dict[str, A
             entry |= {"started": run["run_started_at"], "conclusion": conclusion(run), "ended": run["updated_at"]}
         elif entry["run"] not in known:
             details = {key: entry[key] for key in ("run", "started", "commit")}
-            running.append({"subject": "tests", "mode": "repeat", **details})
-    for entry in pull.info["repeats"]:
-        # Only the newest one can run. So if another one has started before this one ended, that has taken its place.
-        others = (other["started"] for other in pull.info["repeats"] if other is not entry)
+            running.append({"subject": workflow.subject, "mode": workflow.mode, **details})
+    for entry in pull.info[field]:
+        # Only the newest one can run, or wait if one is running. So if another one has started before this one
+        # ended, that has taken its place.
+        others = (other["started"] for other in pull.info[field] if other is not entry)
         if entry["conclusion"] == "cancelled" and any(entry["started"] <= time <= entry["ended"] for time in others):
             entry["conclusion"] = "replaced"
 
 
-def repeat(pull: Pull, running: list[dict[str, Any]]) -> None:
-    """Start to repeat the tests of a pull request."""
+def repeat(pull: Pull, field: str, running: list[dict[str, Any]]) -> None:
+    """Start to repeat the tests or the compatibility check of a pull request."""
+    file = REPEATS[field]
+    workflow = records.WORKFLOWS[file]
     inputs = {"pull_request": pull.argument}
+    if file == records.CHECK:
+        # An explanation would cost AI credits. The report says how to get one.
+        inputs["explain"] = "false"
     order = {"ref": os.environ["GITHUB_REF_NAME"], "inputs": inputs, "return_run_details": True}
-    started = api(f"repos/{repository()}/actions/workflows/{records.REPEAT.name}/dispatches", body=order)
+    started = api(f"repos/{repository()}/actions/workflows/{file}/dispatches", body=order)
     details = {"run": started["workflow_run_id"], "started": now(), "commit": pull.info["head"]}
-    pull.info["repeats"].append({**details, "conclusion": None, "ended": None})
+    pull.info[field].append({**details, "conclusion": None, "ended": None})
     pull.save()
-    running.append({"subject": "tests", "mode": "repeat", **details})
-    print(f"Repeating the tests of {pull.name}#{pull.number}: {started['html_url']}")
+    running.append({"subject": workflow.subject, "mode": workflow.mode, **details})
+    print(f"Started {workflow.name} for {pull.name}#{pull.number}: {started['html_url']}")
 
 
 def publish(overview: Overview, entries: list[dict[str, Any]]) -> None:
@@ -384,25 +406,28 @@ def update(
     active: dict[Name, list[dict[str, Any]]],
     trouble: Trouble,
 ) -> dict[Name, Pull]:
-    """Look up all pull requests, repeat the tests of those with a new commit, and save all that."""
+    """Look up all pull requests, repeat what ran before for those with a new commit, and save all that."""
     listed = open_pulls()
     current: dict[Name, Pull] = {}
-    wanted: list[Name] = []
+    wanted: list[tuple[Name, str]] = []
     for name, pull in data.pulls.items():
         with trouble.about(f"The state of {pull.name}#{pull.number} is unknown"):
             refresh(pull, listed)
-            follow(pull, active.setdefault(name, []), runs, trouble)
+            for field in REPEATS:
+                follow(pull, field, active.setdefault(name, []), runs, trouble)
             pull.info["issue"] = min((entry["number"] for entry in about.get(name, [])), default=None)
             pull.save()
             current[name] = pull
             if records.REPEAT.exists() and needs_repeat(pull, active[name]):
-                wanted.append(name)
+                wanted.append((name, "repeats"))
+            if needs_check(pull, active[name]):
+                wanted.append((name, "checks"))
 
     # A repeat reads the data as soon as it starts.
     data.push()
-    for name in wanted[:MAX_STARTS]:
-        with trouble.about(f"The tests of {name[0]}#{name[1]} do not repeat"):
-            repeat(current[name], active[name])
+    for name, field in wanted[:MAX_STARTS]:
+        with trouble.about(f"{records.WORKFLOWS[REPEATS[field]].name} does not start for {name[0]}#{name[1]}"):
+            repeat(current[name], field, active[name])
     data.push()
     return current
 

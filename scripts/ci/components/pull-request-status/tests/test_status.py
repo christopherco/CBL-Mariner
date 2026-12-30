@@ -32,6 +32,8 @@ ISSUES = "repos/owner/fork/issues"
 WORKFLOWS = "repos/owner/fork/actions/workflows"
 WEBSITE = {"html_url": "https://owner.github.io/fork/", "build_type": "workflow"}
 TEST, REPEAT = "test-upstream-pull-request.lock.yml", "repeat-pull-request-tests.yml"
+CHECK = "check-compatibility.lock.yml"
+OF_CHECK = {"path": f".github/workflows/{CHECK}", "display_title": "Compatibility: 7"}
 
 
 def _ago(hours: float) -> str:
@@ -212,7 +214,7 @@ def test_agent_that_did_not_know_a_test_is_no_attempt(tmp_path: Path) -> None:
 
 def _follow(pull: Pull, *running: dict[str, Any], listed: Iterable[dict[str, Any]] = ()) -> list[tuple[int, str]]:
     """Look up how the repeats are doing, with the runs that GitHub lists. Return how each of them ended."""
-    status.follow(pull, list(running), listed, status.Trouble())
+    status.follow(pull, "repeats", list(running), listed, status.Trouble())
     return [(entry["run"], entry["conclusion"]) for entry in pull.info["repeats"]]
 
 
@@ -314,6 +316,55 @@ def test_time_limit_is_nobodys_decision(fake: FakeGitHub, tmp_path: Path, overdu
     fake.answers["repos/owner/fork/actions/runs/8/jobs"] = {"jobs": [{"name": "overdue", "conclusion": overdue}]}
     assert _follow(pull) == [(8, expected)]
     assert status.needs_repeat(pull, []) == (expected == "timed_out")
+
+
+def _checked(directory: Path, *commits: str, **info: object) -> Pull:
+    """Describe an open pull request with a result of the compatibility check for each of these commits."""
+    pull = Pull(directory, NAME, 7)
+    pull.info |= {"state": "open", "head": HEAD, "trusted": True, **info}
+    for run, commit in enumerate(commits, 1):
+        pull.add(make_record(run, workflow="compatibility", mode="script", commit=commit, tests=[]), {})
+    return pull
+
+
+@pytest.mark.parametrize(
+    ("info", "checked", "active", "expected"),
+    [
+        ({}, [OLDER], [], True),
+        ({}, [], [], False),
+        # The pull request can go back to an earlier commit.
+        ({}, [HEAD, OLDER], [], False),
+        ({"state": "merged"}, [OLDER], [], False),
+        ({"trusted": False}, [OLDER], [], False),
+        # Another one would only wait until this one has ended.
+        ({}, [OLDER], [_active("compatibility", OLDER)], False),
+        ({}, [OLDER], [_active("tests", HEAD)], True),
+        ({"repeats": [_attempt(3)] * 2}, [OLDER], [], True),
+        ({"checks": [_attempt(3, OLDER)] * 2}, [OLDER], [], True),
+        ({"checks": [_attempt(3)]}, [OLDER], [], True),
+        ({"checks": [_attempt(0.5)]}, [OLDER], [], False),
+        ({"checks": [_attempt(5), _attempt(3) | {"run": 9}]}, [OLDER], [], False),
+        ({"checks": [_attempt(3, conclusion="cancelled")]}, [OLDER], [], False),
+        ({"checks": [_attempt(0.5, conclusion="replaced")]}, [OLDER], [], True),
+        # Nobody has seen that it was about the older commit, until its result said so.
+        ({"checks": [_attempt(0.5, conclusion="success") | {"run": 1}]}, [OLDER], [], True),
+    ],
+)
+def test_check_repeats_only_when_that_makes_sense(
+    tmp_path: Path, info: dict[str, Any], checked: list[str], active: list[dict[str, Any]], *, expected: bool
+) -> None:
+    """Check each new commit once, if somebody has checked an earlier one. Give up like with the tests."""
+    assert status.needs_check(_checked(tmp_path, *checked, **info), active) == expected
+
+
+def test_check_that_somebody_cancels_is_not_wanted(fake: FakeGitHub, tmp_path: Path) -> None:
+    """Notice it like for the tests, also if that was over at the first look, and mix the two up in no way."""
+    pull = _checked(tmp_path, OLDER)
+    canceled = _ended(fake, 8, _ago(0.1), status.now()) | OF_CHECK
+    for field in status.REPEATS:
+        status.follow(pull, field, [], [canceled], status.Trouble())
+    assert (pull.info["repeats"], [entry["conclusion"] for entry in pull.info["checks"]]) == ([], ["cancelled"])
+    assert not status.needs_check(pull, [])
 
 
 def test_nothing_repeats_without_tests(tmp_path: Path) -> None:
@@ -489,6 +540,69 @@ def test_repeat_that_somebody_canceled_at_once_does_not_start_again(
     assert (code, path, "running" in written["labels"]) == (0, f"{ISSUES}/5", False)
 
 
+def _result(commit: str) -> dict[str, str]:
+    """Describe what the compatibility check found, like that workflow."""
+    result = {
+        "pull_request": {"repository": NAME, "number": 7, "head": commit},
+        "checked_at": "2026-01-02T00:00:00Z",
+        "result": "PASS",
+        "reason": "Nothing is wrong.",
+        "findings": [],
+        "checks": {},
+    }
+    return {"result.json": json.dumps(result)}
+
+
+@pytest.mark.usefixtures("remote")
+def test_new_commit_is_checked_again(fake: FakeGitHub, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Start the compatibility check without AI, only after the one that is still running, and show its result."""
+    fake.add_issue(5, LINE)
+    workflow, runs = f"{WORKFLOWS}/{CHECK}", "repos/owner/fork/actions/runs"
+    fake.answers |= {f"{WORKFLOWS}/{TEST}/runs": {"workflow_runs": []}, f"{ISSUES}/5/comments": []}
+    fake.answers[f"{workflow}/runs"] = {"workflow_runs": [_run(3, **OF_CHECK)]}
+    fake.add_artifact(3, "result", _result(OLDER))
+    fake.answers["repos/microsoft/azurelinux/pulls/7"]["head"]["sha"] = "c" * 40
+    fake.answers[f"{workflow}/runs"]["workflow_runs"].append(_run(4, "in_progress", **OF_CHECK))
+    fake.add_artifact(4, "plan", {"plan.json": json.dumps({"head": "d" * 40})})
+    assert [path for path, _ in _call(fake)[1]] == [f"{ISSUES}/5"], "it is busy with a commit in between"
+
+    fake.answers[f"{runs}/4"] = _run(4, conclusion="failure", **OF_CHECK)
+    fake.answers[f"{workflow}/runs"]["workflow_runs"][1] = fake.answers[f"{runs}/4"]
+    fake.answers[f"{workflow}/dispatches"] = {"workflow_run_id": 8, "html_url": "https://example.org/8"}
+    _, [(first, order), (_, written)] = _call(fake)
+    assert (first, order["ref"]) == (f"{workflow}/dispatches", "main")
+    assert order["inputs"] == {"pull_request": "7", "explain": "false"}
+    assert written["title"].startswith("✅ nothing new found, outdated, running: ")
+    assert ", and its compatibility check is running." in written["body"]
+    fake.answers[f"{runs}/8"] = _run(8, "in_progress", **OF_CHECK)
+    assert _call(fake) == (0, []), "it is running already, and the issue says so"
+
+    # GitHub does not tell that it has ended. Its last job does.
+    fake.answers[f"{runs}/8"] = _run(8, **OF_CHECK)
+    fake.add_artifact(8, "result", _result("c" * 40))
+    monkeypatch.setattr("sys.argv", ["status.py", "8"])
+    code, [(path, written)] = _call(fake)
+    assert (code, path, written["labels"]) == (0, f"{ISSUES}/5", ["passed", "pr-status"])
+
+
+@pytest.mark.parametrize("commit", [HEAD, OLDER])
+@pytest.mark.usefixtures("remote")
+def test_commit_without_changed_packages_is_checked_once(fake: FakeGitHub, commit: str) -> None:
+    """Take that as the answer, but only for the commit that it is about. There is no report to link to."""
+    fake.add_issue(5, LINE)
+    fake.add_issue(4, f"<!-- compatibility-check {NAME} 7 -->\nAn old report")
+    fake.answers |= {f"{WORKFLOWS}/{TEST}/runs": {"workflow_runs": []}, f"{ISSUES}/5/comments": []}
+    fake.answers[f"{WORKFLOWS}/{CHECK}/runs"] = {"workflow_runs": [_run(3, **OF_CHECK)]}
+    fake.answers[f"{WORKFLOWS}/{CHECK}/dispatches"] = {"workflow_run_id": 8, "html_url": "https://example.org/8"}
+    plan = {"repository": NAME, "number": 7, "head": commit, "components": {}}
+    fake.add_artifact(3, "plan", {"plan.json": json.dumps(plan)})
+    code, changes = _call(fake)
+    assert (code, [path for path, _ in changes[:-1]]) == (0, [f"{WORKFLOWS}/{CHECK}/dispatches"] * (commit == OLDER))
+    [row] = [line for line in changes[-1][1]["body"].splitlines() if line.startswith("| Compatibility |")]
+    assert row.startswith("| Compatibility | ✅ The pull request changes no package, so there is nothing to check. |")
+    assert "[Report](https://redirect.github.com/owner/fork/actions/runs/3)" in row
+
+
 @pytest.mark.usefixtures("remote")
 def test_own_pull_request_is_tested_again(fake: FakeGitHub, tmp_path: Path) -> None:
     """Name the repository when the repeat starts, because a number alone means an upstream pull request."""
@@ -515,7 +629,7 @@ def test_repeat_finds_the_tests_that_were_just_added(
     (tmp_path / REPEAT).touch()
     saved = []
 
-    def start(pull: Pull, _running: object) -> None:
+    def start(pull: Pull, _field: str, _running: object) -> None:
         file = f"pull-request-data:pulls/{pull.name}/{pull.number}/tests/new/x86_64.sh"
         command = ["git", f"--git-dir={remote}", "show", file]
         saved.append(subprocess.run(command, check=True, capture_output=True, text=True).stdout)
@@ -559,7 +673,7 @@ def test_disabled_repeats_stop_nothing_else(
     fake.broken.add(f"{WORKFLOWS}/{REPEAT}/dispatches")
     code, changes = _call(fake)
     assert (code, changes[-1][0]) == (0, f"{ISSUES}/5")
-    assert "do not repeat: GitHub" in capsys.readouterr().out
+    assert "Repeat Pull Request Tests does not start for microsoft/azurelinux#7: GitHub" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
@@ -573,7 +687,7 @@ def test_one_bad_run_stops_nothing_else(
     """Complain about malformed results, and go on."""
     fake.add_issue(5, LINE)
     fake.add_artifact(2, artifact, {f"{artifact}.json": content})
-    workflow = {"status": TEST, "result": "check-compatibility.lock.yml"}[artifact]
+    workflow = {"status": TEST, "result": CHECK}[artifact]
     runs = [_run(2, path=f".github/workflows/{workflow}"), _run(3)]
     fake.answers[f"{WORKFLOWS}/{workflow}/runs"] = {"workflow_runs": runs}
     code, [(path, written)] = _call(fake)
