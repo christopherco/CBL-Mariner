@@ -178,7 +178,9 @@ def _read(archive: zipfile.ZipFile, path: str) -> bytes:
 def tested_commit(run: dict[str, Any]) -> str | None:
     """Tell which commit a run of the tests is about, once it knows that itself."""
     archive = _artifact(run, "pull-request")
-    return json.loads(_read(archive, "pull-request.json"))["head"]["sha"] if archive else None
+    if archive is None:
+        return None
+    return fit(json.loads(_read(archive, "pull-request.json"))["head"]["sha"], RECORD["commit"], "pull-request.json")
 
 
 def _tests(run: dict[str, Any]) -> Found | None:
@@ -255,4 +257,6 @@ def read(run: dict[str, Any]) -> Found | None:
     # from whoever started the run.
     if answer and (answer[0]["repository"], answer[0]["number"]) != subject(run):
         raise MalformedError("they are about another pull request than the title of the run")
+    if answer and answer[0]["mode"] != found.mode:
+        raise MalformedError("they are from another workflow")
     return answer

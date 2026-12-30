@@ -75,6 +75,8 @@ def test_results_and_scripts_are_read(fake: FakeGitHub) -> None:
         {"complete": None},
         {"run": 4},
         {"repository": "someone/else"},
+        # Only the other workflow repeats tests.
+        {"mode": "repeat"},
     ],
 )
 def test_malformed_results_are_refused(fake: FakeGitHub, damage: dict[str, Any]) -> None:

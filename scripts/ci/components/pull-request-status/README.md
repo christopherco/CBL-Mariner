@@ -32,6 +32,7 @@ Each call handles everything that is new:
 | `status.py` | Does all of this. |
 | `records.py` | Reads the results of a run, and refuses what does not have the expected form. |
 | `data.py` | Reads and writes the branch with the data, and describes its files. |
+| `wait.py` | Lets a new run wait until the results of the last one are on that branch. |
 | `problems.py` | Finds out which problems are open. The reports of the tests use it too. |
 | `overview.py` | Sums up all runs in the title, labels and text of an issue. |
 | `dashboard.py`, `dashboard.css` | Show all pull requests on web pages. |
@@ -50,6 +51,7 @@ Each call handles everything that is new:
   agent has finished. If that did not run the same test, a person has to judge them. Until then,
   the result is "not finished" at best, also after a repeat.
 - **Names:** a new test that has the name of a different one gets another name, such as `name-2`.
+  It is only the same test if the scripts agree on each architecture where both have one.
 - **Result:** problems count first. Then come "not finished", "needs a review" and "nothing new
   found". For the last one, every saved test needs a result for the newest commit. Tests that
   fail with the published packages too are listed as old bugs, and do not change the result.

@@ -14,7 +14,8 @@ Both begin with the jobs of
 [`build-upstream-pull-request.yml`](../../../../.github/workflows/build-upstream-pull-request.yml):
 
 1. `prepare` finds the components that the pull request changes, and gets the tests and
-   results of earlier runs from the branch `pull-request-data`.
+   results of earlier runs from the branch `pull-request-data`. If one of these runs has only
+   just ended, it waits for up to five minutes until Pull Request Status has saved its results.
 2. `issue` finds or creates the issue of the pull request.
 3. `build` builds the components on native x86_64 and aarch64 runners. If an earlier run has
    built the same commit with the same `build.sh`, it takes the packages from there.

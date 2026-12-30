@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING, Any
 sys.path.append(str(Path(__file__).resolve().parents[1] / "pull-request-status"))
 
 from markup import QUIET_HOST, code, inline, one_line, plain, pull_link, quiet, readable
-from problems import ICONS, Problem, find, label, newest, version
+from problems import ICONS, Problem, find, is_unchecked, label, newest, version
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -210,7 +210,7 @@ class Test:
 
     name: str
     runs: dict[str, list[Run]]
-    # Whether an earlier run has a test of this name, and the agent of this one could know that.
+    # Whether an earlier run has saved a test of this name, and the agent of this one could know that.
     is_known: bool = False
     # Whether the agent says which problem it shows. Then it did not fail by accident.
     is_explained: bool = False
@@ -521,7 +521,10 @@ def collect(artifacts: Path, context: Context) -> Results:
     """Read everything that belongs into the report."""
     pull, logs = pull_request(artifacts), quiet(context.logs)
     earlier = [run for run in earlier_runs(artifacts) if run["workflow"] == "tests"]
-    known = {test["name"] for run in earlier for test in run["tests"]}
+    # Two agents can both write a test again that was never saved, without knowing of each other. A
+    # saved one can have come without its records.
+    known = {test["name"] for run in earlier for test in run["tests"] if not is_unchecked(run, test)}
+    known |= {path.name for path in artifacts.glob("pull-request/earlier/tests/*")}
     tests = [replace(test, is_known=test.name in known) for test in load(artifacts)]
     builds = built(artifacts, pull["head"]["sha"])
     missing = gaps(artifacts, builds, tests, logs)

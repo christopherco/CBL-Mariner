@@ -560,6 +560,16 @@ def _earlier(artifacts: Path, *names: str, **changes: object) -> None:
     _write(artifacts / "pull-request/earlier/runs/1-1.json", record | changes)
 
 
+@pytest.mark.parametrize("is_saved", [True, False])
+def test_agent_can_only_change_a_test_that_was_saved(artifacts: Path, *, is_saved: bool) -> None:
+    """Otherwise, nobody would check whether another agent uses the name for something else."""
+    _earlier(artifacts, "lost", held_back=True)
+    if is_saved:
+        _write(artifacts / "pull-request/earlier/tests/lost/test.json", {})
+    _record(artifacts, "lost", "passed", "passed")
+    assert _saved(artifacts)["tests"][-1]["origin"] == ("changed" if is_saved else "new")
+
+
 def test_only_what_the_agent_wrote_is_saved(artifacts: Path) -> None:
     """Tell a corrected test from another one of the same name, and let no old script replace a newer one."""
     _earlier(artifacts, "old", "corrected", "again")

@@ -43,6 +43,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
+      actions: read # Find out which runs have just ended.
       contents: read
     outputs:
       base_sha: ${{ steps.pull.outputs.base_sha }}
@@ -82,11 +83,14 @@ jobs:
         env:
           # Trials from other branches have data of their own.
           DATA: ${{ github.ref_name == github.event.repository.default_branch && 'pull-request-data' || 'pull-request-data-trial' }}
+          GH_TOKEN: ${{ github.token }}
           NUMBER: ${{ steps.pull.outputs.number }}
           REPEAT: ${{ inputs.repeat }}
           REPOSITORY: ${{ steps.pull.outputs.repository }}
         run: |
           set -euo pipefail
+          # If the last run has only just ended, nobody has saved its results yet.
+          python3 scripts/ci/components/pull-request-status/wait.py "$REPOSITORY" "$NUMBER" "$DATA"
           url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
           directory="pulls/$REPOSITORY/$NUMBER"
           # There is no such branch before the first run, and no directory before the first

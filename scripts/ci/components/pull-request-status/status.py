@@ -40,7 +40,7 @@ from urllib.parse import urlencode
 
 import dashboard
 import records
-from data import Data, Pull
+from data import Data, Pull, commits
 from github import NotFoundError, api, is_trial, pages, repository
 from issue import BOT, UPSTREAM, issues, live, reference, subject
 from markup import QUIET_HOST, one_line
@@ -195,6 +195,13 @@ def refresh(pull: Pull, listed: dict[Name, dict[str, Any]]) -> None:
     }
 
 
+def tested_commit(run: dict[str, Any], trouble: Trouble) -> str | None:
+    """Tell which commit a run of the tests is about, once it knows that itself."""
+    with trouble.about(f"Nobody knows which commit {run['html_url']} is about"):
+        return records.tested_commit(run)
+    return None
+
+
 def unfinished(runs: Iterable[dict[str, Any]], trouble: Trouble) -> dict[Name, list[dict[str, Any]]]:
     """List the runs that have not finished, by pull request."""
     found: dict[Name, list[dict[str, Any]]] = {}
@@ -202,10 +209,7 @@ def unfinished(runs: Iterable[dict[str, Any]], trouble: Trouble) -> dict[Name, l
         about, workflow = records.subject(run), records.workflow(run)
         if run["status"] == "completed" or not about or not workflow:
             continue
-        commit = None
-        if workflow.subject == "tests":
-            with trouble.about(f"Nobody knows which commit {run['html_url']} is about"):
-                commit = records.tested_commit(run)
+        commit = tested_commit(run, trouble) if workflow.subject == "tests" else None
         details = {"run": run["id"], "started": run["run_started_at"], "commit": commit}
         found.setdefault(about, []).append({"subject": workflow.subject, "mode": workflow.mode, **details})
     return found
@@ -232,10 +236,10 @@ def needs_repeat(pull: Pull, running: list[dict[str, Any]]) -> bool:
     # A run that does not know its commit yet will take the newest one.
     if any(run["subject"] == "tests" and run["commit"] in {pull.info["head"], None} for run in running):
         return False
-    # If somebody canceled one, they do not want it.
-    conclusions = [entry["conclusion"] for entry in pull.info["repeats"] if entry["commit"] == pull.info["head"]]
+    # One that has not ended has no conclusion yet. If somebody canceled one, they do not want it.
+    conclusions = [entry["conclusion"] for entry in pull.info["repeats"] if pull.info["head"] in commits(entry)]
     attempts = pull.attempts
-    if "cancelled" in conclusions or len(attempts) >= MAX_ATTEMPTS:
+    if {None, "cancelled"} & {*conclusions} or len(attempts) >= MAX_ATTEMPTS:
         return False
     return not attempts or datetime.fromisoformat(attempts[-1]["ended"]) + PAUSE < datetime.now(UTC)
 
@@ -246,26 +250,33 @@ def is_overdue(number: int) -> bool:
     return any((job["name"], job["conclusion"]) == ("overdue", "failure") for job in jobs)
 
 
-def conclusion(run: dict[str, Any], repeats: Iterable[dict[str, Any]]) -> str:
-    """Tell how a repeat ended. GitHub says that it was canceled for three different reasons."""
-    if run["conclusion"] != "cancelled":
-        return run["conclusion"]
-    # Only the newest one can run. So if another one has started before this one ended, that has taken its place.
-    others = (other["started"] for other in repeats if other["run"] != run["id"])
-    if any(run["run_started_at"] <= started <= run["updated_at"] for started in others):
-        return "replaced"
-    return "timed_out" if is_overdue(run["id"]) else "cancelled"
+def conclusion(run: dict[str, Any]) -> str:
+    """Tell how a repeat ended. If a job has reached its time limit, GitHub says that the run was canceled."""
+    return "timed_out" if run["conclusion"] == "cancelled" and is_overdue(run["id"]) else run["conclusion"]
 
 
-def follow(pull: Pull, running: list[dict[str, Any]]) -> None:
+def overlooked(pull: Pull, runs: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """List the repeats that have ended before this could see them, also if somebody has run an older one again."""
+    # One that has not ended yet, as far as this knows, gets looked up anyway.
+    ended = {entry["run"]: entry["ended"] or now() for entry in pull.info["repeats"]}
+    found = []
+    for run in {run["id"]: run for run in runs}.values():
+        workflow = records.workflow(run)
+        is_repeat = workflow and workflow.mode == "repeat" and records.subject(run) == (pull.name, pull.number)
+        if is_repeat and run["status"] == "completed" and ended.get(run["id"], "") < run["run_started_at"]:
+            found.append({"run": run["id"], "started": run["run_started_at"], "commit": None})
+    return found
+
+
+def follow(pull: Pull, running: list[dict[str, Any]], runs: Iterable[dict[str, Any]], trouble: Trouble) -> None:
     """Find out how the repeats are doing. GitHub's lists do not show at once what this has started."""
     known = {run["run"] for run in running}
     repeats = {entry["run"]: entry for entry in pull.info["repeats"]}
-    for run in running:
-        if run["mode"] == "repeat":
-            # People start some, too, or run them again. One that has just begun will take the newest commit.
-            details = {"run": run["run"], "started": run["started"], "commit": run["commit"] or pull.info["head"]}
-            repeats[run["run"]] = {**details, "conclusion": None, "ended": None}
+    # People start some, too, or run them again.
+    for run in [*(run for run in running if run["mode"] == "repeat"), *overlooked(pull, runs)]:
+        # One that has only just begun takes the newest commit.
+        entry = {"run": run["run"], "started": run["started"], "commit": run["commit"] or pull.info["head"]}
+        repeats[run["run"]] = repeats.get(run["run"], {}) | {**entry, "conclusion": None, "ended": None}
     pull.info["repeats"] = list(repeats.values())
     for entry in pull.info["repeats"]:
         if entry["conclusion"]:
@@ -273,12 +284,20 @@ def follow(pull: Pull, running: list[dict[str, Any]]) -> None:
         try:
             run = api(f"repos/{repository()}/actions/runs/{entry['run']}")
         except NotFoundError:
-            run = {"status": "completed", "conclusion": "deleted", "updated_at": now()}
+            entry |= {"conclusion": "deleted", "ended": now()}
+            continue
         if run["status"] == "completed":
-            entry |= {"conclusion": conclusion(run, pull.info["repeats"]), "ended": run["updated_at"]}
+            # What it was about can be another commit than the one that was the newest at the first look.
+            entry |= {"started": run["run_started_at"], "commit": tested_commit(run, trouble) or entry["commit"]}
+            entry |= {"conclusion": conclusion(run), "ended": run["updated_at"]}
         elif entry["run"] not in known:
             details = {key: entry[key] for key in ("run", "started", "commit")}
             running.append({"subject": "tests", "mode": "repeat", **details})
+    for entry in pull.info["repeats"]:
+        # Only the newest one can run. So if another one has started before this one ended, that has taken its place.
+        others = (other["started"] for other in pull.info["repeats"] if other is not entry)
+        if entry["conclusion"] == "cancelled" and any(entry["started"] <= time <= entry["ended"] for time in others):
+            entry["conclusion"] = "replaced"
 
 
 def repeat(pull: Pull, running: list[dict[str, Any]]) -> None:
@@ -287,7 +306,10 @@ def repeat(pull: Pull, running: list[dict[str, Any]]) -> None:
     order = {"ref": os.environ["GITHUB_REF_NAME"], "inputs": inputs, "return_run_details": True}
     started = api(f"repos/{repository()}/actions/workflows/{records.REPEAT.name}/dispatches", body=order)
     details = {"run": started["workflow_run_id"], "started": now(), "commit": pull.info["head"]}
-    pull.info["repeats"].append({**details, "conclusion": None, "ended": None})
+    # What the run says about its commit and the tests that it knew can come from a hostile build. If only
+    # that counted, such a build could make this start one after the other, without an end.
+    noted = {"started_for": pull.info["head"], "knew": [run["run"] for run in pull.runs]}
+    pull.info["repeats"].append({**details, **noted, "conclusion": None, "ended": None})
     pull.save()
     running.append({"subject": "tests", "mode": "repeat", **details})
     print(f"Repeating the tests of {pull.name}#{pull.number}: {started['html_url']}")
@@ -361,7 +383,11 @@ def create_labels() -> None:
 
 
 def update(
-    data: Data, about: dict[Name, list[dict[str, Any]]], active: dict[Name, list[dict[str, Any]]], trouble: Trouble
+    data: Data,
+    about: dict[Name, list[dict[str, Any]]],
+    runs: list[dict[str, Any]],
+    active: dict[Name, list[dict[str, Any]]],
+    trouble: Trouble,
 ) -> dict[Name, Pull]:
     """Look up all pull requests, repeat the tests of those with a new commit, and save all that."""
     listed = open_pulls()
@@ -370,7 +396,7 @@ def update(
     for name, pull in data.pulls.items():
         with trouble.about(f"The state of {pull.name}#{pull.number} is unknown"):
             refresh(pull, listed)
-            follow(pull, active.setdefault(name, []))
+            follow(pull, active.setdefault(name, []), runs, trouble)
             pull.info["issue"] = min((entry["number"] for entry in about.get(name, [])), default=None)
             pull.save()
             current[name] = pull
@@ -398,10 +424,11 @@ def main() -> None:
     named = {run: ended(run) for run in args.runs}
     # GitHub's lists can still show them as running.
     recent = [named.get(run["id"], run) for run in recent_runs()]
+    runs = [*recent, *named.values()]
     entries = list(issues())
     # Older ones do not come up again, and somebody can want another look at one.
     data.without_result &= {(run["id"], run["run_attempt"]) for run in recent if run["id"] not in args.runs}
-    collect(data, [*recent, *named.values()], entries, trouble, trial=trial)
+    collect(data, runs, entries, trouble, trial=trial)
     about: dict[Name, list[dict[str, Any]]] = {}
     for entry in entries:
         if found := subject(entry, trial=trial):
@@ -409,7 +436,7 @@ def main() -> None:
             # Its first run may not have finished.
             data.pull(*found)
     active = unfinished(recent, trouble)
-    current = update(data, about, active, trouble)
+    current = update(data, about, runs, active, trouble)
     website = ""
     if not trial:
         with trouble.about("Nobody knows whether GitHub Pages is on"):

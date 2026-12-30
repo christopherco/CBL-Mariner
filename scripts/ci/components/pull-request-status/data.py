@@ -25,7 +25,7 @@ import subprocess
 from typing import TYPE_CHECKING, Any
 
 from issue import UPSTREAM
-from problems import is_unchecked, version
+from problems import is_unchecked, newest_versions, version, version_for, written
 from records import ARCHITECTURES
 
 if TYPE_CHECKING:
@@ -51,6 +51,24 @@ def _write(file: Path, content: dict[str, Any]) -> None:
     """Write a JSON file."""
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text(json.dumps(content, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+
+
+def commits(run: dict[str, Any]) -> set[str | None]:
+    """Return the commits that an attempt counts for: the one that it has tested, and the one that it was started for.
+
+    A build that breaks out of its container can change what the run says about the first one.
+    """
+    return {run["commit"], run.get("started_for")}
+
+
+def _noted(test: dict[str, Any], scripts: dict[str, bytes]) -> dict[str, Any]:
+    """Note where a run has brought its own scripts for a test, and their versions. The first runs did not do that."""
+    results = {
+        arch: result
+        | ({"script": version(scripts[arch]), "repeated": False} if arch in scripts else {"repeated": True})
+        for arch, result in test["results"].items()
+    }
+    return test | {"results": results}
 
 
 class Pull:
@@ -84,19 +102,20 @@ class Pull:
             for arch, result in test["results"].items()
             if not is_unchecked(run, test) and (result["level"] != "unknown" or result["pull-request"] == "skipped")
         }
-        return [
-            name
-            for name, test in self.tests.items()
-            # The first runs did not note the version.
-            if not all(
-                found & {(name, arch, None), (name, arch, version(self._scripts(name)[arch]))}
-                for arch in test["architectures"]
-            )
-        ]
+        newest = newest_versions(self.runs)
+
+        def is_done(name: str, arch: str) -> bool:
+            """Tell whether the script that is saved has a result. The first runs did not note the versions."""
+            saved = version(self._scripts(name)[arch])
+            # If the records call another one the newest, that is lost, and `problems` ignores what this one shows.
+            is_newest = version_for(newest.get(name, {}), arch) in {None, saved}
+            return is_newest and bool(found & {(name, arch, None), (name, arch, saved)})
+
+        return [name for name, test in self.tests.items() if not all(is_done(name, a) for a in test["architectures"])]
 
     @property
     def attempts(self) -> list[dict[str, Any]]:
-        """The runs that have ended with the newest commit, and that knew all tests."""
+        """The runs for the newest commit that have ended, and that knew all tests."""
         agents = [run for run in self.runs if run["mode"] == "agent" and not run["held_back"]]
         # When each run that added or corrected a test has finished.
         added = {
@@ -114,12 +133,13 @@ class Pull:
         }
 
         def knew_all(run: dict[str, Any]) -> bool:
-            if "earlier" in run:
-                return added.keys() <= {run["run"], *run["earlier"]}
-            # One that broke off does not say what it knew. So only the time can tell.
+            # What it says itself, and what Pull Request Status has noted when it started it.
+            if "earlier" in run or "knew" in run:
+                return added.keys() <= {run["run"], *run.get("earlier", []), *run.get("knew", [])}
+            # One that a person has started and that broke off has neither. So only the time can tell.
             return all(number == run["run"] or finished <= run["started"] for number, finished in added.items())
 
-        found = [run for run in ended.values() if run["commit"] == self.info["head"] and knew_all(run)]
+        found = [run for run in ended.values() if self.info["head"] in commits(run) and knew_all(run)]
         return sorted(found, key=lambda run: run["ended"])
 
     def _scripts(self, name: str) -> dict[str, bytes]:
@@ -128,19 +148,28 @@ class Pull:
         first = found.pop("script", None)
         return found if first is None else dict.fromkeys(ARCHITECTURES, first) | found
 
-    def _names(self, record: dict[str, Any], scripts: dict[str, dict[str, bytes]]) -> dict[str, str]:
+    def _names(
+        self, record: dict[str, Any], scripts: dict[str, dict[str, bytes]], same: list[dict[str, Any]]
+    ) -> dict[str, str]:
         """Find another name for each new test that has the name of a different one.
 
         An agent that does not know the earlier tests can choose the same name for something
-        else. Then a pass of that would close a problem that it never looked for.
+        else. Then a pass of that would close a problem that it never looked for. `same` are
+        the records that this one replaces.
         """
+        # They keep their names, even if somebody has corrected the scripts since.
+        own = {test["name"] for test in written(same)}
         checked = {test["name"] for run in self.runs for test in run["tests"] if not is_unchecked(run, test)}
         taken = checked | self.tests.keys()
         names = {test["name"]: test["name"] for test in record["tests"]}
 
         def fits(name: str, new: dict[str, bytes]) -> bool:
+            """Tell whether the name is free, or belongs to the same test: they agree wherever both have a script."""
+            if name in own or name not in taken:
+                return True
             saved = self._scripts(name)
-            return name not in taken or any(saved.get(arch) == script for arch, script in new.items())
+            equal = [saved[arch] == script for arch, script in new.items() if arch in saved]
+            return bool(equal) and all(equal)
 
         for name in [test["name"] for test in record["tests"] if test["origin"] == "new"]:
             numbered = (f"{name[:46]}-{number}" for number in itertools.count(2))
@@ -152,60 +181,72 @@ class Pull:
         """Add the record of a run, and keep the newest version of each test for each architecture."""
         # If only its last jobs ran again, this is about the same tests. Otherwise, both attempts count.
         same = [run for run in self.runs if (run["run"], run["started"]) == (record["run"], record["started"])]
-        for run in same:
-            (self.directory / "runs" / f"{run['run']}-{run['attempt']}.json").unlink()
-        self.runs = [run for run in self.runs if run not in same]
-        names = self._names(record, scripts)
+        names = self._names(record, scripts, same)
         scripts = {names[name]: script for name, script in scripts.items()}
+        tests = [
+            # A repeated test can have the same name as the new one.
+            test | {"name": names[test["name"]]} if test["origin"] == "new" else test
+            for test in record["tests"]
+        ]
         record = record | {
-            "tests": [
-                # A repeated test can have the same name as the new one.
-                test | {"name": names[test["name"]]} if test["origin"] == "new" else test
-                for test in record["tests"]
-            ],
+            "tests": [_noted(test, scripts[test["name"]]) if test["name"] in scripts else test for test in tests],
             "problems": [
                 problem | {"tests": [names.get(name, name) for name in problem["tests"]]}
                 for problem in record["problems"]
             ],
         }
+        for run in same:
+            (self.directory / "runs" / f"{run['run']}-{run['attempt']}.json").unlink()
         _write(self.directory / "runs" / f"{record['run']}-{record['attempt']}.json", record)
-        known = self.tests
-        # Runs can come in any order. One that only repeated a test does not have a newer version of it.
-        later = [run for run in self.runs if run["started"] > record["started"] and not run["held_back"]]
-        written = {test["name"] for run in later for test in run["tests"] if test["origin"] in {"new", "changed"}}
-        replaced = known.keys() & written
-        self.runs = sorted([*self.runs, record], key=lambda run: run["finished"])
-        for test in record["tests"]:
-            name = test["name"]
-            if test["fixed"] or name not in scripts or name in replaced:
-                continue
-            earlier = known.get(name) or {
-                "position": max((t["position"] for t in known.values()), default=0) + 1,
-                "added_by": f"{record['run']}-{record['attempt']}",
-                # A new test is also for an architecture that was broken when the agent chose it.
-                "architectures": record.get("untested", []),
-            }
-            # An architecture can be missing only because its packages did not build this time.
-            architectures = {*test["results"], *earlier["architectures"]}
-            known[name] = {
-                "position": earlier["position"],
-                "added_by": earlier.get("added_by"),
-                **{field: test[field] for field in ("reason", "reboot")},
-                # Nobody knows how long it takes where it could not be tested. An emulated VM is slow.
-                "minutes": test["minutes"] if architectures == test["results"].keys() else MAX_MINUTES,
-                "fresh": test["fresh"] or earlier.get("fresh", False),
-                "architectures": sorted(architectures, reverse=True),
-            }
-            _write(self.directory / "tests" / name / "test.json", known[name])
-            newest = scripts[name]
-            if newest.items() <= self._scripts(name).items():
-                # The agent has only run the saved ones again, which corrects nothing.
-                continue
-            for arch in architectures:
-                # A correction also applies to an architecture that could not be tested this time.
-                if arch in newest or arch not in test["results"]:
-                    script = newest.get(arch, next(iter(newest.values())))
-                    (self.directory / "tests" / name / f"{arch}.sh").write_bytes(script)
+        others = [run for run in self.runs if run not in same]
+        self.runs = sorted([*others, record], key=lambda run: run["finished"])
+        newest = newest_versions(self.runs)
+        for name in [test["name"] for test in written([record]) if not test["fixed"]]:
+            if name in scripts and name in newest:
+                self._keep(name, newest[name], scripts[name], record)
+
+    def _keep(
+        self, name: str, newest: dict[str, str | None], scripts: dict[str, bytes], record: dict[str, Any]
+    ) -> None:
+        """Save the versions of a test that count now, after a new record has brought some scripts for it.
+
+        Runs can come in any order, and each architecture can have the script of another one. So
+        this goes by the records of all runs that have written the test.
+        """
+        known, saved = self.tests, self._scripts(name)
+        entries = [test for test in written(self.runs) if test["name"] == name]
+        earlier = known.get(name) or {
+            "position": max((test["position"] for test in known.values()), default=0) + 1,
+            "added_by": f"{record['run']}-{record['attempt']}",
+            # A new test is also for an architecture that was broken when the agent chose it.
+            "architectures": record.get("untested", []),
+        }
+        # In a record, one can be missing only because its packages did not build that time.
+        architectures = {*earlier["architectures"], *(arch for test in entries for arch in test["results"])}
+        wanted = {arch: version_for(newest, arch) for arch in architectures}
+        # The limits have to do for each agent whose version is in use.
+        versions = [{arch: result.get("script") for arch, result in test["results"].items()} for test in entries]
+        used = [
+            test for test, by_arch in zip(entries, versions, strict=True) if {*by_arch.values()} & {*wanted.values()}
+        ]
+        tested = {place for by_arch in versions for place in by_arch.items()}
+        details = {
+            "position": earlier["position"],
+            "added_by": earlier.get("added_by"),
+            "reason": entries[-1]["reason"],
+            "reboot": any(test["reboot"] for test in used),
+            # Nobody knows how long it takes where it could not be tested. An emulated VM is slow.
+            "minutes": max(test["minutes"] for test in used) if wanted.items() <= tested else MAX_MINUTES,
+            "fresh": any(test["fresh"] for test in entries) or earlier.get("fresh", False),
+            "architectures": sorted(architectures, reverse=True),
+        }
+        _write(self.directory / "tests" / name / "test.json", details)
+        found = {version(script): script for script in (*saved.values(), *scripts.values())}
+        for arch, counting in wanted.items():
+            # The first runs did not note their versions. Then the saved script stays.
+            script = found.get(counting or "") or saved.get(arch) or next(iter(scripts.values()))
+            if script != saved.get(arch):
+                (self.directory / "tests" / name / f"{arch}.sh").write_bytes(script)
 
     def save(self) -> None:
         """Write what is known about the pull request itself."""
