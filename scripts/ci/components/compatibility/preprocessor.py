@@ -68,7 +68,7 @@ OPERATORS = {
     "/": operator.floordiv,
     "%": operator.mod,
 }
-SIGNS = {"!": operator.not_, "-": operator.neg, "~": operator.invert}
+SIGNS = {"!": operator.not_, "+": operator.pos, "-": operator.neg, "~": operator.invert}
 # From the weakest to the strongest. Anything else, such as a question mark, makes the result unknown.
 PRECEDENCE = (
     ("||",),
@@ -86,7 +86,8 @@ PRECEDENCE = (
 CONDITIONS = {"if": [], "ifdef": ["defined"], "ifndef": ["!", "defined"]}
 NUMBER = re.compile(r"(0[xX][0-9a-fA-F']+|0[bB][01']+|[0-9']+)([uUlLzZ]*)")
 NAME = re.compile(r"[A-Za-z_]\w*")
-MAX_DEPTH = 8
+# How many macros can be part of an expression.
+MAX_MACROS = 1000
 
 
 class Number(int):
@@ -120,34 +121,24 @@ class Macro:
 
 @dataclass
 class _Expression:
-    """The words of a condition or another expression, read from left to right. A value of None is unknown."""
+    """A condition or another expression without names, read from left to right. A value of None is unknown."""
 
-    words: Sequence[str]
-    find: Callable[[str], Macro]
+    words: list[str | Number | None]
     is_condition: bool = True  # In a condition, all numbers have 64 bits.
-    depth: int = 0
     position: int = 0
-
-    def __post_init__(self) -> None:
-        """Make each character a number and each cast one word.
-
-        Put the halves of >> together too: outside of conditions, each of them can end a template.
-        """
-        text = CHARACTER.sub(lambda match: str(_number_of(match[0][1:-1])), " ".join(self.words))
-        text = CAST.sub(lambda match: f"({''.join(match.groups('')).replace(' ', '')}) ", text)
-        self.words = text.replace("> >", ">>").split(" ")
 
     def value(self) -> Number | None:
         """Compute the whole expression."""
         result = self._binary()
-        if self._peek():
-            raise ValueError(self._peek())
+        if self.position < len(self.words):
+            raise ValueError(self.words[self.position])
         return result
 
     def _peek(self) -> str:
-        return self.words[self.position] if self.position < len(self.words) else ""
+        word = self.words[self.position] if self.position < len(self.words) else ""
+        return word if isinstance(word, str) else ""  # A value is no operator.
 
-    def _next(self) -> str:
+    def _next(self) -> str | Number | None:
         self.position += 1
         return self.words[self.position - 1]
 
@@ -155,12 +146,15 @@ class _Expression:
         if level == len(PRECEDENCE):
             return self._single()
         left = self._binary(level + 1)
-        while self._peek() in PRECEDENCE[level]:
-            left = _combine(self._next(), left, self._binary(level + 1))
+        while (sign := self._peek()) in PRECEDENCE[level]:
+            self.position += 1
+            left = _combine(sign, left, self._binary(level + 1))
         return left
 
     def _single(self) -> Number | None:
         word = self._next()
+        if word is None or isinstance(word, Number):
+            return word
         if word in SIGNS:
             value = self._single()
             return None if value is None else Number(SIGNS[word](value), INT if word == "!" else value.rank)
@@ -175,18 +169,9 @@ class _Expression:
             # Smaller numbers without a sign become an int.
             is_unsigned = re.search(r"unsigned|uint(?!8|16)|size_t", word, re.IGNORECASE)
             return None if value is None else Number(value, (64 if is_long else 32, bool(is_unsigned)))
-        if word == "defined":
-            name = self._next()
-            if name == "(":
-                name = self._next()
-                self._next()
-            defined = self.find(name).defined
-            return None if defined is None else Number(defined)
         if number := NUMBER.fullmatch(word):
             return self._number(number[1].replace("'", ""), number[2].lower())
-        if not NAME.fullmatch(word):
-            raise ValueError(word)
-        return self._name(word)
+        raise ValueError(word)
 
     def _number(self, digits: str, suffix: str) -> Number:
         is_long = self.is_condition or not {"l", "z"}.isdisjoint(suffix)
@@ -195,22 +180,62 @@ class _Expression:
         ranks = [rank for rank in RANKS if rank[1] in signs and rank[0] >= (64 if is_long else 32)]
         return Number.fitting(int(digits, 8 if digits.isdigit() and digits[0] == "0" else 0), ranks)
 
-    def _name(self, name: str) -> Number | None:
-        if self._peek() == "(":
-            depth = 0
-            while True:
-                word = self._next()
-                depth += (word == "(") - (word == ")")
-                if depth == 0:
-                    return None
-        macro = self.find(name)
-        if not macro.defined:
-            return None if macro.defined is None else Number(0)
-        if isinstance(macro.value, Number):
-            return macro.value
-        if macro.value is None or self.depth == MAX_DEPTH:
-            return None
-        return replace(self, words=macro.value, depth=self.depth + 1, position=0).value()
+
+def _replace_names(
+    words: Sequence[str], find: Callable[[str], Macro], *, is_condition: bool
+) -> tuple[list[str | Number | None], bool]:
+    """Replace macros by their words, and other names by what they are worth, before anything is computed.
+
+    C does it in this order too. So what is next to a macro can bind stronger than what is in it, and a macro can also
+    bring an operator. Also tell whether a name is only undefined as long as no program defines it.
+    """
+    result: list[str | Number | None] = []
+    is_assumed, macros = False, 0
+    # Each word has the macros that it comes from, because none of these replaces itself again.
+    waiting: list[tuple[str, frozenset[str]]] = [(word, frozenset()) for word in reversed(_simplify(words))]
+    while waiting:
+        word, origin = waiting.pop()
+        if not NAME.fullmatch(word):
+            result.append(word)
+            continue
+        if word == "defined":
+            name, _ = waiting.pop()
+            if name == "(":
+                name, _ = waiting.pop()
+                waiting.pop()
+            macro = find(name)
+            is_assumed |= macro.is_assumed
+            result.append(None if macro.defined is None else Number(macro.defined))
+            continue
+        # In a condition, what is left of a macro in its own words is worth 0, like a name that is not defined.
+        macro = Macro(0 if is_condition else None) if word in origin else find(word)
+        if macro.value is not None and not isinstance(macro.value, Number):
+            macros += 1
+            if macros > MAX_MACROS:
+                raise ValueError(word)
+            waiting += [(other, origin | {word}) for other in reversed(_simplify(macro.value))]
+        elif waiting and waiting[-1][0] == "(":
+            # Nobody knows what a macro with parameters makes of the words in the brackets.
+            depth = 1
+            waiting.pop()
+            while depth:
+                other, _ = waiting.pop()
+                depth += (other == "(") - (other == ")")
+            result.append(None)
+        else:
+            is_assumed |= macro.is_assumed
+            result.append(Number(0) if macro.defined == 0 else macro.value)
+    return result, is_assumed
+
+
+def _simplify(words: Sequence[str]) -> list[str]:
+    """Make each character a number and each cast one word.
+
+    Put the halves of >> together too: outside of conditions, each of them can end a template.
+    """
+    text = CHARACTER.sub(lambda match: str(_number_of(match[0][1:-1])), " ".join(words))
+    text = CAST.sub(lambda match: f"({''.join(match.groups('')).replace(' ', '')}) ", text)
+    return text.replace("> >", ">>").split()
 
 
 def _number_of(characters: str) -> int:
@@ -241,12 +266,19 @@ def _combine(sign: str, left: Number | None, right: Number | None) -> Number | N
     return Number(result, INT if isinstance(result, bool) else rank)
 
 
+def _compute(words: Sequence[str], find: Callable[[str], Macro], *, is_condition: bool) -> tuple[Number | None, bool]:
+    """Compute something, and tell whether that depends on a name that is only undefined until a program defines it."""
+    is_assumed = False
+    try:
+        replaced, is_assumed = _replace_names(words, find, is_condition=is_condition)
+        return _Expression(replaced, is_condition).value(), is_assumed
+    except (IndexError, ValueError, ZeroDivisionError, RecursionError):
+        return None, is_assumed
+
+
 def evaluate(words: Sequence[str], find: Callable[[str], Macro], *, is_condition: bool = True) -> Number | None:
     """Compute a condition or another value. It is None if it is too complicated, or depends on something unknown."""
-    try:
-        return _Expression(words, find, is_condition).value()
-    except (IndexError, ValueError, ZeroDivisionError, RecursionError):
-        return None
+    return _compute(words, find, is_condition=is_condition)[0]
 
 
 def _define(words: Sequence[str]) -> Macro:
@@ -326,18 +358,14 @@ class _Block:
 def _step(blocks: list[_Block], number: int, words: list[str], find: Callable[[str], Macro]) -> bool:
     """Go into an #if, to its next branch or out of it. Return whether the line does that."""
     word, rest, text = "".join(words[:1]), words[1:], f"#{' '.join(words)}"
-    found: list[Macro] = []
-
-    def look_up(name: str) -> Macro:
-        found.append(find(name))
-        return found[-1]
-
     kind = word if word in CONDITIONS else word[2:]  # Such as elif and elifdef.
     if kind in CONDITIONS:
         is_new = word == kind
-        value = None if is_new and any(b.hidden for b in blocks) else evaluate([*CONDITIONS[kind], *rest], look_up)
+        value, is_assumed = None, False
+        if not is_new or not any(block.hidden for block in blocks):
+            value, is_assumed = _compute([*CONDITIONS[kind], *rest], find, is_condition=True)
         blocks += [_Block(number)] if is_new or not blocks else []
-        blocks[-1].branch(text, value, number, assumed=any(macro.is_assumed for macro in found))
+        blocks[-1].branch(text, value, number, assumed=is_assumed)
     elif word == "else" and blocks:
         blocks[-1].branch(text, 1, number)
     elif word == "endif" and blocks:
