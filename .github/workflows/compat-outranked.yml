@@ -1,0 +1,48 @@
+name: Compatibility, a higher version in another repository (temporary)
+on:
+  push:
+    branches: [chrco-microsoft-compat-check-lab-outranked]
+permissions:
+  contents: read
+jobs:
+  compare:
+    name: "Builds: ${{ matrix.sides }}"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        sides: ["before after", "after"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the image
+        run: bash scripts/ci/components/compatibility/container.sh build
+      - name: Make the builds
+        env:
+          SIDES: ${{ matrix.sides }}
+        run: |
+          mkdir -p replay/comparisons/comparison-x86_64
+          docker run --rm --user root --env SIDES --volume "$PWD/replay:/replay" \
+            --volume "$PWD/scripts/ci/components/compatibility:/scripts:ro" \
+            --volume "$PWD/scripts/ci/components/compatibility-trial:/trial:ro" localhost/compatibility bash -c '
+              for pause in 30 120 300; do dnf -y -q install rpm-build tar && break; sleep "$pause"; done
+              python3 /trial/outranked.py $SIDES'
+      - name: Compare
+        run: |
+          bash scripts/ci/components/compatibility/container.sh compare x86_64 replay/plan.json replay/builds \
+            replay/comparisons/comparison-x86_64
+      - name: Report
+        run: |
+          python3 scripts/ci/components/compatibility-trial/show.py > report.md
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Share the results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: "outranked-${{ strategy.job-index }}"
+          path: |
+            report.md
+            replay/comparisons/comparison-x86_64/*.json
+          retention-days: 30
