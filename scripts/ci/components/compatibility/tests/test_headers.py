@@ -304,6 +304,7 @@ def test_names_of_new_values() -> None:
         ("A", "A, B = 1 << N", False),
         ("A = N", "A = N, B = 1 << N, C", True),
         ("A = N", "A = N, B = UINT64_MAX", False),
+        ("#define N(x) 5\nA", "#define N(x) 5\nA, B = N", False),
         ("A = 'a', B = 'RIFF'", r"A = 97, B = 0x52494646, C = ' ', D = '\'', E = '\0', F = '\x7f'", True),
         ("A = 'a'", "A = 'b'", False),
         ("A = 1000000", "A = 1'000'000, B", True),
@@ -347,7 +348,9 @@ def test_functions_of_a_class_that_use_an_enum(old: str, new: str) -> None:
 NUMBERS = r"""
 0xffffffff + 1; 4294967295 + 1; ~0u == 0xffffffff; ~0ul; -1 < 0u; -1l < 0u; -1l < 0ul; 1 << 31l < 0; 1u << 31 < 0;
 0x80000000 * 2; -7u / 2; (7 - 8u) % 5; 010 - 9; ~!5ul; 3 == 3ull; ONE - 2 > 0; ~ONE + 0l; 2147483648 | -1; -ONE >> 31;
-0x7fffffff + 1u; ~0 + 1u; (1ul == 1ul) - 2 < 0; 18446744073709551615 > 0; 'a' == 97; '\0' - 1; '\'' * ' '; '\x41' + 'ab'
+0x7fffffff + 1u; ~0 + 1u; (1ul == 1ul) - 2 < 0; 18446744073709551615 > 0; 'a' == 97; '\0' - 1; '\'' * ' ';
+'\x41' + 'ab'; SUM * 3; 3 * SUM; -SUM; ~SUM << SUM; !SUM; (SUM) * 3; SUM == 3;
+(ONE MORE) & 4; ONE MORE + 1; SUM MORE == 3; 3 TIMES SUM; SUM TIMES (3); OPEN SUM) * 3; NOTHING + 0; -+ONE < +0
 """
 CASTS = """
 -(unsigned) 1; (uint64_t) ~0 >> 1; (int64_t) ~0u; (int) 0xffffffff; (unsigned long) -1 / 2; UINT64_C(1) << 40;
@@ -360,7 +363,9 @@ CHAR_BIT
 def test_numbers_are_those_of_the_compiler(tmp_path: Path) -> None:
     """They have 32 or 64 bits, and some have no sign. In a condition, all have 64 bits, and there are no casts."""
     texts, casts = ([text.strip() for text in table.split(";")] for table in (NUMBERS, CASTS))
-    lines = ["#include <limits.h>", "#include <stdint.h>", "#include <stdio.h>", "#define ONE 1u", "int main(void) {"]
+    macros = {"ONE": "1u", "SUM": "ONE + 2", "MORE": "| 2", "TIMES": "*", "OPEN": "(", "NOTHING": ""}
+    lines = [f"#include <{name}.h>" for name in ("limits", "stdint", "stdio")]
+    lines += [*(f"#define {name} {value}" for name, value in macros.items()), "int main(void) {"]
     for text in (*texts, *casts):
         lines.append(f'printf("%d %llu", ({text}) < 0, (unsigned long long) ({text}));')
         condition = [f"#if {text}", 'puts(" True");', "#else", 'puts(" False");', "#endif"]
@@ -368,12 +373,41 @@ def test_numbers_are_those_of_the_compiler(tmp_path: Path) -> None:
     (tmp_path / "a.c").write_text("\n".join([*lines, "}"]))
     subprocess.run(["gcc", "-w", "-o", tmp_path / "a", tmp_path / "a.c"], check=True)
     printed = subprocess.run([tmp_path / "a"], check=True, capture_output=True, encoding="utf-8").stdout.splitlines()
-    names = constants() | {"ONE": Macro(1, ["1u"])}
+    names = constants() | {name: Macro(1, value.split()) for name, value in macros.items()}
     for text, line in zip((*texts, *casts), printed, strict=True):
         words = declarations.read(f"#if {text}", "").lines[0].words[1:]
         number, condition = (evaluate(words, names.__getitem__, is_condition=which) for which in (False, True))
         assert number is not None, text
         assert f"{number < 0:d} {number % (1 << 64)}{f' {bool(condition)}' * (text in texts)}" == line, text
+
+
+@pytest.mark.parametrize(
+    ("condition", "value"),
+    [
+        ("SUM * 3 == 7", 1),
+        ("defined SUM && defined(SUM)", 1),
+        ("NOTHING SUM == 3", 1),
+        # They can also bring an operator or a bracket.
+        ("(1 MORE) & 4", 0),
+        ("defined(SUM) AND (SUM == 3)", 1),
+        ("OPEN + 2) * 3 == 9", 1),
+        # What a macro with parameters brings is unknown, but it does not always matter.
+        ("CALL(1, (2)) == 3", None),
+        ("0 && CALL(1, (2))", 0),
+        # A macro does not replace itself again. The next time, it does.
+        ("SELF == 1", 1),
+        ("SELF + SELF == 2", 1),
+        ("LOOP", 0),
+        ("A0", None),
+    ],
+)
+def test_macros_bring_their_words(condition: str, value: int | None) -> None:
+    """What is next to them can bind stronger than what is in them. If they bring too many others, nobody knows."""
+    texts = {"SUM": "1 + 2", "NOTHING": "", "SELF": "SELF + 1", "LOOP": "BACK", "BACK": "LOOP"}
+    texts |= {"MORE": "| 2", "AND": "&&", "OPEN": "( 1"}
+    texts |= {f"A{number}": f"A{number + 1} + A{number + 1}" for number in range(40)}
+    words = declarations.read(f"#if {condition}", "").lines[0].words[1:]
+    assert evaluate(words, lambda name: Macro(1, texts[name].split()) if name in texts else Macro(0)) == value
 
 
 CLASS = "class item { public: item(int); int get() const; private: int a; };"
@@ -529,6 +563,9 @@ def test_functions_in_a_class(old: str, new: str, level: str | None) -> None:
         ("#if 1 << 4 > 16", True),
         ("#if 256 >> 4 > 16", True),
         ("#if 1 << 64", False),
+        ("#define _sum 1 + 2\n#if _sum * 3 == 9", True),
+        ("#define _sum 1 + 2\n#if _sum * 3 == 7", False),
+        ("#define _more | 2\n#if (1 _more) & 4", True),
         ("#if -7 / 2 == -3", False),
         ("#if ~0u == 0xffffffffffffffff", False),
         ("#if 0\n#elifdef WIDGET_MAX", False),
@@ -605,7 +642,7 @@ def test_condition_in_front_of_a_member() -> None:
         ("#define WIDGET_LEVEL 3", False),
         ("#define WIDGET_LEVEL 4\n#undef WIDGET_LEVEL\n#define WIDGET_LEVEL 2", True),
         ("#define WIDGET_LEVEL 4\n#undef WIDGET_LEVEL", True),
-        ("#define WIDGET_LEVEL WIDGET_LEVEL", False),
+        ("#define WIDGET_LEVEL WIDGET_LEVEL", True),
         ("#ifdef __linux__\n#define WIDGET_LEVEL 2\n#endif", True),
         ("#ifdef __OPTIMIZE__\n#define WIDGET_LEVEL 2\n#endif", False),
         ("", True),

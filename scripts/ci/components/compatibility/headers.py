@@ -86,9 +86,14 @@ def _follows_version(old: str, new: str, packages: tuple[Package, Package]) -> b
     return bool(changed) and all(pair in known and max(pair) >= CERTAIN for pair in changed)
 
 
+def _has_parameters(macro: Definition) -> bool:
+    """Tell whether a macro has parameters. Unlike other brackets, theirs have no spaces inside."""
+    return bool(re.match(r"\(\S", macro.text))
+
+
 def _is_new_version(old: Definition, changed: list[Definition], packages: tuple[Package, Package]) -> bool:
     """Tell whether a macro only has another version now. One with parameters calculates with versions instead."""
-    if old.kind != "macro" or re.match(r"\(\S", old.text):
+    if old.kind != "macro" or _has_parameters(old):
         return False
     return bool(VERSION_WORDS.search(old.name)) or any(_follows_version(old.text, n.text, packages) for n in changed)
 
@@ -262,7 +267,7 @@ def _macros(items: Iterable[Definition]) -> Macros:
     result: Macros = {}
     for item in items:
         if item.kind == "macro":
-            macro = Macro(1, item.tokens)
+            macro = Macro(1, None if _has_parameters(item) else item.tokens)
             result[item.name] = macro if result.get(item.name, macro) == macro else Macro(None)
     return result
 
