@@ -21,6 +21,9 @@ OLD = Package(
     files={
         "/boot/tool.efi": File(FILE),
         "/etc/tool.conf": File(FILE, flags=frozenset({"%config", "noreplace"})),
+        "/opt/tool/bin/tool": File(PROGRAM),
+        "/opt/tool/bin/tool.conf": File(FILE),
+        "/opt/tool/tests/bin/run": File(PROGRAM),
         "/usr/bin/tool": File(PROGRAM),
         "/usr/libexec/installed-tests/tool": File(PROGRAM),
         "/usr/libexec/tool/helper": File(PROGRAM),
@@ -114,6 +117,7 @@ def test_version_must_be_higher(release: str) -> None:
     [
         "/boot/tool.efi",
         "/etc/tool.conf",
+        "/opt/tool/bin/tool",
         "/usr/bin/tool",
         "/usr/libexec/tool/helper",
         "/usr/lib/rpm/macros.d/macros.tool",
@@ -137,6 +141,71 @@ def test_file_that_others_rely_on_is_gone(path: str) -> None:
     assert compare(files(path, replace(OLD.files[path], ghost=True))) == {("review", "file-gone", path)}
 
 
+def tree(text: str) -> list[Package]:
+    """Describe a package by what it has in /usr. A question mark stands for a file that it only names."""
+    result = {}
+    for entry in text.split(", "):
+        path, is_link, target = entry.partition(" -> ")
+        file = File(LINK if is_link else PROGRAM, link=target, ghost=path.endswith("?"))
+        result[f"/usr/{path.rstrip('?')}"] = file
+    return [Package("tool", "1", "1", files=result)]
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "end"),
+    [
+        # It leads somewhere else now, it takes the place of a program, or its end is gone.
+        ("bin/a -> ../libexec/a, libexec/a", "bin/a -> ../libexec/b, libexec/a", "/usr/libexec/b"),
+        ("bin/a", "bin/a -> b, bin/b -> /lib/c", "/usr/lib/c"),
+        ("bin/a -> ../share/a/run, share/a/run", "bin/a -> ../share/a/run", "/usr/share/a/run"),
+        ("sbin/a", "bin/a -> ../lib/dir/a, lib/dir -> other, lib/other/b", "/usr/lib/other/a"),
+        # What was a directory before is a normal file now.
+        ("bin/a -> ../lib/a/run, lib/a/run", "bin/a -> ../lib/a/run, lib/a", "/usr/lib/a/run"),
+        # It leads back to itself, directly, through another link, or through a directory.
+        ("bin/a", "bin/a -> a", "circle"),
+        ("bin/a", "bin/a -> ../lib/a, lib/a -> ../bin/a", "circle"),
+        ("bin/a", "bin/a -> ../lib/b/a, lib/b -> c, lib/c -> b", "circle"),
+        # What is above a directory depends on where the links to it lead. And there has to be one.
+        ("bin/a", "bin/a -> ../lib/dir/../b, lib/dir -> other/sub, lib/other/sub/c, lib/b", "/usr/lib/other/b"),
+        ("bin/a", "bin/a -> ../lib/dir/../b, lib/dir -> other/sub, lib/other/sub/c, lib/other/b", ""),
+        ("bin/a", "bin/a -> /bin/../share/b", "/usr/share/b"),
+        ("bin/a", "bin/a -> ../lib/dir/../b, lib/b", "/usr/lib/dir"),
+        ("bin/a", "bin/a -> ../lib/dir/../b, lib/b, lib/dir", "/usr/lib/dir/.."),
+        ("bin/a", "bin/a -> ../lib/dir/../b, lib/dir?", ""),
+        ("bin/a", "bin/a -> ../lib/known/../b, lib/b", ""),
+        ("bin/a", "bin/a -> ../lib/known/../b", "/usr/lib/b"),
+        ("bin/a -> ../lib/dir/../b, lib/dir -> other/sub, lib/other/sub/c, lib/b", "bin/a -> b", ""),
+        # Both directories are the same one. So this link only works together with the program.
+        ("bin/a", "sbin/a -> ../bin/a", "circle"),
+        ("bin/a", "bin/a, sbin/a -> ../bin/a", ""),
+        ("bin/a", "sbin/a -> ../bin/a, bin/a", ""),
+        # The build has it, maybe behind other links, or with only a file in it.
+        ("bin/a", "bin/a -> /sbin/b, sbin/b -> ../lib/c, lib/c", ""),
+        ("bin/a", "bin/a -> ../lib/dir/a, lib/dir -> other, lib/other/a", ""),
+        ("bin/a", "bin/a -> ../lib/a, lib/a/b", ""),
+        # Something else can create it.
+        ("bin/a", "bin/a -> /etc/alternatives/a", ""),
+        ("bin/a", "bin/a -> ../lib/a, lib/a?", ""),
+        ("bin/a", "bin/a -> ../lib/a/b, lib/a?", ""),
+        ("bin/a", "bin/a -> ../lib/a/b, lib/a? -> c", ""),
+        ("bin/a", "bin/a? -> ../lib/a", ""),
+        # Another package has it. And here, another one had what the old link leads to.
+        ("bin/a", "bin/a -> ../lib/known", ""),
+        ("bin/a -> ../lib/known", "bin/a -> ../lib/b", "/usr/lib/b"),
+        # This one never led anywhere, nobody can rely on that one, and the last one is new.
+        ("bin/a -> ../lib/b", "bin/a -> ../lib/c", ""),
+        ("bin/a -> a", "bin/a -> ../lib/c", ""),
+        ("share/a", "share/a -> b", ""),
+        ("bin/b", "bin/b, bin/a -> c", ""),
+    ],
+)
+def test_link_that_leads_nowhere(old: str, new: str, end: str) -> None:
+    """What uses it no longer works, although the package still has the file and dnf can install it."""
+    changes = metadata.broken_links(tree(old), tree(new), lambda places: places & {"/usr/lib/known"})
+    detail = "in a circle" if end == "circle" else f"to {end}, which no package has"
+    assert [(c.kind, c.item[-5:], c.detail) for c in changes] == ([("link-broken", "bin/a", detail)] if end else [])
+
+
 def test_link_for_the_linker_is_gone() -> None:
     """It is in a -devel package. Elsewhere, such a file is a library, which has a check of its own."""
     for name, level in (("tool-devel", "review"), ("tool", "listed")):
@@ -148,6 +217,8 @@ def test_link_for_the_linker_is_gone() -> None:
 def test_other_files_are_only_listed() -> None:
     """Documentation can go. Libraries have a check of their own, and build IDs change with every build."""
     for path in (
+        "/opt/tool/bin/tool.conf",
+        "/opt/tool/tests/bin/run",
         "/usr/lib64/python3.14/site-packages/tool.so",
         "/usr/libexec/installed-tests/tool",
         "/usr/libexec/tool/helper.conf",

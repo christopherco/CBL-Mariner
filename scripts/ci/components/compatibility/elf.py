@@ -173,8 +173,9 @@ def _lines(*command: str) -> Iterator[str]:
         complaints.seek(0)
         text = complaints.read().strip()
     status = process.returncode
-    # Some versions of nm fail if a file uses no shared library.
-    if status and not (text and all(line.endswith(": no symbols") for line in text.splitlines())):
+    # Some versions of nm fail if a file uses no shared library. If it was killed, it may not have read everything.
+    is_harmless = status > 0 and text and all(line.endswith(": no symbols") for line in text.splitlines())
+    if status and not is_harmless:
         reason = f"exit code {status}" + (f", {code(text[-300:])}" if text else "")
         if status == -signal.SIGKILL:
             reason = "it probably needed too much memory"

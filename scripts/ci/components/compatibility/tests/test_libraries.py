@@ -475,6 +475,8 @@ def test_what_a_static_library_needs(tmp_path: Path) -> None:
         ("echo ' U api'; echo 'memory exhausted' >&2; exit 1", "exit code 1, `memory exhausted`"),
         ("echo 'no symbols: file format not recognized' >&2; exit 1", "exit code 1, `no symbols: file format not"),
         ("echo 'a: no symbols' >&2; exit 1", ""),
+        # It said that about one part of an archive, and never got to the others.
+        ("echo ' U api'; echo 'a.a(b.o): no symbols' >&2; kill -KILL $$", "it probably needed too much memory"),
         # An archive can have parts for other machines. The rest is read.
         ("echo 'a.a(b.o): file format not recognized' >&2", ""),
         ("exit 0", ""),
@@ -649,6 +651,25 @@ def test_public_libraries(tmp_path: Path, packages: dict[str, dict[str, str]], n
     assert {(entry[0], entry[2]) for entry in changes} == {(level, "a_open@LIBA_1")}
 
 
+@pytest.mark.usefixtures("_same_types")
+def test_copies_of_a_library_that_others_need(tmp_path: Path) -> None:
+    """Others only ask for a name. The loader or a program can choose any copy, but not one for cross compilers."""
+    paths = [VERSIONED, "/usr/lib/liba.so.1", "/usr/lib64/glibc-hwcaps/x86-64-v3/liba.so.1", "/usr/lib64/own/liba.so.1"]
+    cross = "/usr/arm-linux/sys-root/usr/lib64/liba.so.1"
+    copies = [
+        Library("a", path, elf.Elf("liba.so.1", "", SYMBOLS | {f"a_{number}"}), Path("/none"))
+        for number, path in enumerate([*paths, cross])
+    ]
+    package = Package("a", "1", "1", files=dict.fromkeys([*paths, cross], File(LIBRARY)))
+    build, surroundings = Side([package], tmp_path, libraries=copies), Surroundings(needed="liba.so.1")
+    assert [library.path for library in libraries.public_libraries(build, surroundings)] == paths
+    build.libraries = copies[-1:]
+    assert libraries.public_libraries(build, surroundings) == []
+    # What only one of the copies exports is not new in it.
+    build.libraries = copies
+    assert compare(build, build) == set()
+
+
 @pytest.mark.parametrize(
     ("package", "path", "expected"),
     [
@@ -689,11 +710,14 @@ def test_targets_of_links() -> None:
     """Only links for the linker count, but these can lead to further links, also in a circle."""
     links = {"/usr/lib64/liba.so": "../lib/a", "/usr/lib/a": "/usr/lib64/a.ld", "/usr/bin/a": "b"}
     circle = {"/usr/lib64/libb.so": "libc.so", "/usr/lib64/libc.so": "libb.so"}
+    # Another package has a different link at the same place.
+    other = {"/usr/lib64/liba.so": "b.ld"}
     packages = [
-        Package("a", "1", "1", files={p: File(LINK, link=to) for p, to in part.items()}) for part in (links, circle)
+        Package("a", "1", "1", files={p: File(LINK, link=to) for p, to in part.items()})
+        for part in (links, circle, other)
     ]
     targets = libraries.link_targets(packages)
-    assert targets == {"/usr/lib/a", "/usr/lib64/a.ld", *circle}
+    assert targets == {"/usr/lib/a", "/usr/lib64/a.ld", "/usr/lib64/b.ld", *circle}
     assert libraries.is_wanted(packages[0], targets)("/usr/lib64/a.ld")
     assert not libraries.is_wanted(packages[0], targets)("/usr/bin/b")
 

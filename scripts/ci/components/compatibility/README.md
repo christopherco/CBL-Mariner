@@ -64,7 +64,8 @@ library is public if other software can link to it, or already does:
 - a `-devel` package of the component has a link or a linker script for it,
 - a pkg-config file of the component names it, also in a directory of its own,
 - it is in a package that also has headers in `/usr/include`, or
-- a package of another component needs it.
+- a package of another component needs it, unless it is below a `sys-root` directory. Such copies
+  are for cross compilers, and no program loads them. glibc, for example, has one of `libc.so.6`.
 
 Haskell libraries are left out, because they have no debug information.
 
@@ -73,6 +74,13 @@ is compared with the one that customers have so far, like any update. If not, no
 That is normal for some gems in `ruby`, but it is a FAIL if it applies to a whole component.
 If a new package obsoletes one of another component, dnf replaces that one. This needs a review,
 but the old package does not count as broken as well.
+
+Other teams publish in the repositories `cloud-native` and `microsoft`, which customers have
+switched on by default. What is there belongs to other components, even if its source has the
+same name, and no PR for 4.0 removes it. So far, only `containernetworking-plugins` is in Base too.
+If the new package is not higher than the one from there, this only needs a review: nothing
+breaks, and those who have switched that repository off still get the new one. The comparison is
+about them then. It only leaves out that one package, and not all others in the repository.
 
 If a Rust crate drops an optional feature, the package for it disappears, such as
 `rust-cssparser+dummy_match_byte-devel`. That is only listed as long as the package of the crate
@@ -126,6 +134,11 @@ inline function changed. What counts is what programs get:
 - Functions and variables that a library exports are left to libabigail, unless it does not
   know their types. If a function loses its `extern "C"`, that counts in any case: the library
   stays the same, but C++ programs look for another symbol from then on.
+
+Files that others rely on need a review if they disappear, such as programs, services and
+configuration. So does a link in such a place if it now leads in a circle, or to somewhere in
+`/usr` where no package has anything. Other places, such as `/etc/alternatives`, can be created
+on the system.
 
 What 4.0 already has without the PR is found one symbol, type, definition, file, requirement
 and scriptlet at a time. So the PR is only blamed for what it changes itself, or changes once
