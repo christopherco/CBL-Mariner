@@ -7,8 +7,8 @@
       "run": 52713219732,
       "started": "2026-12-30T08:36:34Z",
       "commit": "6dc987ad0425cc9b542933a575f68ad69fa100c7",
-      "conclusion": null,
-      "ended": null
+      "conclusion": "success",
+      "ended": "2026-12-30T08:45:36Z"
     }
   ],
   "title": "fix(libarchive): update to 3.8.12",
