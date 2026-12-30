@@ -127,15 +127,17 @@ jobs:
           set -euo pipefail
           . scripts/ci/components/pull-request-tests/stop-commands.sh
           python3 scripts/ci/components/compatibility-tests/run.py run
-      # The action would follow a link that a container left, and publish a file of the host.
+      # The next action would follow a link that a container left, and publish a file of the host. So nothing is
+      # published if this fails. A container can also take away the right to delete something, but not from root.
       - name: Remove links from the results
+        id: clean
         if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
           mkdir -p results
-          find results ! -type f ! -type d -delete
+          sudo find results ! -type f ! -type d -delete
       - name: Share the results
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.clean.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: task-${{ matrix.id }}
