@@ -113,13 +113,15 @@ def published(*, headers: bool) -> tuple[Builds, set[str]]:
 
 def version_updates(builds: Builds) -> list[tuple[str, str, str]]:
     """List the component and both source packages of all updates that changed the version."""
-
-    def compare(old: str, new: str) -> int:
-        return rpm.labelCompare(("0", *label(old)), ("0", *label(new)))
-
     result = []
     for component, by_source in sorted(builds.items()):
-        ordered = sorted(by_source, key=functools.cmp_to_key(compare))
+        # The name of a source package has no epoch, but that decides first. The highest one counts, as in the check.
+        labels = {
+            source: (str(max(int(package.epoch or 0) for _, package in packages)), *label(source))
+            for source, packages in by_source.items()
+        }
+        in_order = functools.cmp_to_key(rpm.labelCompare)
+        ordered = [source for source, _ in sorted(labels.items(), key=lambda entry: in_order(entry[1]))]
         result += [(component, a, b) for a, b in itertools.pairwise(ordered) if label(a)[0] != label(b)[0]]
     return result
 

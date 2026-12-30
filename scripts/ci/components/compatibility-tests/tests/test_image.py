@@ -50,9 +50,9 @@ def _image(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     (tmp_path / "builds").mkdir()
 
 
-def _package(version: str) -> tuple[str, Any]:
+def _package(version: str, epoch: str = "0") -> tuple[str, Any]:
     """Describe a published package."""
-    return "base", SimpleNamespace(name="a-devel", version=version, release="1", pkgId=version)
+    return "base", SimpleNamespace(name="a-devel", epoch=epoch, version=version, release="1", pkgId=version)
 
 
 def _store(tmp_path: Path, version: str, texts: dict[str, str]) -> None:
@@ -69,6 +69,13 @@ def test_a_build_that_lost_all_headers_is_not_skipped() -> None:
     collect = importlib.import_module("collect")
     builds = {"a": {f"a-{version}-1.src.rpm": [_package(version)] for version in "123"}}
     assert collect.header_updates(builds, {"1", "3"}) == [("a", "a-1-1.src.rpm", "a-2-1.src.rpm")], "it is there"
+
+
+def test_the_epoch_decides_which_build_is_newer() -> None:
+    """If the numbers of a project start again, its packages get a higher epoch. One package that has it is enough."""
+    collect = importlib.import_module("collect")
+    builds = {"a": {"a-2-1.src.rpm": [_package("2")], "a-1-1.src.rpm": [_package("1"), _package("1", "1")]}}
+    assert collect.version_updates(builds) == [("a", "a-2-1.src.rpm", "a-1-1.src.rpm")], "from 2 to 1:1"
 
 
 def test_a_package_that_lost_all_headers_is_a_finding(tmp_path: Path) -> None:

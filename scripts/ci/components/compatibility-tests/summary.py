@@ -127,14 +127,20 @@ def summarize_replay(source: str) -> dict[str, Any]:
 
 
 def mismatch(entry: dict[str, Any], expected: str) -> str:
-    """Say where a replay has another result than expected, if so. Each architecture has to have the right one."""
+    """Say where a replay has another result than expected, if so.
+
+    Each architecture has to have the right one, and so does the report that combines them.
+    """
     found = entry.get("by_architecture", {})
     results = {arch: found.get(arch, "not published" if found else entry["result"]) for arch in ARCHITECTURES}
     wrong: dict[str, list[str]] = {}
     for arch, result in results.items():
         if result != expected:
             wrong.setdefault(result, []).append(arch)
-    return " and ".join(f"{result} on {' and '.join(names)}" for result, names in wrong.items())
+    texts = [f"{result} on {' and '.join(names)}" for result, names in wrong.items()]
+    if not texts and entry["result"] != expected:
+        texts = [f"{entry['result']} in the combined report"]
+    return " and ".join(texts)
 
 
 def summarize_replays(tasks: list[dict[str, Any]]) -> dict[str, Any]:
@@ -213,6 +219,9 @@ def summarize_libraries(tasks: list[dict[str, Any]]) -> dict[str, Any]:
     problems, missing, results, libraries = [], [], {}, Counter()
     unseen, failed = {}, {}
     sources = [source for task in tasks for source in task["sources"]]
+    for task in tasks:
+        # A job can break off after it has written the results of its last update.
+        problems += read(RESULTS / "tasks" / f"{task['id']}.json").get("problems", ["a job did not finish"])
     for source in sources:
         name = source.removesuffix(".src.rpm")
         row = read(RESULTS / "libraries" / source / "row.json")

@@ -102,6 +102,15 @@ def test_each_architecture_needs_the_expected_result(monkeypatch: pytest.MonkeyP
     assert failure == "failure=a-1-1.azl4 is PASS on aarch64 instead of FAIL.\n", "only that one is wrong"
 
 
+def test_the_combined_report_needs_the_expected_result(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tested code could combine two right results in a wrong way."""
+    tasks = _replay("FAIL", expected="FAIL")
+    content = json.loads(Path("verdict.json").read_text(encoding="utf-8")) | {"result": "PASS"}
+    Path("verdict.json").write_text(json.dumps(content), encoding="utf-8")
+    failure = _summarize(monkeypatch, tasks)[2]
+    assert failure == "failure=a-1-1.azl4 is PASS in the combined report instead of FAIL.\n", "it is named"
+
+
 def test_a_known_update_has_to_exist_for_both_architectures(monkeypatch: pytest.MonkeyPatch) -> None:
     """The usual ones do."""
     failure = _summarize(monkeypatch, _replay("FAIL", expected="FAIL", absent="aarch64"))[2]
@@ -149,6 +158,16 @@ def test_a_job_without_results_makes_the_run_fail(part: str, monkeypatch: pytest
     found, page, failure = _summarize(monkeypatch, tasks)
     assert (found["complete"], part in failure) == (False, True), "red"
     assert "NOT COMPLETE" in page, "and the page says it"
+
+
+@pytest.mark.parametrize("problem", ["", "It stopped early: Killed"])
+def test_a_job_for_libraries_can_break_off_after_its_results(problem: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """All updates have results then, but nobody knows what else is missing."""
+    row = {"result": "PASS", "libraries": "PASS", "unfinished": [], "failures": [], "unseen": []}
+    _write("libraries/a-1-1.azl4.src.rpm/row.json", row)
+    _write("tasks/libraries.json", {"problems": [problem] if problem else [], "seconds": 60})
+    found, page, _ = _summarize(monkeypatch, [{"id": "libraries", "part": "libraries", **TASKS["libraries"]}])
+    assert (found["complete"], problem in page) == (not problem, True), "red only if there is a problem"
 
 
 @pytest.mark.parametrize(
