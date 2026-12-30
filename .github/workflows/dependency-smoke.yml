@@ -8,6 +8,7 @@ on:
     paths:
       - "scripts/**/requirements.txt"
       - "scripts/**/*.py"
+      - "scripts/ci/components/compatibility-tests/libraries.txt"
       - "scripts/ci/components/prepare_base_promotion_merge.sh"
       - "scripts/ci/components/compatibility/**/*.sh"
       - "scripts/ci/components/pull-request-tests/**/*.sh"
@@ -32,6 +33,7 @@ jobs:
         dir:
           - scripts/ci/components
           - scripts/ci/components/check-reenablement
+          - scripts/ci/components/compatibility-tests
           - scripts/ci/components/pull-request-status
           - scripts/ci/components/pull-request-tests
           - scripts/ci/control-tower
