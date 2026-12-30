@@ -134,6 +134,11 @@ inline function changed. What counts is what programs get:
   know their types. If a function loses its `extern "C"`, that counts in any case: the library
   stays the same, but C++ programs look for another symbol from then on.
 
+Files that others rely on need a review if they disappear, such as programs, services and
+configuration. So does a link in such a place if it now leads in a circle, or to somewhere in
+`/usr` where no package has anything. Other places, such as `/etc/alternatives`, can be created
+on the system.
+
 What 4.0 already has without the PR is found one symbol, type, definition, file, requirement
 and scriptlet at a time. So the PR is only blamed for what it changes itself, or changes once
 more. `tests/test_before.py` tries that for each check with all pairs of some changes.
