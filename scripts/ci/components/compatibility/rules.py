@@ -257,6 +257,13 @@ KINDS = {
         "{count} files that others can rely on are gone from {package}",
         "Scripts, services and builds that use what is gone stop working.",
     ),
+    "link-broken": Kind(
+        "metadata",
+        REVIEW,
+        "The link {item} of {package} now leads nowhere",
+        "{count} links of {package} that others can rely on now lead nowhere",
+        "Scripts, services and builds that use such a link stop working.",
+    ),
     "file-access": Kind(
         "metadata",
         REVIEW,
