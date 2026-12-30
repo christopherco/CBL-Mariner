@@ -64,7 +64,8 @@ library is public if other software can link to it, or already does:
 - a `-devel` package of the component has a link or a linker script for it,
 - a pkg-config file of the component names it, also in a directory of its own,
 - it is in a package that also has headers in `/usr/include`, or
-- a package of another component needs it.
+- a package of another component needs it, unless it is below a `sys-root` directory. Such copies
+  are for cross compilers, and no program loads them. glibc, for example, has one of `libc.so.6`.
 
 Haskell libraries are left out, because they have no debug information.
 

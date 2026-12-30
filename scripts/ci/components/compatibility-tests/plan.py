@@ -27,6 +27,7 @@ EXPECTED = {
     "libkcapi-1.5.1-1": "REVIEW",  # A function returns another type, but only in an old version of its symbol.
     "containernetworking-plugins-1.10.0-2": "REVIEW",  # It is compared with the package from cloud-native.
     "lcms2-2.16-10": "PASS",  # It only has another patch.
+    "glibc-2.42-19": "PASS",  # It has a library without debug information, but only for cross compilers.
 }
 # With more updates than this, some share a job.
 MAX_REPLAYS = 60
