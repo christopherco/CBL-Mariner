@@ -189,13 +189,18 @@ def near_headers(package: Package) -> Callable[[str], bool]:
 
 def link_targets(packages: Iterable[Package]) -> set[str]:
     """List where the links for the linker lead to. That can be a linker script, and it can have any name."""
-    links = {path: entry.link for package in packages for path, entry in package.files.items() if entry.is_link}
-    targets, waiting = set(), list(filter(LINKER_NAME.search, links))
+    # Two packages can have different links at the same place.
+    links = defaultdict(set)
+    for package in packages:
+        for path, entry in package.files.items():
+            if entry.is_link:
+                links[path].add(os.path.normpath(Path(path).parent / entry.link))
+    targets: set[str] = set()
+    waiting = set(filter(LINKER_NAME.search, links))
     while waiting:
-        path = waiting.pop()
-        if path in links and (target := os.path.normpath(Path(path).parent / links[path])) not in targets:
-            targets.add(target)
-            waiting.append(target)
+        new = links.get(waiting.pop(), set()) - targets
+        targets |= new
+        waiting |= new
     return targets
 
 
