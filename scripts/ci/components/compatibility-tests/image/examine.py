@@ -33,7 +33,6 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
 
 DATA = Path("/data")
-MAX_DETAIL = 400
 
 
 class World:
@@ -68,26 +67,29 @@ def entries(changes: Iterable[Any]) -> dict[str, list[list[str]]]:
     result: dict[str, list[list[str]]] = {}
     for change in changes:
         if (level := KINDS[change.kind].level) != LISTED:
-            result.setdefault(change.package, []).append([level, change.kind, change.item, change.detail[:MAX_DETAIL]])
+            result.setdefault(change.package, []).append([level, change.kind, change.item, change.detail])
     return {package: sorted(found) for package, found in result.items()}
 
 
 def read_build(source: str) -> dict[str, tuple[Any, dict[str, str | None]]]:
-    """Read the packages of a build that have headers for the tested code."""
+    """Read the packages of a build, each with what the tested code takes for headers."""
     with gzip.open(DATA / "builds" / f"{source}.json.gz", "rt", encoding="utf-8") as stream:
         content = json.load(stream)
     result = {}
     for name, entry in content.items():
         package = Package(name, entry["version"], entry["release"], source=source)
         texts = {path: text for path, text in entry["texts"].items() if libraries.is_header(package, path)}
-        if texts:
-            result[name] = package, texts
+        result[name] = package, texts
     return result
 
 
 def compare_headers(update: list[Any]) -> dict[str, Any] | None:
-    """Compare the headers of all packages that both builds have. Only this looks at functions and variables."""
+    """Compare the headers of all packages that both builds have. Only this looks at functions and variables.
+
+    A package that lost all of them counts too. If the whole package is gone, another check says so.
+    """
     before, after = map(read_build, update[1:3])
+    before = {name: entry for name, entry in before.items() if entry[1]}
     if not before:
         return None
     result = {}

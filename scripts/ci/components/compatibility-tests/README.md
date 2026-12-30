@@ -57,7 +57,7 @@ But without a FAIL, the result of that replay is INCONCLUSIVE.
 The headers and the metadata of all version updates are in the artifacts `compat-data-*`. Any run finds
 them, no matter from which branch, and only downloads what was published since then. GitHub deletes
 artifacts after 90 days, so a run stores data again that is older than 30 days. If it is gone, the next
-run collects everything again, which takes about 15 minutes. Increase the version in `plan.py` if the
+run collects everything again, which takes about 15 minutes. Increase the number in `plan.py` if the
 form of the data changes.
 
 A new question only needs a script in `image/questions/`. It names the data that it needs in a line

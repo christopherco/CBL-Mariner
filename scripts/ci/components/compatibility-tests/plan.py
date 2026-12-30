@@ -29,8 +29,8 @@ EXPECTED = {
 }
 # With more updates than this, some share a job.
 MAX_REPLAYS = 60
-# Increase this if the data gets another form.
-DATA = "compat-data-{kind}-v1"
+# The artifacts with the collected data. Increase the number if the data gets another form.
+DATA = {"headers": "compat-data-headers-v2", "metadata": "compat-data-metadata-v1"}
 # How the parts name a script in image/questions/, such as question:links.
 QUESTION = "question:"
 
@@ -58,13 +58,13 @@ def source_name(text: str) -> str:
 def tasks_of(part: str, sources: list[str]) -> list[dict[str, Any]]:
     """List the jobs of a part. Without any sources, it uses its own list."""
     if part in {"headers", "metadata"}:
-        return [{"id": part, "name": part, "arch": "x86_64", "kind": part, "data": DATA.format(kind=part)}]
+        return [{"id": part, "name": part, "arch": "x86_64", "kind": part, "data": DATA[part]}]
     if part.startswith(QUESTION):
         name = part.removeprefix(QUESTION)
         text = (QUESTIONS / f"{name}.py").read_text(encoding="utf-8")
         kind = re.findall(r"^DATA: (headers|metadata)$", text, re.MULTILINE)[0]
         task = {"id": f"question-{name}", "name": f"question {name}", "part": "questions", "question": name}
-        return [{**task, "arch": "x86_64", "kind": kind, "data": DATA.format(kind=kind)}]
+        return [{**task, "arch": "x86_64", "kind": kind, "data": DATA[kind]}]
     if part == "libraries":
         groups = (HERE / "libraries.txt").read_text(encoding="utf-8").splitlines()
         groups = [" ".join(sources)] if sources else groups
@@ -100,11 +100,14 @@ def plan() -> dict[str, str]:
         raise ValueError("there is a list of updates, but only the parts replays and libraries use one")
     sources = list(dict.fromkeys(map(source_name, names)))
     tasks = [
-        {"part": part, "runner": RUNNERS[task["arch"]], "data": "", **task}
+        {"part": part, "runner": RUNNERS[task["arch"]], "data": "", "keep": False, **task}
         for part in known
         if part in parts
         for task in tasks_of(part, sources)
     ]
+    # Several jobs can need the same data, but a run can only have one artifact with a name.
+    for task in {task["data"]: task for task in reversed(tasks) if task["data"]}.values():
+        task["keep"] = True
     compare_with = os.environ["COMPARE_WITH"].strip()
     return {
         "commit": resolve("commit", os.environ["COMMIT"].strip()),

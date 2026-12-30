@@ -57,6 +57,14 @@ def test_a_run_of_everything_fits_into_one_matrix(monkeypatch: pytest.MonkeyPatc
     assert sorted(here) == sorted(sources * 2), "each update is there for both architectures"
 
 
+def test_only_one_job_keeps_the_same_data(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The upload of a second artifact with the same name would fail, and with it the job."""
+    monkeypatch.setenv("PARTS", "headers metadata unit question:links question:namespaces")
+    tasks = _tasks()
+    kept = sorted(task["data"] for task in tasks if task["keep"])
+    assert kept == sorted({task["data"] for task in tasks if task["data"]}), "each data once"
+
+
 @pytest.mark.parametrize("name", ["gdk-pixbuf2-2.44.6^really2.44.4-4", "bluez-5.87+1.git789f6e154-6", "a-1~rc1-1"])
 def test_unusual_versions_are_fine(name: str) -> None:
     """RPM allows some special characters in versions."""

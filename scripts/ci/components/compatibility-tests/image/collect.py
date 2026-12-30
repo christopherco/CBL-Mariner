@@ -8,7 +8,8 @@ This runs in the image, with the code of a fixed commit in /code. What an earlie
 in /data. Only what is missing there gets downloaded:
 
 updates.json     the updates to examine
-builds/          for the headers: all of a build, by the name of its source package
+builds/          for the headers: all of a build, by the name of its source package. A package without any is
+                 there too, because it can have lost them
 packages/        for the metadata: the start of each package, by its checksum
 collected.json   how much is new, and what could not be downloaded
 """
@@ -81,9 +82,13 @@ def is_header(package: str, path: str) -> bool:
     return path.startswith(INCLUDES) or bool(is_devel and OTHER_HEADER.search(path))
 
 
-def published(*, headers: bool) -> Builds:
-    """List the packages of all builds that were ever published, by component and source package."""
+def published(*, headers: bool) -> tuple[Builds, set[str]]:
+    """List the packages of all builds that were ever published, by component and source package.
+
+    If asked for headers, also return the checksums of the packages that have some.
+    """
     builds: Builds = defaultdict(lambda: defaultdict(list))
+    found = set()
     for name in ("base", "builddeps"):
         with tempfile.TemporaryDirectory() as cache:
             load = functools.partial(repositories.load, name, f"{name}/{ARCH}", Path(cache), None, files=headers)
@@ -91,13 +96,12 @@ def published(*, headers: bool) -> Builds:
         for package in packages:
             if headers:
                 paths = (f"{entry[1]}{entry[2]}" for entry in package.files if entry[0] not in {"dir", "ghost"})
-                found = any(is_header(package.name, path) for path in paths)
+                if any(is_header(package.name, path) for path in paths):
+                    found.add(package.pkgId)
                 # The file lists of everything need a lot of memory.
                 package.files = []
-                if not found:
-                    continue
             builds[component_of(package.rpm_sourcerpm)][package.rpm_sourcerpm].append((name, package))
-    return builds
+    return builds, found
 
 
 def version_updates(builds: Builds) -> list[tuple[str, str, str]]:
@@ -125,10 +129,22 @@ def read_headers(package: Any, work: Path) -> dict[str, Any]:  # noqa: ANN401 - 
     return {"version": data.version, "release": data.release, "texts": texts}
 
 
-def collect_build(source: str, packages: Iterable[Any]) -> None:
-    """Store the headers of a build."""
+def header_updates(builds: Builds, with_headers: set[str]) -> list[tuple[str, str, str]]:
+    """List the updates of builds with headers. The new build can have lost all of them."""
+    return [
+        (component, old, new)
+        for component, old, new in version_updates(builds)
+        if any(package.pkgId in with_headers for _, package in builds[component][old])
+    ]
+
+
+def collect_build(source: str, packages: Iterable[Any], with_headers: set[str]) -> None:
+    """Store the headers of a build, and which of its packages have none."""
     result = {}
     for package in packages:
+        if package.pkgId not in with_headers:
+            result[package.name] = {"version": package.version, "release": package.release, "texts": {}}
+            continue
 
         def read(package: Any = package) -> dict[str, Any]:  # noqa: ANN401 - It is from a native module.
             with tempfile.TemporaryDirectory() as work:
@@ -145,15 +161,15 @@ def collect_build(source: str, packages: Iterable[Any]) -> None:
 def collect_headers() -> dict[str, Any]:
     """Store the headers of all builds that are part of an update."""
     (DATA / "builds").mkdir(exist_ok=True)
-    builds = published(headers=True)
-    updates = version_updates(builds)
+    builds, with_headers = published(headers=True)
+    updates = header_updates(builds, with_headers)
     wanted = {source: builds[component][source] for component, *sources in updates for source in sources}
     missing = [source for source in sorted(wanted) if not (DATA / "builds" / f"{source}.json.gz").exists()]
     print(f"{len(updates)} updates, {len(wanted)} builds, {len(missing)} to download", flush=True)
     problems = []
     with concurrent.futures.ThreadPoolExecutor(8) as executor:
         futures = {
-            executor.submit(collect_build, source, [package for _, package in wanted[source]]): source
+            executor.submit(collect_build, source, [package for _, package in wanted[source]], with_headers): source
             for source in missing
         }
         for future in concurrent.futures.as_completed(futures):
@@ -173,7 +189,7 @@ def is_package(path: Path) -> bool:
 def collect_metadata() -> dict[str, Any]:
     """Store the start of all packages that are part of an update. The kernel has too many to compare."""
     (DATA / "packages").mkdir(exist_ok=True)
-    builds = published(headers=False)
+    builds, _ = published(headers=False)
     builds.pop("kernel", None)
     updates, wanted = [], {}
     for component, old, new in version_updates(builds):
