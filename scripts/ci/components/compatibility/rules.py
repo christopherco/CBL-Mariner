@@ -236,6 +236,13 @@ KINDS = {
         "The version of {package} is not higher than the published one",
         effect="dnf does not offer the new build as an update.",
     ),
+    "update-hidden": Kind(
+        "metadata",
+        REVIEW,
+        "The repository {subject} has a version of {package} that is not lower, so customers do not get the new one",
+        effect="dnf takes the highest version, and this repository is switched on by default. What else this report "
+        "says about the package is for customers who have switched it off.",
+    ),
     "provides-gone": Kind(
         "metadata",
         REVIEW,

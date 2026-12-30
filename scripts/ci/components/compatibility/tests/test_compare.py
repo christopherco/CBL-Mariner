@@ -19,7 +19,7 @@ from elf import Elf
 from libraries import Library, Named, Outcome, Side
 from packages import File, Package
 from problems import UnfinishedError
-from rules import Change
+from rules import Change, group
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -488,9 +488,24 @@ def test_package_that_nobody_gets(others: list[str], kind: str) -> None:
         inputs.Rival(Package("gem", "1", "2", source=f"{component}-1-2.src.rpm"), "gem", "3-1")
         for component in ("ruby", "failed")
     ]
-    data = SimpleNamespace(shadowed={"after": rivals}, built={"after": {"ruby"}}, pair=lambda _: sides, solver=None)
+    data = inputs.Inputs("x86_64", ["ruby"], None, None, None, built={"after": {"ruby"}})
+    data.shadowed, data.outranked, data.pair = {"after": rivals}, {"after": []}, lambda _: sides
     changes = {change for change in compare.check_metadata(data, "after").changes if change.package == "gem"}
     assert changes == {Change(kind, "gem", "", "3-1 from gem -> 1-2")}
+
+
+def test_package_that_customers_have_from_a_separate_repository() -> None:
+    """They get it if they switch that repository off, so this breaks nothing. 4.0 can have the same problem."""
+    data = inputs.Inputs("x86_64", ["gem"], None, None, None, built={"before": {"gem"}, "after": {"gem"}})
+    found = []
+    for side, release in zip(inputs.SIDES, "23", strict=True):
+        rival = inputs.Rival(Package("gem", "1", release, source="gem-1-1.src.rpm"), "microsoft/gem", "3-1")
+        data.shadowed[side], data.outranked[side] = [], [rival]
+        found.append(compare._shadowed(data, side, Side([])))  # noqa: SLF001 - The rest needs real packages.
+    assert found[0] == found[1]
+    [finding] = group(found[1])
+    assert (finding.kind, finding.package, finding.subject) == ("update-hidden", "gem", "microsoft")
+    assert finding.items == [("gem", "3-1 instead of 1-3")]
 
 
 @pytest.mark.parametrize("fails", [False, True])

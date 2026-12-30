@@ -240,7 +240,9 @@ class Dependencies:
         for repository in ENABLED:
             self.look_from(side, repository)
             broken, _ = self._broken(
-                lambda origin, name, solvable, r=repository: origin == side and name == r and self._is_ours(solvable)
+                lambda origin, name, solvable, r=repository: (
+                    origin == side and _place(origin, name) == r and self._is_ours(solvable)
+                )
             )
             needs = self._needs(broken)
             unmet = self._unmet(side, repository, needs)
