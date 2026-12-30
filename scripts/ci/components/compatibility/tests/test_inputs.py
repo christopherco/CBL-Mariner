@@ -8,9 +8,11 @@ This needs the tools of the comparison, so it only runs in its container.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
+import metadata
 import pytest
 from libraries import Side
 from packages import File, Package
@@ -128,12 +130,16 @@ def test_other_build_failed(tmp_path: Path, missing: str, expected: set[str]) ->
 
 
 def published(text: str) -> Any:  # noqa: ANN401 - A native class.
-    """Describe a published package, given as COMPONENT/NAME-VERSION. Behind an @ can be the repository."""
+    """Describe a published package, given as COMPONENT/NAME-VERSION.
+
+    Behind an @ can be the repository, and behind an = the version of the source, if that is another one.
+    """
     text = text.partition("@")[0]
     component, _, file = text.partition("/")
+    component, _, source = component.partition("=")
     name, _, version = file.rpartition("-")
     package = test_dependencies.entry(name)
-    package.version, package.rpm_sourcerpm = version, f"{component}-{version}-1.src.rpm"
+    package.version, package.rpm_sourcerpm = version, f"{component}-{source or version}-1.src.rpm"
     return package
 
 
@@ -148,9 +154,45 @@ def published(text: str) -> Any:  # noqa: ANN401 - A native class.
         ),
         # It can be in any of the repositories that builds go to.
         (
-            ["ruby/ruby-3", "ruby/ruby-2@builddeps", "ruby/gem-1", "ruby/gem-2@builddeps", "other/ruby-9@microsoft"],
+            ["ruby/ruby-3", "ruby/ruby-2@builddeps", "ruby/gem-1", "ruby/gem-2@builddeps"],
             ([], ["ruby/ruby-4", "ruby/gem-3"]),
-            {"published": ["ruby-3", "gem-2"], "build": ["ruby-4", "gem-3"], "others": ["ruby"]},
+            {"published": ["ruby-3", "gem-2"], "build": ["ruby-4", "gem-3"]},
+        ),
+        # What a separate repository has belongs to another component, whatever its source is called.
+        (
+            ["ruby/ruby-3", "ruby/ruby-5@cloud-native", "ruby/extra-1@cloud-native"],
+            (["ruby/ruby-4"], ["ruby/ruby-6"]),
+            {
+                "published": ["ruby-5"],
+                "build": ["ruby-6"],
+                "taken": ["ruby"],
+                "others": ["extra"],
+                "version": ["5-1 from cloud-native"],
+            },
+        ),
+        # If the build is not higher, it is compared with ours. The other one is left out.
+        (
+            ["ruby/ruby-3", "ruby/ruby-5@cloud-native", "ruby/gem-3@microsoft", "gem/gem-1"],
+            (["ruby/ruby-4"], ["ruby/ruby-5", "ruby/gem-2"]),
+            {
+                "published": ["ruby-3", "gem-1"],
+                "build": ["ruby-5", "gem-2"],
+                "taken": ["gem"],
+                "outranked": ["ruby-5-1 from cloud-native/ruby", "gem-3-1 from microsoft/ruby"],
+                "version": ["3-1"],
+            },
+        ),
+        # Nobody gets the other one either.
+        (
+            ["ruby/ruby-5", "ruby/ruby-5@cloud-native", "gem/gem-3", "ruby/gem-4@cloud-native"],
+            ([], ["ruby/ruby-6", "ruby/gem-2"]),
+            {"published": ["ruby-5"], "build": ["ruby-6"], "shadowed": ["gem-3-1 from gem"], "others": ["gem"]},
+        ),
+        # Customers keep it if the PR removes ours.
+        (
+            ["ruby/ruby-3", "ruby/ruby-5@cloud-native"],
+            (["ruby/ruby-4"], []),
+            {"others": ["ruby"], "version": ["5-1 from cloud-native"]},
         ),
         # A build takes the place of a package from another component.
         (
@@ -158,16 +200,32 @@ def published(text: str) -> Any:  # noqa: ANN401 - A native class.
             (["ruby/ruby-4"], ["ruby/ruby-4", "ruby/gem-2"]),
             {"published": ["ruby-3", "gem-1"], "build": ["ruby-4", "gem-2"], "taken": ["gem"], "others": ["gem-doc"]},
         ),
+        # The component itself is new.
+        (
+            ["gem/gem-1"],
+            ([], ["ruby/gem-2"]),
+            {"published": ["gem-1"], "build": ["gem-2"], "taken": ["gem"], "version": ["1-1 from gem"]},
+        ),
         # Another component has a version that is not lower, so nobody gets one package, or none at all.
         (
             ["ruby/ruby-3", "ruby/gem-1", "gem/gem-2"],
             ([], ["ruby/ruby-4", "ruby/gem-2"]),
-            {"published": ["ruby-3"], "build": ["ruby-4"], "shadowed": ["gem-2-1 from gem"], "others": ["gem"]},
+            {
+                "published": ["ruby-3"],
+                "build": ["ruby-4"],
+                "shadowed": ["gem-2-1 from gem"],
+                "others": ["gem"],
+                "version": ["3-1"],
+            },
         ),
         (
-            ["gem/gem-5", "ruby/gem-1"],
-            ([], ["ruby/gem-2"]),
-            {"shadowed": ["gem-5-1 from gem"], "others": ["gem"]},
+            ["gem=8/gem-5", "ruby/gem-1", "docs/gem-doc-6", "ruby/gem-doc-1"],
+            ([], ["ruby/gem-2", "ruby/gem-doc-2"]),
+            {
+                "shadowed": ["gem-5-1 from gem", "gem-doc-6-1 from docs"],
+                "others": ["gem", "gem-doc"],
+                "version": ["5-1 from gem, 6-1 from docs"],
+            },
         ),
         # The other component is part of the same PR.
         (
@@ -217,12 +275,17 @@ def test_what_customers_have(
     assert [f"{rival.ours.name}-{rival.version} from {rival.component}" for rival in shadowed] == expected.get(
         "shadowed", []
     )
+    assert [f"{rival.ours.name}-{rival.version} from {rival.component}" for rival in data.outranked["after"]] == (
+        expected.get("outranked", [])
+    )
+    if version := expected.get("version"):
+        assert data.versions["ruby"]["published"]["version"] == version[0]
     # Everything belongs to a changed component now. The others keep the rest.
     assert {package.component for package in old.packages} <= {"ruby", "json"}
     assert {package.name for package in data.others} == set(expected.get("others", []))
     assert data.solver.taken == {rival.ours.name for rival in taken}
     # What only the PR takes does not count without it.
-    assert names(data.pair("before")[0]) == names(old) - {f"{rival.ours.name}-1" for rival in taken}
+    assert names(data.pair("before")[0]) == names(Side([p for p in old.packages if p.name not in data.solver.taken]))
 
 
 @pytest.mark.parametrize(
@@ -265,6 +328,27 @@ def test_packages_from_other_components_are_named() -> None:
     ]
 
 
+@pytest.mark.parametrize(("origin", "expected"), [("cloud-native", {"file-gone"}), ("base", set())])
+def test_new_package_that_is_not_in_base(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, origin: str, expected: set[str]
+) -> None:
+    """Every system can use a separate repository, so this one is compared with what builds get from now on.
+
+    Whoever only uses Base keeps the package from there.
+    """
+    old = Package("tool", "1", "1", source="lib-1-1.src.rpm", files={"/usr/bin/tool": File(0o100755)})
+    ours = Package("tool", "2", "1", source="ruby-2-1.src.rpm", repository="builddeps")
+    monkeypatch.setattr(inputs.rpms, "read", lambda _, repository: replace(old, repository=repository))
+    monkeypatch.setattr(inputs.repositories, "download_packages", lambda packages, _: [tmp_path for _ in packages])
+    monkeypatch.setattr(inputs.Inputs, "load", lambda *_, **_files: inputs.repositories.Repository("", "", "", []))
+    data = inputs.Inputs("x86_64", ["ruby"], None, tmp_path, None)
+    data.taken = {"before": [], "after": [inputs.Rival(ours, "lib", "1-1")]}
+    inputs._add_published(data, [(origin, published("lib/tool-1"))])  # noqa: SLF001 - The rest needs real packages.
+    around: Any = SimpleNamespace(heirs=lambda package: [package.name], brings=lambda package: {package.name})
+    changes = metadata.compare(data.sides["published"].packages, [ours], lambda *_: True, around)
+    assert {change.kind for change in changes} == expected
+
+
 @pytest.mark.parametrize("later", ["ruby/ruby-4", "gem/gem-2"])
 def test_question_about_today(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, later: str) -> None:
     """Before the packages of the PR are published, today says nothing about it."""
@@ -282,9 +366,13 @@ def test_question_about_today(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, l
     monkeypatch.setattr(inputs, "Dependencies", lambda *_: solver)
     channel = inputs.repositories.Repository("base", "", "", [published("ruby/ruby-3"), published("gem/gem-1")])
     channel.later = [published(later)]
-    data = inputs.Inputs("x86_64", ["ruby"], 1, tmp_path, None, channels=[channel], sources=[channel])
+    separate = inputs.repositories.Repository("microsoft", "", "", [published("gem/gem-9"), published("ruby/app-1")])
+    separate.later = [published("gem/gem-10")]
+    data = inputs.Inputs("x86_64", ["ruby"], 1, tmp_path, None, channels=[channel, separate], sources=[channel])
+    data.left_out = {"gem": separate.packages[0]}
     is_published = later.startswith("ruby")
     assert data.works_today({"app"}) == ({"app": True} if is_published else {})
+    assert written.pop("today/microsoft", ["app-1"]) == ["app-1"]
     assert set(written) == ({"today/base", "today/sources/base"} if is_published else set())
     assert all(names == ["gem-1", "ruby-4"] for names in written.values())
     data.add_repositories(solver, tmp_path / "then")

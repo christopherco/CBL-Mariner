@@ -21,6 +21,9 @@ OLD = Package(
     files={
         "/boot/tool.efi": File(FILE),
         "/etc/tool.conf": File(FILE, flags=frozenset({"%config", "noreplace"})),
+        "/opt/tool/bin/tool": File(PROGRAM),
+        "/opt/tool/bin/tool.conf": File(FILE),
+        "/opt/tool/tests/bin/run": File(PROGRAM),
         "/usr/bin/tool": File(PROGRAM),
         "/usr/libexec/installed-tests/tool": File(PROGRAM),
         "/usr/libexec/tool/helper": File(PROGRAM),
@@ -114,6 +117,7 @@ def test_version_must_be_higher(release: str) -> None:
     [
         "/boot/tool.efi",
         "/etc/tool.conf",
+        "/opt/tool/bin/tool",
         "/usr/bin/tool",
         "/usr/libexec/tool/helper",
         "/usr/lib/rpm/macros.d/macros.tool",
@@ -148,6 +152,8 @@ def test_link_for_the_linker_is_gone() -> None:
 def test_other_files_are_only_listed() -> None:
     """Documentation can go. Libraries have a check of their own, and build IDs change with every build."""
     for path in (
+        "/opt/tool/bin/tool.conf",
+        "/opt/tool/tests/bin/run",
         "/usr/lib64/python3.14/site-packages/tool.so",
         "/usr/libexec/installed-tests/tool",
         "/usr/libexec/tool/helper.conf",

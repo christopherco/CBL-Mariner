@@ -47,11 +47,12 @@ RELIED_ON = re.compile(
     """,
     re.VERBOSE,
 )
-# Programs that only other programs start. There is also a lot of data in this directory, and packages with tests.
-HELPER = re.compile(r"^/usr/libexec/")
+# Programs that only other programs start, and those with a directory of their own in /opt. There is also a lot of data
+# in these places, and packages with tests.
+HELPER = re.compile(r"^/usr/libexec/|^/opt/(.+/)?bin/[^/]+$")
 TESTS = re.compile(r"(tests|-test)$")
 # The same kinds of files are also in documentation, in the sources of Rust crates, in examples and in tests.
-UNUSED = re.compile(r"^/usr/(share/(cargo|doc)/|.*/(examples|demos|tests?|installed-tests)/)")
+UNUSED = re.compile(r"^/(usr|opt)/(share/(cargo|doc)/|.*/(examples|demos|tests?|installed-tests)/)")
 # Who can read or change these does not matter: other documentation, and what Python knows about its packages.
 TEXT = re.compile(
     r"^/usr/(share/(gtk-doc|help|info|licenses|man)/|.*\.(dist|egg)-info(/|$)"

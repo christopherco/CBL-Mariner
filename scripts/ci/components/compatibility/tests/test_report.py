@@ -622,18 +622,22 @@ def test_packages_that_work_again(
 
 
 @pytest.mark.parametrize(
-    ("packages", "successor", "expected"),
+    ("origin", "packages", "successor", "expected"),
     [
-        (["a"], "wget2", "So far, customers have `a`{}. The new one from `wget2` will replace it, so the"),
-        (["a", "b"], "wget2", "So far, customers have `a`, `b`{}. The new ones from `wget2` will replace them, so"),
-        (["a"], "", "Customers have `a`{}, because that is the highest one.\n"),
+        ("butane", ["a"], "wget2", "So far, customers have `a`{}. The new one from `wget2` will replace it, so the"),
+        ("butane", ["a", "b"], "wget2", "So far, customers have `a`, `b`{}. The new ones from `wget2` will replace"),
+        ("butane", ["a"], "", "Customers have `a`{}, because that is the highest one.\n"),
+        ("microsoft/a", ["a"], "a", "So far, customers have `a`{}. The new one from this PR will replace it, so the"),
     ],
 )
-def test_packages_from_another_component(tmp_path: Path, packages: list[str], successor: str, expected: str) -> None:
+def test_packages_from_another_component(
+    tmp_path: Path, origin: str, packages: list[str], successor: str, expected: str
+) -> None:
     """The table only has the changed components, so the report says where these come from."""
-    entry = {"component": "butane", "version": "0.29", "successor": successor, "packages": packages}
+    entry = {"component": origin, "version": "0.29", "successor": successor, "packages": packages}
     text = report.write(decide(tmp_path, comparison() | {"takeovers": [entry]}), RUN, RUN)
-    assert f"- **Note:** {expected.format(' from the component `butane`, version `0.29`')}" in text
+    place = "component `butane`" if origin == "butane" else "repository `microsoft`"
+    assert f"- **Note:** {expected.format(f' from the {place}, version `0.29`')}" in text
 
 
 def test_component_for_one_architecture(tmp_path: Path) -> None:
