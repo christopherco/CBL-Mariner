@@ -6,5 +6,6 @@
   "author": "azurelinux-ci-jwt-app[bot]",
   "state": "open",
   "head": "b4f52f3da50b126a90bc697337359be6ced4b7af",
-  "issue": null
+  "issue": null,
+  "trusted": true
 }
