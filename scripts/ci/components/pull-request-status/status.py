@@ -249,9 +249,9 @@ def conclusion(run: dict[str, Any], repeats: Iterable[dict[str, Any]]) -> str:
     """Tell how a repeat ended. GitHub says that it was canceled for three different reasons."""
     if run["conclusion"] != "cancelled":
         return run["conclusion"]
-    # Only one can run at a time. So another one that was running when it ended has taken its place.
-    started = [other for other in repeats if other["run"] != run["id"] and other["started"] <= run["updated_at"]]
-    if any(not other["ended"] or other["ended"] > run["updated_at"] for other in started):
+    # Only the newest one can run. So if another one has started before this one ended, that has taken its place.
+    others = (other["started"] for other in repeats if other["run"] != run["id"])
+    if any(run["run_started_at"] <= started <= run["updated_at"] for started in others):
         return "replaced"
     return "timed_out" if is_overdue(run["id"]) else "cancelled"
 

@@ -221,9 +221,24 @@ def test_repeats_that_people_start_count_too(fake: FakeGitHub, tmp_path: Path) -
     status.follow(pull, [])
     assert status.needs_repeat(pull, []), "that was the first attempt"
     # Somebody runs the older one again, and then cancels it.
-    fake.answers[f"{path}/8"] = _run(8, conclusion="cancelled", updated_at=status.now())
+    again = {"run_started_at": _attempt(1)["ended"], "updated_at": status.now()}
+    fake.answers[f"{path}/8"] = _run(8, conclusion="cancelled", **again)
     fake.answers[f"{path}/8/jobs"] = {"jobs": []}
-    status.follow(pull, [by_hand | {"run": 8}])
+    status.follow(pull, [by_hand | {"run": 8, "started": again["run_started_at"]}])
+    assert not status.needs_repeat(pull, []), "nobody wants it"
+
+
+def test_canceling_once_is_enough(fake: FakeGitHub, tmp_path: Path) -> None:
+    """Do not start another one if somebody cancels a repeat while the one that it has replaced still ends."""
+    path = "repos/owner/fork/actions/runs"
+    older, newer = _attempt(3, OLDER, None), _attempt(0.5, conclusion=None) | {"run": 9}
+    pull = _tested(tmp_path, repeats=[older | {"ended": None}, newer | {"ended": None}])
+    for number, entry, ended in ((8, older, status.now()), (9, newer, newer["ended"])):
+        times = {"run_started_at": entry["started"], "updated_at": ended}
+        fake.answers[f"{path}/{number}"] = _run(number, conclusion="cancelled", **times)
+        fake.answers[f"{path}/{number}/jobs"] = {"jobs": []}
+    status.follow(pull, [])
+    assert [entry["conclusion"] for entry in pull.info["repeats"]] == ["replaced", "cancelled"]
     assert not status.needs_repeat(pull, []), "nobody wants it"
 
 
