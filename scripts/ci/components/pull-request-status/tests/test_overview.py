@@ -173,6 +173,15 @@ def test_problems_lead_to_their_logs(tmp_path: Path) -> None:
     assert sections["All runs"].index("2026-01-02") < sections["All runs"].index("2026-01-01"), "the newest first"
 
 
+def test_open_problem_on_one_architecture_is_no_problem_on_the_other(tmp_path: Path) -> None:
+    """Mark only the one that the pull request is to blame for, whatever the agent calls the test."""
+    described = {"title": "It crashes", "url": "", "tests": ["a", "b"]}
+    tests = [make_test("a", "failed", "known"), make_test("b", "known", "known")]
+    body = _overview(tmp_path, make_record(1, problems=[described], tests=tests)).body
+    rows = [line.split(" | ") for line in _section(body, "All tests").splitlines() if line.startswith("| `")]
+    assert [[cell[:1] for cell in row[1:3]] for row in rows] == [["❌", "⚠️"[:1]], ["❌", "❌"]]
+
+
 def test_fixed_problem_can_leave_an_old_bug(tmp_path: Path) -> None:
     """Say that it is fixed, although its test still fails with both builds on the other architecture."""
     described = {"title": "It crashes", "url": "", "tests": ["a", "b"]}

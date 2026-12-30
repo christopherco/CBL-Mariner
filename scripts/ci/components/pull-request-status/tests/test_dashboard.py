@@ -244,6 +244,19 @@ def test_same_title_from_two_tools(
     assert page.overview.body.count("- New: ") == (state == "New"), "the issue says the same"
 
 
+def test_test_can_show_several_problems(tmp_path: Path) -> None:
+    """Link to each of them, and call it an old bug where the pull request is not to blame."""
+    titles = "It hangs", "It crashes"
+    described = [{"title": title, "url": "", "tests": ["a"]} for title in titles]
+    old = make_record(1, commit=OLDER, tests=[make_test("a", "known", "known")])
+    page = _page(tmp_path, old, make_record(2, problems=described, tests=[make_test("a", "failed", "known")]))
+    assert _table(page, "Problems")[1:] == [[title, "a on x86_64", "Run 2", "New"] for title in titles]
+    results = "FAILED x86_64 old bug aarch64", "old bug"
+    assert _table(page, "Tests by run")[1:] == [["a", *results, "Reason of a Shows: It hangs Shows: It crashes"]]
+    rows = dict(re.findall(r'<tr id="(problem-\d)">.*?<b>([^<]*)</b>', page.text, flags=re.DOTALL))
+    assert re.findall(r'Shows: <a href="#(problem-\d)">([^<]*)', page.text) == [*rows.items()]
+
+
 def test_old_bug_can_be_left_of_a_fixed_problem(tmp_path: Path) -> None:
     """Say neither that it was fixed where it still fails, nor that the run that has fixed it had it."""
     described = {"title": "It crashes", "url": "", "tests": ["a"]}

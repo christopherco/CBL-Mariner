@@ -28,6 +28,8 @@ if TYPE_CHECKING:
 
 # A test and an architecture.
 Place = tuple[str, str]
+# A result: the number and attempt of its run, the test and the architecture.
+Result = tuple[int, int, str, str]
 STATES = ("open", "unconfirmed", "old", "fixed")
 # What a result says about the pull request, from the worst to the best. An `unknown` one says
 # nothing, and a `known` failure happens with the published packages too.
@@ -128,7 +130,8 @@ def _add(
             # Whether it comes from the version that is saved.
             current = not unchecked and script is not None and result.get("script") == script
             earlier = found.get(key, {"level": "unknown", "current": False, "is_fix": False})
-            details = {"commit": run["commit"], "unchecked": unchecked, "current": current}
+            details = {field: run[field] for field in ("run", "attempt", "commit")}
+            details |= {"unchecked": unchecked, "current": current}
             details |= _about_fix(result | details, earlier)
             counts = _counts(result | details, earlier, has_passed=has_passed)
             if counts or key not in found:
@@ -143,7 +146,7 @@ def _add(
 
 
 def newest(runs: Iterable[dict[str, Any]], head: str) -> dict[str, dict[str, Any]]:
-    """Return each test with its reason, and its newest result and the commit of that on each architecture."""
+    """Return each test with its reason, and its newest result on each architecture with the run of that."""
     tests: dict[str, dict[str, Any]] = {}
     found: dict[Place, dict[str, Any]] = {}
     runs = in_order(runs, head)
@@ -171,6 +174,8 @@ class Problem:
     tests: dict[str, str]
     # Where they still fail.
     architectures: list[str]
+    # The results that the pull request is to blame for, in all runs.
+    faults: frozenset[Result]
     state: str
     # Whether nothing is left of what the pull request was to blame for. Old failures can remain.
     is_fixed: bool
@@ -243,6 +248,7 @@ def _follow(
     """Go through the runs to find out what became of a problem."""
     results: dict[Place, dict[str, Any]] = {}
     blamed: dict[Place, str | None] = {}
+    faults: set[Result] = set()
     is_fixed = False
     places: dict[str, set[Place]] = {}
     states = []
@@ -262,6 +268,7 @@ def _follow(
         is_fixed = is_fixed or not blamed.keys() <= failing
         # Where it has passed since, another failure with both builds is an old one.
         blamed = {key: script for key, script in blamed.items() if key in failing}
+        faults |= {(run["run"], run["attempt"], *key) for key in checked.keys() & blamed.keys()}
         places = {
             "open": blamed.keys() | {key for key in failing if levels[key] == "failed"},
             "unconfirmed": {key for key in failing if levels[key] == "unconfirmed"},
@@ -279,6 +286,7 @@ def _follow(
         url=group.url,
         tests={name: next((log for (test, _), log in logs.items() if test == name), "") for name in group.tests},
         architectures=sorted({arch for _, arch in logs}, reverse=True),
+        faults=frozenset(faults),
         state=state,
         is_fixed=state == "fixed" or (state == "old" and is_fixed),
         found=runs[next(index for index, then in enumerate(states) if then != "fixed")],

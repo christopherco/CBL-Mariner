@@ -310,10 +310,10 @@ class Overview:
         other = f"<br>{self._outcome(result['unstable'])}" if "unstable" in result else ""
         return f"{ICONS[result['level']]} {link}{other}"
 
-    def level(self, name: str, result: dict[str, Any]) -> str:
-        """Tell what a result of a test says. The published packages are no excuse for what is a problem."""
-        is_problem = any(name in problem.tests for problem in self.problems if problem.state != "old")
-        return "failed" if is_problem and result["level"] == "known" else result["level"]
+    def level(self, run: dict[str, Any], name: str, arch: str, result: dict[str, Any]) -> str:
+        """Tell what a result says. The published packages are no excuse where the pull request is to blame."""
+        is_fault = any((run["run"], run["attempt"], name, arch) in problem.faults for problem in self.problems)
+        return "failed" if is_fault else result["level"]
 
     @property
     def tests(self) -> dict[str, dict[str, Any]]:
@@ -322,8 +322,8 @@ class Overview:
         ranks = {}
         for name, test in tests.items():
             results = test["results"].values()
-            for result in results:
-                result["level"] = self.level(name, result)
+            for arch, result in test["results"].items():
+                result["level"] = self.level(result, name, arch, result)
             levels = {result["level"] for result in results if result["pull-request"] != "skipped"}
             test["unstable"] = any("unstable" in result for result in results)
             rank = min(map(list(ICONS).index, levels or {"unknown"}))

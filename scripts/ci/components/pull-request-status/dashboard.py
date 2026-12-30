@@ -266,17 +266,22 @@ class Page:
         tests = join((element("a", element("code", name), href=f"#test-{name}") for name in problem.tests), " ")
         # Where a fixed one still fails, that is an old bug.
         place = f" on {problem.architectures[0]}" if len(problem.architectures) == 1 and not problem.is_fixed else ""
-        columns = self.columns
-        if problem.is_fixed:
-            names = [(run["run"], run["attempt"]) for run in columns]
-            columns = columns[names.index((problem.since["run"], problem.since["attempt"])) + 1 :]
         seen = []
-        for run in columns:
-            results = [test["results"].values() for test in run["tests"] if test["name"] in problem.tests]
-            logs = [result["log"] for result in itertools.chain(*results) if result["level"] in {"failed", "known"}]
+        for run in self.columns:
+            logs = [
+                result["log"]
+                for test in run["tests"]
+                if test["name"] in problem.tests
+                for arch, result in test["results"].items()
+                if self.overview.level(run, test["name"], arch, result) == "failed"
+            ]
             seen += [element("span", link(run["name"], logs[0]), class_="run")] if logs else []
         cells = about, join((tests, place)), join(seen, ", "), state
-        return row(PROBLEMS, cells, id=f"problem-{next(iter(problem.tests))}")
+        return row(PROBLEMS, cells, id=self._anchor(problem))
+
+    def _anchor(self, problem: Problem) -> str:
+        """Name the row of a problem. Several can have the same test."""
+        return f"problem-{self.overview.problems.index(problem) + 1}"
 
     def _finding(self, title: str, state: Html) -> Html:
         """Show what the compatibility check found, with the last report that has it."""
@@ -287,16 +292,16 @@ class Page:
         return row(PROBLEMS, (element("b", prose(title)), "Compatibility check", link("Report", reports[-1]), state))
 
     def _tests(self) -> Iterable[Html]:
-        """Show each test with its results in all runs, and with the problem that it shows."""
-        problems = {name: problem for problem in self.overview.problems for name in problem.tests}
+        """Show each test with its results in all runs, and with the problems that it shows."""
         for name, test in self.overview.tests.items():
             purpose = [prose(test["reason"])]
-            problem = problems.get(name)
-            # The title of one that nobody described would only repeat the name of the test.
-            if problem and (problem.state != "old" or problem.is_fixed) and problem.reason is None:
-                place = f"#problem-{next(iter(problem.tests))}"
-                purpose.append(element("div", "Shows: ", element("a", prose(problem.title), href=place)))
-            is_doubted = problem is not None and problem.state == "unconfirmed"
+            problems = [problem for problem in self.overview.problems if name in problem.tests]
+            for problem in problems:
+                # The title of one that nobody described would only repeat the name of the test.
+                if (problem.state != "old" or problem.is_fixed) and problem.reason is None:
+                    place = f"#{self._anchor(problem)}"
+                    purpose.append(element("div", "Shows: ", element("a", prose(problem.title), href=place)))
+            is_doubted = any(problem.state == "unconfirmed" for problem in problems)
             cells = (self._cell(run, name, is_doubted=is_doubted) for run in self.columns)
             head = element("th", element("code", name), scope="row")
             yield element("tr", head, *cells, element("td", *purpose), id=f"test-{name}")
@@ -309,7 +314,9 @@ class Page:
         results: dict[str, dict[str, Any]] = test["results"]
         found: dict[str, dict[str, str]] = {}
         for arch, result in results.items():
-            level = "skipped" if result["pull-request"] == "skipped" else self.overview.level(name, result)
+            level = self.overview.level(run, name, arch, result)
+            if result["pull-request"] == "skipped":
+                level = "skipped"
             if level == "failed" and is_doubted and is_unchecked(run, test):
                 level = "unconfirmed"
             found.setdefault(level, {})[arch] = result["log"]

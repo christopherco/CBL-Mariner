@@ -217,13 +217,13 @@ class Test:
     is_known: bool = False
     # Whether the agent says which problem it shows. Then it did not fail by accident.
     is_explained: bool = False
-    # Whether it shows a problem that is still open. Then the published packages are no excuse.
-    is_problem: bool = False
+    # Where it shows an open problem. There, the published packages are no excuse.
+    blamed: frozenset[str] = frozenset()
 
     def kind_of(self, run: Run) -> str:
         """What one of its runs says about the pull request."""
         kind = "known" if self.is_explained and run.kind == "disturbed" else run.kind
-        return "failed" if self.is_problem and kind == "known" else kind
+        return "failed" if run.request["arch"] in self.blamed and kind == "known" else kind
 
     def level_of(self, run: Run) -> str:
         """How bad that is."""
@@ -550,6 +550,7 @@ def collect(artifacts: Path, context: Context) -> Results:
         "mode": context.mode,
         "held_back": held_back,
         "run": context.run,
+        "attempt": context.attempt,
         "commit": pull["head"]["sha"],
         "earlier": sorted({run["run"] for run in earlier}),
         "started": iso(started),
@@ -558,8 +559,14 @@ def collect(artifacts: Path, context: Context) -> Results:
         "tests": entries(builds, tests, context.logs, held_back=held_back),
     }
     found = find([*earlier, record], pull["head"]["sha"])
-    shown_by = {name for problem in found if problem.state == "open" for name in problem.tests}
-    tests = [replace(test, is_problem=test.name in shown_by) for test in tests]
+    faults = {fault for problem in found for fault in problem.faults}
+    tests = [
+        replace(
+            test,
+            blamed=frozenset(arch for arch in test.runs if (context.run, context.attempt, test.name, arch) in faults),
+        )
+        for test in tests
+    ]
     tests.sort(key=lambda test: list(ICONS).index(test.level))
     return Results(
         pull=pull,
@@ -864,7 +871,6 @@ def record(results: Results, context: Context) -> dict[str, Any]:
         "version": 1,
         "repository": REPOSITORY,
         "number": results.pull["number"],
-        "attempt": context.attempt,
         "result": {"failed": "problems", "unknown": "unclear"}.get(results.level, "passed"),
         "verdict": VERDICTS[results.level],
         "headline": headline(results),
