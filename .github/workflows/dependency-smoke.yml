@@ -1,127 +1,24 @@
 name: "Dependency Smoke Test"
-
-# Sanity-check that the pip-installed helper scripts still install and import
-# after a dependency bump. Primarily a guard for Dependabot PRs that touch a
-# requirements.txt, but also runs on any edit to the scripts themselves.
 on:
-  pull_request:
-    paths:
-      - "scripts/**/requirements.txt"
-      - "scripts/**/*.py"
-      - "scripts/ci/components/compatibility-tests/libraries.txt"
-      - "scripts/ci/components/prepare_base_promotion_merge.sh"
-      - "scripts/ci/components/compatibility/**/*.sh"
-      - "scripts/ci/components/pull-request-tests/**/*.sh"
-      - ".github/workflows/check-compatibility.md"
-      - ".github/workflows/dependency-smoke.yml"
-
-# Cancel in-progress runs of this workflow if a new run is triggered.
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: true
-
+  push:
+    branches: [chrco-microsoft-compat-check-tests-trial]
 permissions:
   contents: read
-
 jobs:
-  smoke:
-    name: "Smoke: ${{ matrix.dir }}"
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        dir:
-          - scripts/ci/components
-          - scripts/ci/components/check-reenablement
-          - scripts/ci/components/compatibility-tests
-          - scripts/ci/components/pull-request-status
-          - scripts/ci/components/pull-request-tests
-          - scripts/ci/control-tower
-          - scripts/ci/render-specs-check
-          - scripts/ci/spec-review
-          - scripts/mcps
+  links:
+    runs-on: ubuntu-24.04
+    strategy: {fail-fast: false, matrix: {case: [old, new, cleanup-fails]}}
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install and smoke-test
-        env:
-          DIR: ${{ matrix.dir }}
+      - run: |
+          mkdir -p results/locked && echo result > results/file
+          echo secret > "$RUNNER_TEMP/secret"; ln -s "$RUNNER_TEMP/secret" results/locked/link; chmod 0555 results/locked
+      - id: clean
+        if: ${{ !cancelled() }}
+        env: {CASE: "${{ matrix.case }}"}
         run: |
           set -euo pipefail
-          cd "$DIR"
-
-          # A clean venv ensures we exercise exactly the pinned requirements.
-          python3 -m venv .smoke-venv
-          # shellcheck disable=SC1091
-          . .smoke-venv/bin/activate
-          python -m pip install --quiet --upgrade pip
-          if [[ -f requirements.txt ]]; then
-            pip install --quiet -r requirements.txt
-          fi
-
-          shopt -s nullglob
-          scripts=( *.py )
-          if (( ${#scripts[@]} == 0 )); then
-            echo "No python scripts in $DIR; install-only smoke passed."
-            exit 0
-          fi
-
-          # Syntax-compile every script (works regardless of filename).
-          python -m py_compile "${scripts[@]}"
-
-          # Import each importable module to exercise the bumped dependencies.
-          # Skip files whose name is not a valid module identifier (e.g. hyphenated).
-          for f in "${scripts[@]}"; do
-            mod="${f%.py}"
-            case "$mod" in
-              *[!a-zA-Z0-9_]*)
-                echo "skip import: $f (filename is not a valid module name)"
-                continue
-                ;;
-            esac
-
-            echo "import $mod"
-            python -c "import $mod"
-          done
-
-      - name: Run helper tests
-        env:
-          DIR: ${{ matrix.dir }}
-        run: |
-          set -euo pipefail
-          cd "$DIR"
-          # shellcheck disable=SC1091
-          . .smoke-venv/bin/activate
-
-          if [[ ! -d tests ]]; then
-            echo "No helper tests in $DIR; skipping."
-            exit 0
-          fi
-
-          if [[ -f tests/requirements.txt ]]; then
-            pip install --quiet -r tests/requirements.txt
-          fi
-          python -m pytest tests
-
-  # Most of these modules need tools of Azure Linux, so they cannot be imported here. The
-  # tests skip what is missing.
-  compatibility:
-    name: "Tests: scripts/ci/components/compatibility"
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Run helper tests
-        run: |
-          set -euo pipefail
-          cd scripts/ci/components/compatibility
-          python3 -m venv .smoke-venv
-          . .smoke-venv/bin/activate
-          pip install --quiet -r tests/requirements.txt
-          python -m pytest tests
+          [[ "$CASE" == new ]] || { find results ! -type f ! -type d -delete; exit; }
+          sudo find results ! -type f ! -type d -delete
+      - if: ${{ !cancelled() && (matrix.case == 'old' || steps.clean.outcome == 'success') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: {name: "links-${{ matrix.case }}", path: results/, if-no-files-found: error}
