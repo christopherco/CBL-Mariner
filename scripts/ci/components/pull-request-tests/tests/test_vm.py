@@ -279,7 +279,7 @@ def _repeated(vm: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -
             entries = [
                 {"name": name, "origin": "repeated", "reason": "Why", "results": how} for name, how in outcomes.items()
             ]
-            run = {"commit": commit, "mode": "repeat", "held_back": False, "tests": entries}
+            run = {"run": time, "attempt": 1, "commit": commit, "mode": "repeat", "held_back": False, "tests": entries}
             run |= {"started": time, "finished": time}
             (tmp_path / f"earlier/runs/{time}-1.json").write_text(json.dumps(run), encoding="utf-8")
         vm.SHARED.mkdir(parents=True)
@@ -398,9 +398,11 @@ def test_first_failure_is_told_from_an_older_one(vm: ModuleType, tmp_path: Path,
         outcome = {"A": "passed", "N": None, "S": "skipped", "D": "did not start"}.get(kind, "failed")
         result = {"pull-request": outcome, "published": outcome, "level": "passed" if kind == "A" else "unknown"}
         entry = {"name": "mine", "origin": "repeated", "reason": "Why", "results": {"x86_64": result}}
-        run = {"commit": kind.upper(), "started": time, "finished": time, "mode": "repeat", "held_back": False}
+        run = {"run": time, "attempt": 1, "commit": kind.upper(), "mode": "repeat", "held_back": False}
+        run |= {"started": time, "finished": time}
         (tmp_path / f"earlier/runs/{time}-1.json").write_text(json.dumps(run | {"tests": [entry]}), encoding="utf-8")
-    lost = {"commit": "H", "started": 99, "finished": 99, "mode": "agent", "held_back": True}
+    lost = {"run": 99, "attempt": 1, "commit": "H", "mode": "agent", "held_back": True}
+    lost |= {"started": 99, "finished": 99}
     failed = {"pull-request": "failed", "published": "passed", "level": "failed"}
     entry = {"name": "mine", "origin": "new", "reason": "", "results": {"x86_64": failed}}
     (tmp_path / "earlier/runs/99-1.json").write_text(json.dumps(lost | {"tests": [entry]}), encoding="utf-8")
@@ -419,7 +421,7 @@ def test_corrected_test_is_only_compared_with_itself(
     result: dict[str, Any] = {"pull-request": "passed", "published": "failed", "level": "passed"}
     if script:
         result["script"] = vm.version(script)
-    run = {"commit": "a", "started": 1, "finished": 1, "mode": "repeat", "held_back": False}
+    run = {"run": 1, "attempt": 1, "commit": "a", "started": 1, "finished": 1, "mode": "repeat", "held_back": False}
     entry = {"name": "mine", "origin": "repeated", "reason": "Why", "results": {"x86_64": result}}
     for path, content in (
         ("pull-request.json", {"head": {"sha": "b"}}),
@@ -457,11 +459,11 @@ def test_fixed_check_tries_twice_if_something_changed(
     result = {"pull-request": before, "published": "passed", "level": before}
     result["script"] = vm.version(vm.CHECKS[name].read_bytes())
     entry = {"name": name, "origin": "fixed", "reason": "", "results": {"x86_64": result}}
-    run = {"commit": "a", "started": 1, "finished": 1, "mode": "repeat", "held_back": False, "tests": [entry]}
+    run = {"run": 1, "attempt": 1, "commit": "a", "started": 1, "finished": 1, "mode": "repeat", "held_back": False}
     for path, text in (
         ("x86_64/packages/base/foo.rpm", ""),
         ("pull-request.json", json.dumps({"head": {"sha": "b"}})),
-        ("earlier/runs/1-1.json", json.dumps(run)),
+        ("earlier/runs/1-1.json", json.dumps(run | {"tests": [entry]})),
         ("gh-aw/pull-request-tests/nothing", ""),
     ):
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)

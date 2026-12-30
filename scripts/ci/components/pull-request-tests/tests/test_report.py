@@ -545,6 +545,7 @@ def _earlier(artifacts: Path, *names: str, **changes: object) -> None:
         "mode": "agent",
         "held_back": False,
         "run": 0,
+        "attempt": 1,
         "commit": "another one",
         "started": "2026-01-01T00:00:00Z",
         "finished": "2026-01-01T00:00:00Z",
@@ -703,6 +704,18 @@ def test_fixed_problem_can_leave_an_old_failure(artifacts: Path) -> None:
     known = report.overview(artifacts, replace(CONTEXT, logs="", mode="repeat"))
     assert "## Fixed since the earlier runs\n\n- Title of crash | crash\n" in known
     assert "## Old bugs" not in known, "the table shows what is left"
+
+
+def test_open_problem_on_one_architecture_is_no_problem_on_the_other(artifacts: Path) -> None:
+    """Mark only the one that the pull request is to blame for, and still count the test as failed."""
+    _earlier(artifacts, "crash")
+    _record(artifacts, "crash", "failed", "failed", flag="repeated")
+    _record(artifacts, "crash", "failed", "failed", arch="aarch64", flag="repeated")
+    comment = _comment(artifacts, mode="repeat")
+    assert comment.startswith("### ❌ 1 of 3 tests failed\n")
+    assert [cell[:1] for cell in _row(comment, "crash").split(" | ")[1:3]] == ["❌", "⚠️"[:1]]
+    assert "- ❌ Failed: `crash` (x86_64)\n" in comment
+    assert "- ⚠️ Failed, but with the published packages too: `crash` (aarch64)\n" in comment
 
 
 def test_first_test_is_not_compared_with_a_compatibility_check(artifacts: Path) -> None:

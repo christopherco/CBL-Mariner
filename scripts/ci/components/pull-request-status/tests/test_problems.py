@@ -16,6 +16,7 @@ def _run(number: int, *described: dict[str, Any], **tests: str) -> dict[str, Any
         "mode": "agent",
         "held_back": False,
         "run": number,
+        "attempt": 1,
         "commit": f"commit-{number}",
         "started": f"2026-01-{number:02}T00:00:00Z",
         "finished": f"2026-01-{number:02}T00:00:00Z",
