@@ -119,3 +119,36 @@ def test_a_replay_without_time_says_so(tmp_path: Path, monkeypatch: pytest.Monke
     monkeypatch.setattr(run, "LIMIT", 0)
     status, attempts = _replay(monkeypatch, GOOD)
     assert (attempts, "no time left" in status["problem"]) == (0, True), "nothing ran, and the result says why"
+
+
+def test_links_from_containers_are_removed(tmp_path: Path) -> None:
+    """They could lead to files of the host, and the artifact would have the content of these."""
+    secret, results = tmp_path / "secret", tmp_path / "results"
+    (results / "inside").mkdir(parents=True)
+    secret.write_text("secret", encoding="utf-8")
+    (results / "inside/file").write_text("result", encoding="utf-8")
+    (results / "inside/link").symlink_to(secret)
+    (results / "directory").symlink_to(tmp_path)
+    (results / "broken").symlink_to("nowhere")
+    run.keep_plain_files(results)
+    assert sorted(path.name for path in results.rglob("*")) == ["file", "inside"], "only files and directories are left"
+    assert secret.exists(), "what a link leads to stays"
+
+
+def test_a_replay_does_not_copy_what_a_link_leads_to(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The container of a replay writes these files itself."""
+    monkeypatch.chdir(tmp_path)
+    Path("secret").write_text('{"secret": true}', encoding="utf-8")
+
+    def leave_link(_: list[str], log: Path, __: float) -> int:
+        Path("replay").mkdir()
+        Path("replay/plan.json").symlink_to(tmp_path / "secret")
+        Path("replay/result.json").write_text("{}", encoding="utf-8")
+        log.write_text("", encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(run, "run_logged", leave_link)
+    monkeypatch.setattr(run.subprocess, "run", lambda *_, **__: None)
+    run.replay("a", "x86_64", 1)
+    names = sorted(path.name for path in Path("results/replays/a/comparison-x86_64").iterdir())
+    assert names == ["replay.log", "result.json"], "the link is left out"

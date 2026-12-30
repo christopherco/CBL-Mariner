@@ -51,9 +51,13 @@ def _summarize(
     return json.loads(text), Path("page").read_text(encoding="utf-8"), Path("output").read_text(encoding="utf-8")
 
 
-def _replay(result: str, unfinished: str = "", absent: str = "", expected: str = "") -> list[dict[str, Any]]:
-    """Leave the results of a replay. Return its jobs."""
-    checks = {"libraries": {arch: {"unfinished": [unfinished] if unfinished else []} for arch in BOTH}}
+def _replay(
+    result: str, unfinished: str = "", absent: str = "", expected: str = "", aarch64: str = ""
+) -> list[dict[str, Any]]:
+    """Leave the results of a replay, maybe with another one on aarch64. Return its jobs."""
+    results = {"x86_64": result, "aarch64": aarch64 or result}
+    rows = {arch: {"result": results[arch], "unfinished": [unfinished] if unfinished else []} for arch in BOTH}
+    checks = {"libraries": rows, "metadata": {arch: {"result": "PASS", "unfinished": []} for arch in BOTH}}
     Path("verdict.json").write_text(
         json.dumps({"result": result, "reason": "", "findings": [], "existing": [], "listed": [], "checks": checks}),
         encoding="utf-8",
@@ -86,9 +90,22 @@ def test_an_unexpected_result_makes_the_run_fail(monkeypatch: pytest.MonkeyPatch
     """The run says which replay it is and what it should be."""
     assert _summarize(monkeypatch, _replay("FAIL", expected="FAIL"))[2] == "", "as expected"
     found, page, failure = _summarize(monkeypatch, _replay("REVIEW", expected="FAIL"))
-    assert failure == "failure=a-1-1.azl4 is REVIEW instead of FAIL.\n", "it is named"
-    assert found["unexpected"] == ["a-1-1.azl4 is REVIEW instead of FAIL"], "also in the summary"
-    assert "**REVIEW**<br>**instead of FAIL**" in page, "and on the page"
+    text = "REVIEW on x86_64 and aarch64 instead of FAIL"
+    assert failure == f"failure=a-1-1.azl4 is {text}.\n", "it is named"
+    assert found["unexpected"] == [f"a-1-1.azl4 is {text}"], "also in the summary"
+    assert f"**REVIEW**<br>**{text}**" in page, "and on the page"
+
+
+def test_each_architecture_needs_the_expected_result(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The combined result is right, but on one of them, the check no longer finds anything."""
+    failure = _summarize(monkeypatch, _replay("FAIL", expected="FAIL", aarch64="PASS"))[2]
+    assert failure == "failure=a-1-1.azl4 is PASS on aarch64 instead of FAIL.\n", "only that one is wrong"
+
+
+def test_a_known_update_has_to_exist_for_both_architectures(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The usual ones do."""
+    failure = _summarize(monkeypatch, _replay("FAIL", expected="FAIL", absent="aarch64"))[2]
+    assert "a-1-1.azl4 is not published on aarch64 instead of FAIL" in failure, "it is named"
 
 
 def test_a_check_that_did_not_finish_makes_the_run_fail(monkeypatch: pytest.MonkeyPatch) -> None:

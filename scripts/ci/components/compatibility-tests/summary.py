@@ -25,6 +25,8 @@ MAX_SIZE = 95_000
 LIMITS = (40, 15, 6, 3, 1, 0)
 MAX_TEXT = 300
 INCOMPLETE = "INCONCLUSIVE"
+# The first one that a check has counts.
+RESULT_ORDER = ("FAIL", INCOMPLETE, "REVIEW", "PASS")
 # What no other run could check either, because the published packages lack it. Everything else did not finish.
 MISSING = re.compile(r"^(?:libraries: )?There is no debug information for ")
 
@@ -75,6 +77,12 @@ def unchecked(result: dict[str, Any]) -> list[tuple[str, str, str]]:
     ]
 
 
+def result_of(result: dict[str, Any], arch: str) -> str:
+    """Return the result of a replay on one architecture."""
+    reached = {rows[arch]["result"] for rows in result["checks"].values() if arch in rows}
+    return next((name for name in RESULT_ORDER if name in reached), INCOMPLETE)
+
+
 def summarize_replay(source: str) -> dict[str, Any]:
     """Say what came out of a replay, and what did not finish."""
     statuses = {
@@ -98,6 +106,7 @@ def summarize_replay(source: str) -> dict[str, Any]:
             unfinished[f"The tested code cannot read the results: {error!r}"[:MAX_TEXT]] = [*present]
         else:
             entry |= {"result": result["result"], "reason": result["reason"]}
+            entry["by_architecture"] = {arch: result_of(result, arch) for arch in present}
             entry["findings"] = [
                 {key: finding[key] for key in ("level", "check", "kind", "title", "package", "architectures")}
                 | {"items": len(finding["items"])}
@@ -117,6 +126,17 @@ def summarize_replay(source: str) -> dict[str, Any]:
     return entry
 
 
+def mismatch(entry: dict[str, Any], expected: str) -> str:
+    """Say where a replay has another result than expected, if so. Each architecture has to have the right one."""
+    found = entry.get("by_architecture", {})
+    results = {arch: found.get(arch, "not published" if found else entry["result"]) for arch in ARCHITECTURES}
+    wrong: dict[str, list[str]] = {}
+    for arch, result in results.items():
+        if result != expected:
+            wrong.setdefault(result, []).append(arch)
+    return " and ".join(f"{result} on {' and '.join(names)}" for result, names in wrong.items())
+
+
 def summarize_replays(tasks: list[dict[str, Any]]) -> dict[str, Any]:
     """Summarize all replays."""
     sources = dict.fromkeys(source for task in tasks for source in task["sources"])
@@ -125,12 +145,12 @@ def summarize_replays(tasks: list[dict[str, Any]]) -> dict[str, Any]:
     for source in sources:
         entry = summarize_replay(source)
         entry["expected"] = expected.get(source)
-        entry["unexpected"] = source in expected and entry["result"] != expected[source]
+        entry["unexpected"] = mismatch(entry, expected[source]) if source in expected else ""
         replays[source.removesuffix(".src.rpm")] = entry
     return {
         "complete": all(entry["complete"] for entry in replays.values()),
         "unexpected": [
-            f"{name} is {entry['result']} instead of {entry['expected']}"
+            f"{name} is {entry['unexpected']} instead of {entry['expected']}"
             for name, entry in replays.items()
             if entry["unexpected"]
         ],
@@ -266,7 +286,7 @@ def page_of_replays(part: dict[str, Any]) -> list[str]:
             [f"Not published for {' and '.join(entry['not_published_for'])}."] if entry["not_published_for"] else []
         )
         times = [f"{arch} {number}" for arch, number in entry["minutes"].items()]
-        wrong = f"<br>**instead of {entry['expected']}**" if entry["unexpected"] else ""
+        wrong = f"<br>**{entry['unexpected']} instead of {entry['expected']}**" if entry["unexpected"] else ""
         columns = [f"`{name}`", f"**{entry['result']}**{wrong}", "<br>".join(findings) or "none"]
         open_ends = [f"**did not finish**, {cell(text)}" for text in entry["unfinished"]]
         open_ends += map(cell, entry["cannot_be_checked"])

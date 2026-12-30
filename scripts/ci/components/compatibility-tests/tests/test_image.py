@@ -36,7 +36,7 @@ def _image(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         "headers": {"compare": compare},
         "libraries": {"is_header": lambda _, path: path.endswith(".h")},
         "metadata": {},
-        "repositories": {},
+        "repositories": {"ENABLED": {"base": ("base",), "builddeps": ("base", "builddeps")}, "PAUSES": []},
         "rpm": {"labelCompare": lambda old, new: (old > new) - (old < new)},
         "rpms": {},
     }
@@ -98,3 +98,53 @@ def test_long_details_are_complete(tmp_path: Path) -> None:
     _store(tmp_path, "2", {"/usr/include/a.h": text})
     found = importlib.import_module("examine").compare_headers(UPDATE)
     assert found["a-devel"][0][3] == text, "nothing is cut"
+
+
+def _fail_times(number: int) -> Any:  # noqa: ANN401 - It is a function that counts.
+    """Return an action that only works after it has failed some times."""
+    waiting = [ConnectionError("down")] * number
+
+    def action() -> str:
+        if waiting:
+            raise waiting.pop()
+        return "done"
+
+    return action
+
+
+def test_only_failures_use_up_the_patience(monkeypatch: pytest.MonkeyPatch) -> None:
+    """After any number of downloads that worked, a short outage is no problem, also if several notice it."""
+    collect = importlib.import_module("collect")
+    pauses: list[int] = []
+    monkeypatch.setattr(collect.time, "sleep", pauses.append)
+    assert [collect.patiently(_fail_times(0)) for _ in range(20)] == ["done"] * 20, "all work"
+    assert pauses == [], "nothing waits"
+    assert [collect.patiently(_fail_times(2)) for _ in range(8)] == ["done"] * 8, "each one is tried again"
+
+
+def test_nothing_waits_any_more_if_the_server_stays_down(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hundreds of downloads that all wait would take days."""
+    collect = importlib.import_module("collect")
+    pauses: list[int] = []
+    monkeypatch.setattr(collect.time, "sleep", pauses.append)
+    for _ in range(3):
+        with pytest.raises(ConnectionError):
+            collect.patiently(_fail_times(100))
+    assert pauses == list(collect.PAUSES), "only the first one waited"
+
+
+def test_a_successor_has_to_be_where_customers_get_it() -> None:
+    """If a package moves from Base to Build Dependencies, it is gone for a system that only has Base."""
+    examine = importlib.import_module("examine")
+
+    def package(name: str, repository: str, *requires: str) -> Any:  # noqa: ANN401 - It stands in for a class.
+        return SimpleNamespace(name=name, repository=repository, requires=frozenset(requires), provides=frozenset())
+
+    new = {"a": package("a", "builddeps", "b"), "b": package("b", "builddeps"), "heir": package("heir", "builddeps")}
+    world = examine.World({"heir": ["old"]}, new)
+    assert world.heirs(package("a", "base")) == [], "Base does not have it"
+    assert world.heirs(package("old", "base")) == [], "the same applies to what obsoletes it"
+    assert world.brings(package("a", "base")) == set(), "so it brings nothing"
+    assert world.heirs(package("a", "builddeps")) == ["a"], "others still get it"
+    assert world.heirs(package("old", "builddeps")) == ["heir"], "also under a new name"
+    assert world.brings(package("a", "builddeps")) == {"a", "b"}, "with what it needs"

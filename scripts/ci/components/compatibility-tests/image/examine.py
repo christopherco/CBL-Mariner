@@ -25,6 +25,7 @@ sys.path.insert(0, "/code")
 import headers  # pyright: ignore[reportMissingImports] - It is in the image.
 import libraries  # pyright: ignore[reportMissingImports] - The same applies to these.
 import metadata  # pyright: ignore[reportMissingImports]
+import repositories  # pyright: ignore[reportMissingImports]
 import rpms  # pyright: ignore[reportMissingImports]
 from packages import Package  # pyright: ignore[reportMissingImports]
 from rules import KINDS, LISTED  # pyright: ignore[reportMissingImports]
@@ -43,22 +44,29 @@ class World:
         self.obsoletes = obsoletes
         self.packages = packages
 
-    def heirs(self, package: Any) -> list[str]:  # noqa: ANN401 - It is a class of the tested code.
+    def _available(self, package: Any) -> dict[str, Any]:  # noqa: ANN401 - It is a class of the tested code.
+        """List the new packages in repositories that a system has enabled if it uses the one of a published package."""
+        enabled = repositories.ENABLED[package.repository]
+        return {name: other for name, other in self.packages.items() if other.repository in enabled}
+
+    def heirs(self, package: Any) -> list[str]:  # noqa: ANN401 - The same applies here.
         """List what takes the place of a published package."""
-        if package.name in self.packages:
+        available = self._available(package)
+        if package.name in available:
             return [package.name]
-        return sorted(name for name, names in self.obsoletes.items() if package.name in names)
+        return sorted(name for name in available if package.name in self.obsoletes.get(name, ()))
 
     def brings(self, package: Any) -> set[str]:  # noqa: ANN401 - The same applies here.
         """List everything that an update installs because of a published package."""
         found: set[str] = set()
+        available = self._available(package)
         waiting = self.heirs(package)
         while waiting:
             name = waiting.pop()
             if name not in found:
                 found.add(name)
-                wanted = self.packages[name].requires
-                waiting += [o.name for o in self.packages.values() if o.name in wanted or o.provides & wanted]
+                wanted = available[name].requires
+                waiting += [o.name for o in available.values() if o.name in wanted or o.provides & wanted]
         return found
 
 

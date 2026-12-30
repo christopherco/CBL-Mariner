@@ -24,6 +24,7 @@ import json
 import re
 import sys
 import tempfile
+import threading
 import time
 import traceback
 from collections import defaultdict
@@ -48,19 +49,21 @@ ARCH = "x86_64"
 # depend on the code that collects it.
 INCLUDES = "/usr/include/"
 OTHER_HEADER = re.compile(r"^/usr/lib(64)?/.*\.(h|hh|hpp|hxx)$")
-# How many seconds to wait. This is for everything together.
+# How many seconds to wait before each new try. Several downloads that fail at the same time wait together.
 PAUSES = (60, 60, 300, 600)
+GIVEN_UP = threading.Event()
 BATCH = 48
 MAGIC = b"\xed\xab\xee\xdb"
 
 
-def patiently[T](action: Callable[[], T], pauses: list[int] = [*PAUSES]) -> T:  # noqa: B006 - All calls share them.
+def patiently[T](action: Callable[[], T]) -> T:
     """Try something again if it fails, because the server with the packages can be down for a while.
 
-    Once it was down for too long, nothing waits for it any more.
+    Once that did not help, nothing else waits for it any more.
     """
-    while pauses:
-        pause = pauses.pop(0)
+    for pause in PAUSES:
+        if GIVEN_UP.is_set():
+            break
         # The code gives up for good once it has used up its own pauses.
         repositories.PAUSES[:] = [10, 60, 240]
         try:
@@ -68,7 +71,11 @@ def patiently[T](action: Callable[[], T], pauses: list[int] = [*PAUSES]) -> T:  
         except Exception as error:  # noqa: BLE001 - The last try does not catch anything.
             print(f"Trying again in {pause} seconds: {error!r}"[:500], flush=True)
             time.sleep(pause)
-    return action()
+    try:
+        return action()
+    except Exception:
+        GIVEN_UP.set()
+        raise
 
 
 def label(source: str) -> tuple[str, ...]:

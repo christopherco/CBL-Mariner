@@ -20,6 +20,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -67,6 +68,23 @@ def run_logged(command: list[str], log: Path, limit: float) -> int | str:
             return "timeout"
 
 
+def is_plain(path: Path) -> bool:
+    """Tell whether something is a file, and no link. That could lead from a container to a file of the host."""
+    try:
+        return stat.S_ISREG(path.lstat().st_mode)
+    except FileNotFoundError:
+        return False
+
+
+def keep_plain_files(directory: Path) -> None:
+    """Remove everything from the output of a container that is neither a file nor a directory."""
+    for place, directories, files in os.walk(directory):
+        for name in [*directories, *files]:
+            path = Path(place) / name
+            if path.is_symlink() or not (path.is_dir() or is_plain(path)):
+                path.unlink()
+
+
 def show(log: Path, lines: int = 60) -> None:
     """Print the end of a log."""
     print("\n".join(log.read_text(encoding="utf-8", errors="replace").splitlines()[-lines:]), flush=True)
@@ -108,9 +126,9 @@ def replay(source: str, arch: str, limit: float) -> dict[str, Any]:
     problem = "" if status == 0 else f"exit code {status}: {end_of(log)}" if status != "timeout" else "it took too long"
     texts = [problem]
     for name in ("plan.json", "result.json", "transactions.json"):
-        if (work / name).is_file():
+        if is_plain(work / name):
             shutil.copy(work / name, target / name)
-            content = json.loads((work / name).read_text(encoding="utf-8"))
+            content = json.loads((target / name).read_text(encoding="utf-8"))
             for check in [content, *content.get("checks", {}).values()]:
                 texts += check.get("unfinished", [])
     # Some of it belongs to root, because the installation runs as root in its container.
@@ -223,6 +241,7 @@ def collect(task: dict[str, Any]) -> None:
     (DATA / "collected.json").unlink(missing_ok=True)
     volumes = {str(COLLECTOR): "/code:ro", str(DATA): "/data"}
     status = subprocess.run(python("collect.py", task["kind"], volumes=volumes, network=True), check=False).returncode
+    keep_plain_files(DATA)
     if status or not (DATA / "collected.json").is_file():
         print(f"Collecting the data stopped with exit code {status}")
         return
@@ -239,6 +258,7 @@ def examine(part: str, code: str, output: Path) -> dict[tuple[str, ...], dict[st
     volumes = {f"{code}/{COMPATIBILITY}": "/code:ro", str(DATA): "/data:ro", str(output.parent): "/output"}
     start = time.monotonic()
     subprocess.run(python("examine.py", part, f"/output/{output.name}", volumes=volumes), check=True)
+    keep_plain_files(output.parent)
     print(f"{code}: {time.monotonic() - start:.0f} seconds", flush=True)
     with output.open(encoding="utf-8") as stream:
         rows = {tuple(row["update"]): row for row in map(json.loads, stream)}
@@ -298,9 +318,10 @@ def run_question(task: dict[str, Any]) -> dict[str, Any]:
         return {"problems": ["The data could not be collected completely."]}
     problems = json.loads((DATA / "collected.json").read_text(encoding="utf-8"))["problems"]
     volumes = {f"code/{COMPATIBILITY}": "/code:ro", str(DATA): "/data:ro", str(target): "/output"}
-    log = target / "log.txt"
+    log = RESULTS / "logs" / f"{task['id']}.log"
     command = python(f"questions/{task['question']}.py", "/output/answer.json", volumes=volumes, network=True)
     status = run_logged(command, log, LIMIT)
+    keep_plain_files(target)
     show(log)
     if status or not (target / "answer.json").is_file():
         return {"problems": [*problems, f"The script stopped early: {status}, {end_of(log)}"]}
@@ -322,8 +343,9 @@ def run_libraries(task: dict[str, Any]) -> dict[str, Any]:
     large = ("/usr/share/dotnet", "/usr/local/lib/android", "/opt/ghc", "/opt/hostedtoolcache/CodeQL")
     subprocess.run(["sudo", "rm", "-rf", *large], check=True)
     volumes = {f"code/{COMPATIBILITY}": "/code:ro", str(shared): "/shared", str(target): "/output"}
-    log = target / f"{task['id']}.log"
+    log = RESULTS / "logs" / f"{task['id']}.log"
     status = run_logged(python("second_opinion.py", *task["sources"], volumes=volumes, network=True), log, LIMIT)
+    keep_plain_files(target)
     show(log)
     return {"problems": [f"It stopped early: {end_of(log)}"] if status else []}
 
